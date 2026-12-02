@@ -86,6 +86,12 @@ bash "$skill_dir/scripts/worker-state.sh" > /dev/null 2>&1
 assert_eq "2" "$?" "worker-state.sh without arguments exits 2"
 rm -f "$SPEC_RUNNER_PAUSE_DIR/p" "$SPEC_RUNNER_PAUSE_DIR/g"
 
+# Every script is executable: SKILL.md runs them by their path.
+for script in "$skill_dir"/scripts/*.sh; do
+  [ -x "$script" ] || fail "$(basename "$script") is not executable"
+done
+assert_eq "idle" "$("$skill_dir/scripts/worker-state.sh" i)" "worker-state.sh runs by its path"
+
 # Loop exit: the window is already gone (Review Focus 4).
 : > "$STUB_DIR/calls.log"
 touch "$STUB_DIR/window-gone"
