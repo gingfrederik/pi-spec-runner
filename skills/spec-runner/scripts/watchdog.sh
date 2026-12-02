@@ -4,8 +4,10 @@
 # is idle without a report (a worker gone from the intercom list counts as idle). A step has no
 # run-time limit. Exits when the tmux window is gone.
 # A paused worker (auto-resume.ts has scheduled a resume) is neither nudged nor reported.
+# A waiting worker (idle while a pi-subagents async run it launched is live) is not reported.
 # Overrides: SPEC_RUNNER_TICK_S (60), SPEC_RUNNER_IDLE_S (300), SPEC_RUNNER_MAX_NUDGES (3),
-# SPEC_RUNNER_INTERCOM (pi-intercom CLI path), SPEC_RUNNER_PAUSE_DIR (pause_dir below).
+# SPEC_RUNNER_INTERCOM (pi-intercom CLI path), SPEC_RUNNER_PAUSE_DIR (pause_dir below),
+# PI_SUBAGENTS_TEMP_ROOT (pi-subagents' own variable; async_run_dirs below).
 
 NUDGE_TEXT='Continue the task from where you stopped (the connection dropped).'
 
@@ -21,12 +23,50 @@ pane_tail() {
     | tail -n 6
 }
 
-# worker_status <session-id>: prints the intercom status of that session, or "gone".
+# async_run_dirs: prints every pi-subagents async run root, one per line:
+# $PI_SUBAGENTS_TEMP_ROOT/async-subagent-runs when that variable is set, else each
+# ${TMPDIR:-/tmp}/pi-subagents-*/async-subagent-runs.
+async_run_dirs() {
+  local dir
+  if [ -n "${PI_SUBAGENTS_TEMP_ROOT:-}" ]; then
+    echo "$PI_SUBAGENTS_TEMP_ROOT/async-subagent-runs"
+    return
+  fi
+  for dir in "${TMPDIR:-/tmp}"/pi-subagents-*/async-subagent-runs; do
+    [ -d "$dir" ] && echo "$dir"
+  done
+}
+
+# has_live_async_work <session-id>: exits 0 when a pi-subagents async run that session launched is
+# queued or running and its runner process is alive. Such a worker ended its turn on purpose: the
+# run's completion wakes it. The rules are those of pi-subagents' docs/extension-api.md: the state
+# comes from status.json, liveness from the recorded pid (never from the file's age), and sessionId
+# is the session file path or the bare session id.
+has_live_async_work() {
+  local dir file pid
+  while IFS= read -r dir; do
+    while IFS= read -r file; do
+      pid=$(jq -r --arg id "$1" '
+        select(.state == "queued" or .state == "running")
+        | select((.sessionId | type) == "string")
+        | select(.sessionId == $id or (.sessionId | endswith("_" + $id + ".jsonl")))
+        | select((.pid | type) == "number") | .pid' "$file" 2>/dev/null)
+      [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+    done < <(grep -lF -- "$1" "$dir"/*/status.json 2>/dev/null)
+  done < <(async_run_dirs)
+  return 1
+}
+
+# worker_status <session-id>: prints the intercom status of that session, "waiting" for an idle
+# session with live async work, or "gone".
 worker_status() {
   local listing status
   listing=$(intercom_cli list --json 2>/dev/null) || { echo gone; return; }
   status=$(printf '%s' "$listing" \
     | jq -r --arg id "$1" '.sessions[]|select(.id==$id)|.status' 2>/dev/null | head -n 1)
+  if [ "$status" = idle ] && has_live_async_work "$1"; then
+    status=waiting
+  fi
   echo "${status:-gone}"
 }
 
@@ -42,7 +82,8 @@ is_paused() {
   [ "$2" != gone ] && [ -e "$(pause_dir)/$1" ]
 }
 
-# worker_state <session-id>: busy | idle | gone. A paused worker is busy: it continues by itself.
+# worker_state <session-id>: busy | idle | gone. A paused or waiting worker is busy: it continues
+# by itself.
 worker_state() {
   local status
   status=$(worker_status "$1")
