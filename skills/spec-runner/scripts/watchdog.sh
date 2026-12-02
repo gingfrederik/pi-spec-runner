@@ -26,6 +26,8 @@ pane_tail() {
 # async_run_dirs: prints every pi-subagents async run root, one per line:
 # $PI_SUBAGENTS_TEMP_ROOT/async-subagent-runs when that variable is set, else each
 # ${TMPDIR:-/tmp}/pi-subagents-*/async-subagent-runs.
+# These are read from the watchdog's own environment, which matches the worker's unless a run
+# overrides them.
 async_run_dirs() {
   local dir
   if [ -n "${PI_SUBAGENTS_TEMP_ROOT:-}" ]; then
@@ -50,7 +52,7 @@ has_live_async_work() {
         select(.state == "queued" or .state == "running")
         | select((.sessionId | type) == "string")
         | select(.sessionId == $id or (.sessionId | endswith("_" + $id + ".jsonl")))
-        | select((.pid | type) == "number") | .pid' "$file" 2>/dev/null)
+        | select((.pid | type) == "number" and .pid > 0) | .pid' "$file" 2>/dev/null)
       [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
     done < <(grep -lF -- "$1" "$dir"/*/status.json 2>/dev/null)
   done < <(async_run_dirs)

@@ -129,6 +129,10 @@ write_run r1 "$session_file" running "$dead_pid"
 assert_eq "idle" "$(worker_status abc)" "a running run whose runner died"
 write_run r1 "$session_file" running
 assert_eq "idle" "$(worker_status abc)" "a running run without a pid"
+write_run r1 "$session_file" running 0
+assert_eq "idle" "$(worker_status abc)" "a running run with pid 0"
+write_run r1 "$session_file" running -1
+assert_eq "idle" "$(worker_status abc)" "a running run with a negative pid"
 write_run r1 /s/2026-12-02T15-53-38-780Z_xabc.jsonl running $$
 write_run r2 /s/2026-12-02T15-53-38-780Z_abc.jsonl.bak running $$
 write_run r3 abcd running $$
