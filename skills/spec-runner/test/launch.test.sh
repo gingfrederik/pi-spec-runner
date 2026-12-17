@@ -47,6 +47,11 @@ assert_contains "$launch_file" "--session-id $session_id" "launch file has the s
 assert_contains "$launch_file" "--append-system-prompt" "launch file appends the contract"
 # A failed cd falls through to the '[pi exited]' tail, so the window stays open for the watchdog.
 case "$launch_file" in *"exit 1"*) fail "launch file exits early: [$launch_file]" ;; esac
+assert_contains "$launch_file" "export PATH=$(printf '%q' "$PATH")" "launch file exports launch.sh's PATH"
+assert_contains "$launch_file" "unset OSC7577_TOKEN" "launch file drops the resume token"
+path_line=$(grep -n '^export PATH=' "$RUN/launch-p1-plan.sh" | cut -d: -f1)
+env_line=$(grep -n '^export ANDROID_SERIAL=' "$RUN/launch-p1-plan.sh" | cut -d: -f1)
+[ "$path_line" -lt "$env_line" ] || fail "PATH must come before worker_env so worker_env can replace it"
 
 calls=$(cat "$STUB_DIR/calls.log")
 echo "$calls" | grep 'new-window -d -P -F' | grep -q 'launch-p1-plan.sh' \
@@ -64,10 +69,17 @@ stub_dir=$(cd "$(dirname "$0")" && pwd)
 for arg in "$@"; do last=$arg; done
 printf '%s' "$last" > "$stub_dir/pi-last-arg"
 printf '%s\n' "$#" > "$stub_dir/pi-argc"
+printf '%s' "${OSC7577_TOKEN-unset}" > "$stub_dir/pi-token"
+printf '%s' "$PATH" > "$stub_dir/pi-path"
 STUB
-"$launch" "$RUN" p1-plan "$WORKDIR" 'Role: planner.' "$prompt" > /dev/null
+# The worker gets launch.sh's PATH, not the tab's, and not the tab's resume token.
+spaced="$SPEC_RUNNER_TEST_TMP/a dir"
+mkdir -p "$spaced"
+PATH="$PATH:$spaced" "$launch" "$RUN" p1-plan "$WORKDIR" 'Role: planner.' "$prompt" > /dev/null
 assert_eq "0" "$?" "quoting case exits 0"
-bash "$RUN/launch-p1-plan.sh" > /dev/null
+OSC7577_TOKEN=secret PATH="$STUB_DIR:/usr/bin:/bin" bash "$RUN/launch-p1-plan.sh" > /dev/null
+assert_eq "unset" "$(cat "$STUB_DIR/pi-token")" "the worker does not get the resume token"
+assert_eq "$PATH:$spaced" "$(cat "$STUB_DIR/pi-path")" "the worker gets launch.sh's PATH"
 assert_eq "$prompt" "$(cat "$STUB_DIR/pi-last-arg")" "prompt reaches pi byte for byte"
 # --session-id ID --model M --thinking T --approve --append-system-prompt C -n NAME PROMPT
 assert_eq "12" "$(cat "$STUB_DIR/pi-argc")" "pi receives the expected number of arguments"
@@ -170,5 +182,38 @@ assert_eq "0" "$?" "no lane_env, lane 0 exits 0"
 "$launch" "$RUN" p1-plan "$WORKDIR" 'Role: planner.' 'go' 1 > /dev/null 2>&1
 assert_eq "2" "$?" "no lane_env, lane 1 exits 2"
 if grep -q 'new-window' "$STUB_DIR/calls.log"; then fail "launch opened a window for lane 1 without lane_env"; fi
+
+# Rex: run.json mux "rex" opens the step in Rex and hands the block id to the watchdog.
+REX_RUN=$(new_run_dir)
+jq '.mux = "rex"' "$REX_RUN/run.json" > "$REX_RUN/run.json.new" && mv "$REX_RUN/run.json.new" "$REX_RUN/run.json"
+echo '{"sessions":[]}' > "$STUB_DIR/rex.ls.out"
+echo '{"session_id":"session:n","initial_windows":[{"window_id":"window:w","block_ids":["block:b1"]}]}' > "$STUB_DIR/rex.new.out"
+echo 3 > "$STUB_DIR/rex.block.inspect.exit" # the spawned watchdog exits on its first check
+: > "$STUB_DIR/calls.log"
+out=$("$launch" "$REX_RUN" p1-plan "$WORKDIR" 'Role: planner.' 'go')
+assert_eq "0" "$?" "rex launch exits 0"
+echo "$out" | grep -Eq '^block:b1 [0-9a-f-]{36}$' || fail "rex stdout: [$out]"
+grep '^rex new demo ' "$STUB_DIR/calls.log" | grep -e '--window p1-plan' | grep -q 'launch-p1-plan.sh' \
+  || fail "no rex new line: [$(cat "$STUB_DIR/calls.log")]"
+if grep -Eq '^tmux (new-window|new-session)' "$STUB_DIR/calls.log"; then fail "a rex run opened a tmux window"; fi
+
+# Review Focus 4: a run.json without mux stays in tmux, even when launched from a Rex terminal.
+: > "$STUB_DIR/calls.log"
+out=$(REX_BLOCK=block:x "$launch" "$RUN" p1-plan "$WORKDIR" 'Role: planner.' 'go')
+echo "$out" | grep -Eq '^@42 ' || fail "a run without mux left tmux: [$out]"
+# Not an empty-log check: a watchdog from an earlier launch may still write its window check.
+if grep -Eq '^rex (new|window) ' "$STUB_DIR/calls.log"; then fail "a run without mux opened a Rex tab"; fi
+
+# An unknown mux: exit 1, nothing written or opened.
+BAD_RUN=$(new_run_dir)
+jq '.mux = "screen"' "$BAD_RUN/run.json" > "$BAD_RUN/run.json.new" && mv "$BAD_RUN/run.json.new" "$BAD_RUN/run.json"
+: > "$STUB_DIR/calls.log"
+err=$("$launch" "$BAD_RUN" p1-plan "$WORKDIR" 'Role: planner.' 'go' 2>&1 > /dev/null)
+assert_eq "1" "$?" "an unknown mux exits 1"
+assert_contains "$err" "screen" "the message names the value"
+if grep -Eq '^(tmux (new-window|new-session)|rex (new|window)) ' "$STUB_DIR/calls.log"; then
+  fail "an unknown mux opened a window"
+fi
+[ ! -e "$BAD_RUN/launch-p1-plan.sh" ] || fail "an unknown mux still wrote a launch file"
 
 echo "ok"

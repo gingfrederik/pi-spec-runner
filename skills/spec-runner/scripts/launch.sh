@@ -1,10 +1,10 @@
 #!/bin/bash
-# Opens one step session of a spec run in a tmux window, the first one of a new session,
-# and starts its watchdog.
+# Opens one step session of a spec run in a new tmux window or Rex tab, the first one of a new
+# session, and starts its watchdog. run.json's mux (tmux or rex; missing means tmux) picks which.
 # Usage: launch.sh <run-dir> <step> <cwd> <role-line> <prompt> [lane]
 # lane (default 0) picks run.json's lane_env[<lane>]; those variables follow worker_env.
-# Prints "<window-id> <session-id>" on success.
-# Exit codes: 0 ok, 1 missing run.json/contract/cwd or tmux failure, 2 usage error.
+# Prints "<window-id> <session-id>" on success; the window id is mux.sh's handle.
+# Exit codes: 0 ok, 1 missing run.json/contract/cwd, bad mux or no window opened, 2 usage error.
 
 usage="usage: launch.sh <run-dir> <step> <cwd> <role-line> <prompt> [lane]"
 if [ "$#" -ne 5 ] && [ "$#" -ne 6 ]; then
@@ -45,6 +45,14 @@ run_json="$run_dir/run.json"
 slug=$(jq -r '.slug' "$run_json")
 orchestrator=$(jq -r '.orchestrator' "$run_json")
 tmux_session=$(jq -r '.tmux_session' "$run_json")
+mux=$(jq -r '.mux // "tmux"' "$run_json")
+case "$mux" in
+  tmux | rex) ;;
+  *)
+    echo "launch.sh: run.json mux must be tmux or rex, got '$mux'" >&2
+    exit 1
+    ;;
+esac
 model=$(jq -r '.model' "$run_json")
 thinking=$(jq -r '.thinking' "$run_json")
 # A run.json without lane_env is one lane, as in next-plan.sh.
@@ -88,6 +96,12 @@ pause_dir=$(SPEC_RUNNER_SOURCE_ONLY=1 . "$skill_dir/scripts/watchdog.sh" && paus
 
 {
   echo '#!/bin/bash'
+  # A Rex tab starts with the login shell's environment; the worker runs the repo's commands
+  # with the orchestrator's PATH.
+  printf 'export PATH=%q\n' "$PATH"
+  # Without the token Pi cannot register a resume command with Rex, which would restart the
+  # worker after a server restart as a bare `pi --session <id>`: no contract, model or flags.
+  echo 'unset OSC7577_TOKEN'
   echo 'export PI_INTERCOM_ASK_TIMEOUT_MS=1800000'
   # No footer, no auto-resume widget or notices in the pane; pause signalled by file instead.
   echo 'export PI_HIDE_STATUS=1'
@@ -111,16 +125,9 @@ pause_dir=$(SPEC_RUNNER_SOURCE_ONLY=1 . "$skill_dir/scripts/watchdog.sh" && paus
 } > "$launch_file"
 chmod +x "$launch_file"
 
-# "=" makes tmux match the session name exactly; a bare name also matches by prefix.
-# A missing session starts with the step as its only window: an idle first window would
-# stay unused and keep the session alive after the run.
-if tmux has-session -t "=$tmux_session" > /dev/null 2>&1; then
-  window_id=$(tmux new-window -d -P -F '#{window_id}' -t "=$tmux_session:" -c "$cwd" "$(printf '%q' "$launch_file")" 2> /dev/null)
-else
-  window_id=$(tmux new-session -d -P -F '#{window_id}' -s "$tmux_session" -c "$cwd" "$(printf '%q' "$launch_file")" 2> /dev/null)
-fi
+window_id=$("$skill_dir/scripts/mux.sh" open "$mux" "$tmux_session" "$step" "$cwd" "$launch_file")
 if [ -z "$window_id" ]; then
-  echo "launch.sh: tmux could not open a window in session $tmux_session" >&2
+  echo "launch.sh: could not open a $mux window in session $tmux_session" >&2
   exit 1
 fi
 
