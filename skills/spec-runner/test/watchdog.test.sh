@@ -66,6 +66,9 @@ line 12
 line 13
 line 14" "$got" "pane_tail keeps the last 6 content lines"
 case "$got" in *"Retry failed after"*) fail "pane_tail still has the old marker" ;; esac
+printf 'line 1\n────\n\nline 2\n' > "$STUB_DIR/rex.capture.out"
+assert_eq "line 1
+line 2" "$(pane_tail block:b)" "pane_tail reads a Rex tab"
 
 # worker_status
 echo '{"sessions":[{"id":"other","status":"working"},{"id":"abc","status":"idle"}]}' \
@@ -266,6 +269,58 @@ write_run r1 /s/2026-12-02T15-53-38-780Z_id.jsonl complete $$
 SPEC_RUNNER_TICK_S=0 SPEC_RUNNER_IDLE_S=0 run_limited bash "$watchdog" @1 id orch p1-execute
 assert_eq "1" "$(grep -c '^pi-intercom send' "$STUB_DIR/calls.log")" "idle is reported once the run has ended"
 rm -rf "$runs_dir"/*
+
+# Rex: the loop ends when the block is gone, and only then.
+: > "$STUB_DIR/calls.log"
+echo 3 > "$STUB_DIR/rex.block.inspect.exit"
+SPEC_RUNNER_TICK_S=0 run_limited bash "$watchdog" block:b id orch p1-plan
+assert_eq "0" "$?" "rex loop exits 0 when the block is gone"
+assert_eq "rex block inspect -s block:b block:b --json" "$(cat "$STUB_DIR/calls.log")" "the rex window check"
+rm "$STUB_DIR/rex.block.inspect.exit"
+
+# rex_stub <n>: `rex block inspect` exits 4 (server unreachable) on checks 1..n-1 and 3 from check n.
+rex_stub() {
+  cat > "$STUB_DIR/rex" <<STUB
+#!/bin/bash
+stub_dir=\$(cd "\$(dirname "\$0")" && pwd)
+line=rex
+for arg in "\$@"; do line="\$line \$(printf '%q' "\$arg")"; done
+echo "\$line" >> "\$stub_dir/calls.log"
+if [ "\$1 \$2" = "block inspect" ]; then
+  echo x >> "\$stub_dir/window-check-count"
+  if [ "\$(wc -l < "\$stub_dir/window-check-count")" -ge $1 ]; then exit 3; fi
+  exit 4
+fi
+[ -f "\$stub_dir/rex.\$1.out" ] && cat "\$stub_dir/rex.\$1.out"
+exit 0
+STUB
+}
+
+# Review Focus 1: an unreachable Rex server does not end the watch; the idle worker is still reported.
+rex_stub 3
+: > "$STUB_DIR/calls.log"
+rm -f "$STUB_DIR/window-check-count"
+: > "$STUB_DIR/rex.capture.out"
+echo '{"sessions":[{"id":"id","status":"idle"}]}' > "$STUB_DIR/pi-intercom.list.out"
+SPEC_RUNNER_TICK_S=0 SPEC_RUNNER_IDLE_S=0 run_limited bash "$watchdog" block:b id orch p1-plan
+assert_eq "0" "$?" "rex loop exits 0 after the block closes"
+assert_eq "3" "$(grep -c '^rex block inspect ' "$STUB_DIR/calls.log")" "rex: failed checks do not end the watch"
+assert_eq "1" "$(grep -c '^pi-intercom send' "$STUB_DIR/calls.log")" "rex: one idle notice despite failed checks"
+
+# Rex: a dropped connection is nudged with the verbatim text.
+rex_stub 7
+: > "$STUB_DIR/calls.log"
+rm -f "$STUB_DIR/window-check-count"
+printf 'Retry failed after 3 attempts\n' > "$STUB_DIR/rex.capture.out"
+echo '{"sessions":[{"id":"id","status":"working"}]}' > "$STUB_DIR/pi-intercom.list.out"
+SPEC_RUNNER_TICK_S=0 SPEC_RUNNER_MAX_NUDGES=2 run_limited bash "$watchdog" block:b id orch p1-plan
+assert_eq "0" "$?" "rex nudge loop exits 0"
+assert_eq "2" "$(grep -c '^rex send -s block:b -b block:b -- ' "$STUB_DIR/calls.log")" "rex nudges stop at the maximum"
+assert_contains "$(cat "$STUB_DIR/calls.log")" \
+  'rex send -s block:b -b block:b -- Continue\ the\ task\ from\ where\ you\ stopped\ \(the\ connection\ dropped\).' \
+  "rex nudge text is verbatim"
+assert_eq "2" "$(grep -c '^rex send-key -s block:b -b block:b enter' "$STUB_DIR/calls.log")" "rex nudge presses Enter"
+if grep -q '^tmux ' "$STUB_DIR/calls.log"; then fail "a Rex step reached tmux"; fi
 
 # Real tmux on a private server (socket in the test's temp dir): the loop exits once its window
 # is killed. tmux 3.6a's `display-message -p -t <missing window>` exits 0, which only a real

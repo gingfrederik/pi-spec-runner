@@ -1,8 +1,9 @@
 #!/bin/bash
 # Watches one step session. Usage: watchdog.sh <window-id> <worker-session-id> <orchestrator-name> <step>
+# <window-id> is the step's handle from launch.sh: a tmux window id or a Rex block id (mux.sh).
 # Nudges a worker whose connection dropped; tells the orchestrator over pi-intercom when the worker
 # is idle without a report (a worker gone from the intercom list counts as idle). A step has no
-# run-time limit. Exits when the tmux window is gone.
+# run-time limit. Exits when the step's tmux window or Rex tab is gone.
 # A paused worker (auto-resume.ts has scheduled a resume) is neither nudged nor reported.
 # A waiting worker (idle while a pi-subagents async run it launched is live) is not reported.
 # Overrides: SPEC_RUNNER_TICK_S (60), SPEC_RUNNER_IDLE_S (300), SPEC_RUNNER_MAX_NUDGES (3),
@@ -11,6 +12,9 @@
 
 NUDGE_TEXT='Continue the task from where you stopped (the connection dropped).'
 
+# mux_alive, mux_tail, mux_send: the tmux or Rex call for a handle.
+. "$(dirname "${BASH_SOURCE[0]}")/mux.sh"
+
 intercom_cli() {
   "${SPEC_RUNNER_INTERCOM:-$HOME/.pi/agent/npm/node_modules/.bin/pi-intercom}" "$@"
 }
@@ -18,7 +22,7 @@ intercom_cli() {
 # pane_tail <window-id>: last 6 non-empty, non-rule lines of the pane.
 # A rule line holds only whitespace and box-drawing characters or "-".
 pane_tail() {
-  tmux capture-pane -p -t "$1" 2>/dev/null \
+  mux_tail "$1" 2>/dev/null \
     | perl -CSD -ne 'print unless /^[\s\x{2500}-\x{257F}-]*$/' \
     | tail -n 6
 }
@@ -133,8 +137,7 @@ watch_loop() {
   last=$(now_s)
 
   while :; do
-    # list-panes fails for a missing window; display-message -p does not (tmux 3.6a).
-    tmux list-panes -t "$window_id" >/dev/null 2>&1 || return 0
+    mux_alive "$window_id" 2>/dev/null || return 0
 
     now=$(now_s)
     delta=$((now - last))
@@ -160,8 +163,7 @@ watch_loop() {
     case "$action" in
       nudge)
         echo "watchdog: nudging $step ($((nudges + 1)))"
-        tmux send-keys -t "$window_id" -l "$NUDGE_TEXT"
-        tmux send-keys -t "$window_id" Enter
+        mux_send "$window_id" "$NUDGE_TEXT"
         nudges=$((nudges + 1))
         ;;
       notify-idle)
