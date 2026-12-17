@@ -28,6 +28,17 @@ echo 3 > "$STUB_DIR/pi-intercom.send.exit"
 "$SPEC_RUNNER_INTERCOM" send a b
 assert_eq "3" "$?" "pi-intercom honours its .exit file"
 
+echo '{"windows":[]}' > "$STUB_DIR/rex.window.ls.out"
+assert_eq '{"windows":[]}' "$(rex window ls -s x --json)" "rex prints the .out file of a two-word subcommand"
+echo 3 > "$STUB_DIR/rex.block.inspect.exit"
+rex block inspect -s b b --json
+assert_eq "3" "$?" "rex honours the .exit file of a two-word subcommand"
+rex block close -s b b
+assert_eq "0" "$?" "rex block close has its own key"
+assert_contains "$(cat "$STUB_DIR/calls.log")" "rex block close -s b b" "rex call is logged"
+echo "sessions" > "$STUB_DIR/rex.ls.out"
+assert_eq "sessions" "$(rex ls --json)" "rex prints the .out file of a one-word subcommand"
+
 touch "$STUB_DIR/window-gone"
 tmux list-panes -t @7 >/dev/null
 assert_eq "1" "$?" "tmux list-panes exits 1 when window-gone exists"
