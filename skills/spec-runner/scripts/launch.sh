@@ -105,6 +105,9 @@ pause_dir=$(SPEC_RUNNER_SOURCE_ONLY=1 . "$skill_dir/scripts/watchdog.sh" && paus
   echo 'export PI_INTERCOM_ASK_TIMEOUT_MS=1800000'
   # No footer, no auto-resume widget or notices in the pane; pause signalled by file instead.
   echo 'export PI_HIDE_STATUS=1'
+  # A worker is unattended, so it reports no state to the terminal (OSC 7501): a Rex tab would
+  # raise a badge, a sound or a notification for every step. The owner hears from the orchestrator.
+  echo 'export PI_PROGRAM_STATUS=0'
   printf 'export PI_AUTO_RESUME_PAUSE_DIR=%q\n' "$pause_dir"
   jq -r '.worker_env | to_entries[] | "\(.key)\t\(.value)"' "$run_json" |
     while IFS=$'\t' read -r key value; do

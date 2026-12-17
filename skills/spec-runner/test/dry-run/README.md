@@ -103,6 +103,7 @@ row of "What to check" that does not name tmux applies, plus:
 | the run chose Rex | `jq -r .mux run.json` prints `rex`; every `window_id` starts with `block:` |
 | the Rex session `toy` holds one tab per running step and no shell tab | while it runs: `rex window ls -s <id> --json \| jq '.windows \| length'` equals `jq '.current_steps \| length' run.json`, where `<id>` is `toy`'s `session_id` in `rex ls --json` |
 | Rex cannot resume a worker by itself | `rex block call -s <window_id> -b <window_id> program_resume_records` lists no record |
+| a worker raises no badge, sound or notification | `rex block call -s <window_id> -b <window_id> program_status` lists no record, and no notification names a step's worktree; the orchestrator's tab does report |
 | nothing is left after the run | `rex ls` lists no `toy` session; `pgrep -fl watchdog.sh` is empty |
 
 **Watchdog.** As in the normal run, with `rex new toy-orch --env SPEC_RUNNER_IDLE_S=90 …` and the

@@ -50,6 +50,11 @@ A run started from a Rex terminal (outside tmux) opens its step sessions as tabs
 named after the spec; open it from Rex's session picker to watch. Any other run uses a tmux session
 of that name. Either session holds step sessions only and is gone when the run ends.
 
+Step sessions are unattended, so they stay quiet: they run with `PI_PROGRAM_STATUS=0` (no tab
+badge, sound or notification from Rex) and `PI_HIDE_STATUS=1`. An extension of yours that sends
+notifications should skip a session that has `PI_HIDE_STATUS=1`; the orchestrator's session has
+neither variable.
+
 The repo's `AGENTS.md` should name its install command and its verification commands; the run
 records them and holds every merge to them. [skills/spec-runner/SKILL.md](skills/spec-runner/SKILL.md)
 is the full procedure.

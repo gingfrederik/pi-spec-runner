@@ -49,6 +49,7 @@ assert_contains "$launch_file" "--append-system-prompt" "launch file appends the
 case "$launch_file" in *"exit 1"*) fail "launch file exits early: [$launch_file]" ;; esac
 assert_contains "$launch_file" "export PATH=$(printf '%q' "$PATH")" "launch file exports launch.sh's PATH"
 assert_contains "$launch_file" "unset OSC7577_TOKEN" "launch file drops the resume token"
+assert_contains "$launch_file" "export PI_PROGRAM_STATUS=0" "launch file turns off the worker's status reports"
 path_line=$(grep -n '^export PATH=' "$RUN/launch-p1-plan.sh" | cut -d: -f1)
 env_line=$(grep -n '^export ANDROID_SERIAL=' "$RUN/launch-p1-plan.sh" | cut -d: -f1)
 [ "$path_line" -lt "$env_line" ] || fail "PATH must come before worker_env so worker_env can replace it"
@@ -71,6 +72,7 @@ printf '%s' "$last" > "$stub_dir/pi-last-arg"
 printf '%s\n' "$#" > "$stub_dir/pi-argc"
 printf '%s' "${OSC7577_TOKEN-unset}" > "$stub_dir/pi-token"
 printf '%s' "$PATH" > "$stub_dir/pi-path"
+printf '%s' "${PI_PROGRAM_STATUS-unset}" > "$stub_dir/pi-program-status"
 STUB
 # The worker gets launch.sh's PATH, not the tab's, and not the tab's resume token.
 spaced="$SPEC_RUNNER_TEST_TMP/a dir"
@@ -79,6 +81,8 @@ PATH="$PATH:$spaced" "$launch" "$RUN" p1-plan "$WORKDIR" 'Role: planner.' "$prom
 assert_eq "0" "$?" "quoting case exits 0"
 OSC7577_TOKEN=secret PATH="$STUB_DIR:/usr/bin:/bin" bash "$RUN/launch-p1-plan.sh" > /dev/null
 assert_eq "unset" "$(cat "$STUB_DIR/pi-token")" "the worker does not get the resume token"
+# A worker is unattended: its tab must not raise the terminal's badges, sounds or notifications.
+assert_eq "0" "$(cat "$STUB_DIR/pi-program-status")" "the worker reports no program status to the terminal"
 assert_eq "$PATH:$spaced" "$(cat "$STUB_DIR/pi-path")" "the worker gets launch.sh's PATH"
 assert_eq "$prompt" "$(cat "$STUB_DIR/pi-last-arg")" "prompt reaches pi byte for byte"
 # --session-id ID --model M --thinking T --approve --append-system-prompt C -n NAME PROMPT
