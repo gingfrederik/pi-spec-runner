@@ -94,9 +94,10 @@ mux_send() {
   local kind
   kind=$(mux_kind "$1") || return 2
   if [ "$kind" = tmux ]; then
-    tmux send-keys -t "$1" -l "$2" > /dev/null && tmux send-keys -t "$1" Enter > /dev/null
+    # "--", here and below: text that starts with "-" is text, not an option.
+    tmux send-keys -t "$1" -l -- "$2" > /dev/null && tmux send-keys -t "$1" Enter > /dev/null
   else
-    # "--": text that starts with "-" is text. `rex send --submit` does not exist in Rex 1.0.1.
+    # `rex send --submit` does not exist in Rex 1.0.1.
     rex send -s "$1" -b "$1" -- "$2" > /dev/null && rex send-key -s "$1" -b "$1" enter > /dev/null
   fi
 }

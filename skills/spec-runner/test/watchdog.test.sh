@@ -235,7 +235,7 @@ SPEC_RUNNER_TICK_S=0 SPEC_RUNNER_MAX_NUDGES=2 run_limited bash "$watchdog" @1 id
 assert_eq "0" "$?" "nudge loop exits 0"
 assert_eq "2" "$(grep -c '^tmux send-keys -t @1 -l ' "$STUB_DIR/calls.log")" "nudges stop at the maximum"
 assert_contains "$(cat "$STUB_DIR/calls.log")" \
-  'tmux send-keys -t @1 -l Continue\ the\ task\ from\ where\ you\ stopped\ \(the\ connection\ dropped\).' \
+  'tmux send-keys -t @1 -l -- Continue\ the\ task\ from\ where\ you\ stopped\ \(the\ connection\ dropped\).' \
   "nudge text is verbatim"
 assert_contains "$(cat "$STUB_DIR/calls.log")" 'tmux send-keys -t @1 Enter' "nudge presses Enter"
 

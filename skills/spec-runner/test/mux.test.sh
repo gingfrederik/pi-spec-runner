@@ -35,8 +35,9 @@ touch "$STUB_DIR/window-gone"; mux_alive @1; assert_eq "1" "$?" "tmux alive, win
 reset; echo "pane text" > "$STUB_DIR/tmux.capture-pane.out"
 assert_eq "pane text" "$(mux_tail @1)" "tmux tail"
 assert_eq "tmux capture-pane -p -t @1" "$(calls)" "tmux tail call"
-reset; mux_send @1 'a (b)'
-assert_eq "tmux send-keys -t @1 -l a\\ \\(b\\)
+# Review Focus 3: text that starts with "-" is text, not an option.
+reset; mux_send @1 "-it's (b)"
+assert_eq "tmux send-keys -t @1 -l -- -it\\'s\\ \\(b\\)
 tmux send-keys -t @1 Enter" "$(calls)" "tmux send calls"
 reset; mux_close @1; assert_eq "tmux kill-window -t @1" "$(calls)" "tmux close call"
 reset; mux_end tmux demo; assert_eq "0" "$?" "tmux end exits 0"; assert_eq "" "$(calls)" "tmux end does nothing"
@@ -68,7 +69,6 @@ echo 4 > "$STUB_DIR/rex.block.inspect.exit"; mux_alive block:b; assert_eq "0" "$
 reset; echo "pane text" > "$STUB_DIR/rex.capture.out"
 assert_eq "pane text" "$(mux_tail block:b)" "rex tail"
 assert_eq "rex capture -s block:b -b block:b --trim" "$(calls)" "rex tail call"
-# Review Focus 3: text that starts with "-" is text, not an option.
 reset; mux_send block:b "-it's (b)"
 assert_eq "rex send -s block:b -b block:b -- -it\\'s\\ \\(b\\)
 rex send-key -s block:b -b block:b enter" "$(calls)" "rex send calls"
@@ -101,6 +101,53 @@ done
 reset; "$mux" alive @1; assert_eq "tmux list-panes -t @1" "$(calls)" "the script form runs the function"
 touch "$STUB_DIR/window-gone"; "$mux" alive @1; assert_eq "1" "$?" "the script form exits as the function does"
 
+# The real multiplexers below run this as the step: it echoes what is typed into it.
+step_file="$SPEC_RUNNER_TEST_TMP/a step.sh"
+printf '#!/bin/bash\nexec cat\n' > "$step_file"
+chmod +x "$step_file"
+# wait_for <command…>: retries for up to 5 s.
+wait_for() {
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    "$@" && return 0
+    sleep 0.5
+  done
+  return 1
+}
+tail_has() { case "$(mux_tail "$1")" in *"$2"*) return 0 ;; esac; return 1; }
+not_alive() { ! mux_alive "$1"; }
+
+# Real tmux on a private server (socket in the test's temp dir): a new session holds the step and
+# nothing else, and ends with its last window.
+real_tmux=$(type -a -p tmux | grep -v "^$STUB_DIR/" | head -n 1)
+if [ -z "$real_tmux" ]; then
+  echo "SKIP real-tmux: no tmux binary outside the stubs"
+else
+  # -f /dev/null: the private server must not load the user's ~/.tmux.conf or its plugins.
+  printf '#!/bin/bash\nunset TMUX\nexec %q -f /dev/null -S %q "$@"\n' "$real_tmux" "$SPEC_RUNNER_TEST_TMP/tmux-socket" > "$STUB_DIR/tmux"
+  # tmux_fail <message>: stop the private server, then fail.
+  tmux_fail() {
+    tmux kill-server 2> /dev/null
+    fail "$1"
+  }
+  first=$(mux_open tmux mux-test step-1 "$SPEC_RUNNER_TEST_TMP" "$step_file")
+  case "$first" in @*) ;; *) tmux_fail "real tmux: first open gave [$first]" ;; esac
+  windows=$(tmux list-windows -t =mux-test | wc -l | tr -d ' ')
+  [ "$windows" = 1 ] || tmux_fail "real tmux: a new session has $windows windows"
+  second=$(mux_open tmux mux-test step-2 "$SPEC_RUNNER_TEST_TMP" "$step_file")
+  case "$second" in @*) ;; *) tmux_fail "real tmux: second open gave [$second]" ;; esac
+  windows=$(tmux list-windows -t =mux-test | wc -l | tr -d ' ')
+  [ "$windows" = 2 ] || tmux_fail "real tmux: two steps made $windows windows"
+  mux_send "$first" "-it's (b)" 2> /dev/null
+  wait_for tail_has "$first" "-it's (b)" || tmux_fail "real tmux: sent text is not in the window: [$(mux_tail "$first")]"
+  mux_close "$first"
+  wait_for not_alive "$first" || tmux_fail "real tmux: a closed window is still alive"
+  mux_alive "$second" || tmux_fail "real tmux: closing one window closed the other"
+  mux_close "$second"
+  if tmux has-session -t =mux-test 2> /dev/null; then tmux_fail "real tmux: the session outlived its last window"; fi
+  tmux kill-server 2> /dev/null
+fi
+
 # Real Rex, on request only: it uses the live server, where the user's own sessions are.
 real_rex=$(type -a -p rex | grep -v "^$STUB_DIR/" | head -n 1)
 if [ "${SPEC_RUNNER_TEST_REX:-}" != 1 ] || [ -z "$real_rex" ]; then
@@ -109,9 +156,6 @@ else
   rm -f "$STUB_DIR/rex"
   hash -r # bash remembers the stub's path
   label="spec-runner-test-$$"
-  step_file="$SPEC_RUNNER_TEST_TMP/step.sh"
-  printf '#!/bin/bash\nexec cat\n' > "$step_file"
-  chmod +x "$step_file"
   session_ids() {
     rex ls --json | jq -r --arg l "$label" '.sessions[] | select(.label == $l) | .session_id'
   }
@@ -121,18 +165,6 @@ else
     for id in $(session_ids); do rex kill "$id" > /dev/null 2>&1; done
     fail "$1"
   }
-  # wait_for <command…>: retries for up to 5 s.
-  wait_for() {
-    local _
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      "$@" && return 0
-      sleep 0.5
-    done
-    return 1
-  }
-  tail_has() { case "$(mux_tail "$1")" in *"$2"*) return 0 ;; esac; return 1; }
-  not_alive() { ! mux_alive "$1"; }
-
   first=$(mux_open rex "$label" step-1 "$SPEC_RUNNER_TEST_TMP" "$step_file")
   second=$(mux_open rex "$label" step-2 "$SPEC_RUNNER_TEST_TMP" "$step_file")
   case "$first" in block:*) ;; *) real_fail "real rex: first open gave [$first]" ;; esac
