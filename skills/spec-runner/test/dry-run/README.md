@@ -138,6 +138,20 @@ the checks below, `run.json` is `/tmp/toy-parallel/.worktrees/toy/.spec-runner/r
 | every merge was conflict-free and `main` untouched | `git log --graph`; `git rev-parse main` equals `/tmp/toy-parallel-main-before.txt` |
 | no watchdog left | `pgrep -fl watchdog.sh` is empty |
 
+## Outcomes, 2026-12-17 (Rex)
+
+Model `anthropic/claude-sonnet-5-5`, thinking `medium`, Rex 1.0.1. The skill ran as a copy named `spec-runner-next`. The orchestrator ran in a Rex session of its own, started with `rex new toy-orch … --interactive --env SPEC_RUNNER_IDLE_S=90`.
+
+| Run | Repo | Result |
+|---|---|---|
+| Full run | `/tmp/toy-rex` | Pass, about 4 min. `mux` is `rex`. 8 steps, each in its own tab of the Rex session `toy`, with 8 distinct `block:` ids. Sampled every 10 s, the session held the running step's tab and nothing else, and no worker tab had a resume record. 8 reports over intercom, every tab closed with `mux.sh close`, 2 `--no-ff` merges, worktrees and branches removed, audit 1 with no gaps, publish in manual checks, `main` unchanged. `mux.sh end rex toy` removed the session at the final report. |
+| Watchdog | `/tmp/toy-rex-wd` | Pass. `p1-plan` was interrupted with two `rex send-key … escape`. The notice came 109 s later; the orchestrator read the tab with `mux.sh tail`, nudged once with `mux.sh send`, set `nudged` and started the timer. The worker went on and reported, and the run finished with both plans merged. `recheck p1-plan` arrived 600 s after the nudge and was ignored. |
+
+Observations, not changed:
+- The nudge reached the worker as `ur last operation was aborted…`: the two Escapes left the tab in pi-vim NORMAL mode, as under tmux ("Open observations" below).
+- A step's watchdog notices its closed tab at its next tick, so `pgrep -fl watchdog.sh` is empty up to 60 s after the final report, not at once. The same holds under tmux.
+- Not checked: a Rex server restart during a run, and whether creating the run's session changes what the Rex app shows.
+
 ## Outcomes, 2026-11-14
 
 Model `anthropic/claude-sonnet-5-5`, thinking `medium`, with the jobs extension installed. The skill ran as a copy named `spec-runner-next`.
