@@ -84,9 +84,56 @@ mux_end rex demo; case "$(calls)" in *"rex kill"*) fail "rex end closed a sessio
 reset; echo '{"sessions":[{"label":"demo","session_id":"session:s"}]}' > "$STUB_DIR/rex.ls.out"
 echo 4 > "$STUB_DIR/rex.window.ls.exit"
 mux_end rex demo; case "$(calls)" in *"rex kill"*) fail "rex end closed a session whose windows it could not list" ;; esac
+# Nor is an answer without a window list: only a list that was read and is empty ends the session.
+reset; echo '{"sessions":[{"label":"demo","session_id":"session:s"}]}' > "$STUB_DIR/rex.ls.out"
+echo '{}' > "$STUB_DIR/rex.window.ls.out"
+mux_end rex demo; case "$(calls)" in *"rex kill"*) fail "rex end closed a session on an answer without a window list" ;; esac
 reset; echo '{"sessions":[]}' > "$STUB_DIR/rex.ls.out"
 mux_end rex demo; assert_eq "0" "$?" "rex end without a session exits 0"
 case "$(calls)" in *"rex kill"*) fail "rex end killed something without a session" ;; esac
+
+# Two first launches at once (a run with two lanes starts two steps together) make one session.
+# This rex has no session until `rex new`, which takes 0.3 s, has run.
+reset
+cat > "$STUB_DIR/rex" <<'STUB'
+#!/bin/bash
+stub_dir=$(cd "$(dirname "$0")" && pwd)
+echo "rex $*" >> "$stub_dir/calls.log"
+case "$1 $2" in
+  "ls --json")
+    if [ -e "$stub_dir/session-made" ]; then
+      echo '{"sessions":[{"label":"demo","session_id":"session:s"}]}'
+    else
+      echo '{"sessions":[]}'
+    fi
+    ;;
+  "new demo")
+    sleep 0.3
+    touch "$stub_dir/session-made"
+    echo '{"initial_windows":[{"block_ids":["block:b1"]}]}'
+    ;;
+  "window new") echo '{"block_ids":["block:b2"]}' ;;
+esac
+STUB
+mux_open rex demo p1-plan /w /f > "$SPEC_RUNNER_TEST_TMP/open-1" &
+mux_open rex demo p2-plan /w /f > "$SPEC_RUNNER_TEST_TMP/open-2" &
+wait
+assert_eq "1" "$(grep -c '^rex new ' "$STUB_DIR/calls.log")" "two first opens at once create one Rex session"
+assert_eq "block:b1 block:b2" "$(sort "$SPEC_RUNNER_TEST_TMP/open-1" "$SPEC_RUNNER_TEST_TMP/open-2" | tr '\n' ' ' | sed 's/ $//')" \
+  "two first opens at once both get a tab"
+rm -f "$STUB_DIR/session-made"
+cp "$STUB_DIR/.stub-template" "$STUB_DIR/rex"
+
+# A lock left behind by a killed open delays the next one; it does not stop it.
+reset; echo "@42" > "$STUB_DIR/tmux.new-window.out"
+printf '#!/bin/bash\nexit 0\n' > "$STUB_DIR/sleep"
+chmod +x "$STUB_DIR/sleep"
+stale_lock="${TMPDIR:-/tmp}/spec-runner-mux-stale_demo.lock"
+mkdir -p "$stale_lock"
+assert_eq "@42" "$(mux_open tmux "stale demo" p1-plan /w /f)" "open goes on past a stale lock"
+[ ! -e "$stale_lock" ] || { rmdir "$stale_lock"; fail "open left the lock behind"; }
+rm -f "$STUB_DIR/sleep"
+hash -r
 
 # Unknown handles and multiplexers, and the script form.
 for op in alive tail close; do
@@ -130,6 +177,17 @@ else
     tmux kill-server 2> /dev/null
     fail "$1"
   }
+  # Four first launches at once: one session, four windows.
+  for n in 1 2 3 4; do
+    mux_open tmux mux-race "step-$n" "$SPEC_RUNNER_TEST_TMP" "$step_file" > "$SPEC_RUNNER_TEST_TMP/race-$n" &
+  done
+  wait
+  handles=$(cat "$SPEC_RUNNER_TEST_TMP"/race-? | grep -c '^@')
+  [ "$handles" = 4 ] || tmux_fail "real tmux: 4 first opens at once gave $handles windows"
+  windows=$(tmux list-windows -t =mux-race | wc -l | tr -d ' ')
+  [ "$windows" = 4 ] || tmux_fail "real tmux: 4 first opens at once left $windows windows"
+  tmux kill-session -t =mux-race
+
   first=$(mux_open tmux mux-test step-1 "$SPEC_RUNNER_TEST_TMP" "$step_file")
   case "$first" in @*) ;; *) tmux_fail "real tmux: first open gave [$first]" ;; esac
   windows=$(tmux list-windows -t =mux-test | wc -l | tr -d ' ')

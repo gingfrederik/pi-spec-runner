@@ -34,9 +34,10 @@ mux_rex_session() {
     | jq -r --arg l "$1" 'first(.sessions[] | select(.label == $l) | .session_id) // empty' 2> /dev/null
 }
 
+# mux_open_now: mux_open without its lock.
 # A new session starts with the step as its only window: an idle first window would stay unused,
 # and under tmux it would keep the session alive after the run.
-mux_open() {
+mux_open_now() {
   local mux=$1 session=$2 step=$3 cwd=$4 file=$5 handle id
   case "$mux" in
     tmux)
@@ -64,6 +65,22 @@ mux_open() {
       ;;
   esac
   [ -n "$handle" ] || return 1
+  echo "$handle"
+}
+
+# One open at a time per session. A run with two lanes launches two steps at once: without the
+# lock both find no session and both create one. A lock left by a killed open is ignored after 30 s.
+mux_open() {
+  local lock tries=0 handle rc
+  lock="${TMPDIR:-/tmp}/spec-runner-mux-$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_').lock"
+  until mkdir "$lock" 2> /dev/null || [ "$tries" -ge 300 ]; do
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  handle=$(mux_open_now "$@")
+  rc=$?
+  rmdir "$lock" 2> /dev/null
+  [ "$rc" -eq 0 ] || return "$rc"
   echo "$handle"
 }
 
@@ -114,13 +131,16 @@ mux_close() {
 
 # tmux ends a session with its last window. A Rex session stays, empty, so a finished run closes it.
 mux_end() {
-  local id count
+  local id listing count
   case "$1" in
     tmux) return 0 ;;
     rex)
       id=$(mux_rex_session "$2") || return 1
       [ -n "$id" ] || return 0
-      count=$(rex window ls -s "$id" --json 2> /dev/null | jq '.windows | length' 2> /dev/null)
+      # Only a window list that was read and is empty: a failed call or another answer is not "empty".
+      listing=$(rex window ls -s "$id" --json 2> /dev/null) || return 1
+      count=$(printf '%s' "$listing" \
+        | jq 'if (.windows | type) == "array" then .windows | length else empty end' 2> /dev/null)
       if [ "$count" = 0 ]; then
         rex kill "$id" > /dev/null
       fi
