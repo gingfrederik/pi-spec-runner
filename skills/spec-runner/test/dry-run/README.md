@@ -1,6 +1,6 @@
 # spec-runner dry run
 
-An end-to-end run of the skill on a toy repo, with real `tmux`, `pi` and pi-intercom. It is not
+An end-to-end run of the skill on a toy repo, with real `tmux` (or Rex), `pi` and pi-intercom. It is not
 part of `test/run.sh`: it costs model tokens and takes a few minutes per run.
 
 ## Make the toy repo
@@ -54,6 +54,7 @@ Use one run at a time per slug. Before the next run, kill `toy-orch` and `toy`
 |---|---|
 | 2 plans; the npm publish is a manual check, not a plan | `jq '.plans[]|{n,slug,depends_on}, [.plans[].manual_checks]' run.json` |
 | every step has its own window in tmux session `toy` | `tmux list-windows -t =toy` while it runs; distinct `window_id`s in `steps[]` |
+| session `toy` holds step windows only, and is gone after the run | `tmux list-windows -t =toy` shows no `runner` window while it runs; `tmux has-session -t =toy` fails after the final report |
 | reports arrive over intercom | the orchestrator's session file has one `intercom_message` per step |
 | each plan merges `--no-ff` into `toy`; worktree and branch gone | `git log --graph`; `git branch`; `git worktree list` |
 | the audit ran | `audits[0]`, `.spec-runner/audit-1.md` |
@@ -81,6 +82,33 @@ timer. The worker then finishes and reports, and the `recheck <step>` that arriv
 **Blocked path.** Run on a `--blocked` repo. Plan 1 ends `blocked` with branch `toy-1-slugify` and
 its worktree kept; plan 2 (`depends_on: [1]`) is `skipped`; the audit leaves both out; the report
 lists both.
+
+## Rex
+
+The normal run with its step sessions in Rex. Run it from a Rex terminal, outside tmux. The
+orchestrator gets a Rex session of its own; `--interactive` gives it the environment of a terminal
+you would start Pi in:
+
+```bash
+git -C /tmp/toy rev-parse main > /tmp/toy-main-before.txt
+rex new toy-orch -c /tmp/toy --interactive -- \
+  pi --model anthropic/claude-sonnet-5-5 --thinking medium '/skill:spec-runner docs/specs/toy-design.md'
+```
+
+Watch `toy-orch` and `toy` from Rex's session picker, and `run.json` as in the normal run. Every
+row of "What to check" that does not name tmux applies, plus:
+
+| Check | How |
+|---|---|
+| the run chose Rex | `jq -r .mux run.json` prints `rex`; every `window_id` starts with `block:` |
+| the Rex session `toy` holds one tab per running step and no shell tab | while it runs: `rex window ls -s <id> --json \| jq '.windows \| length'` equals `jq '.current_steps \| length' run.json`, where `<id>` is `toy`'s `session_id` in `rex ls --json` |
+| Rex cannot resume a worker by itself | `rex block call -s <window_id> -b <window_id> program_resume_records` lists no record |
+| nothing is left after the run | `rex ls` lists no `toy` session; `pgrep -fl watchdog.sh` is empty |
+
+**Watchdog.** As in the normal run, with `rex new toy-orch --env SPEC_RUNNER_IDLE_S=90 …` and the
+two `Escape` presses sent as `rex send-key -s <window_id> -b <window_id> escape`.
+
+Before the next run, close `toy-orch` (`rex kill <id>`) and use a fresh repo directory.
 
 ## Two lanes
 

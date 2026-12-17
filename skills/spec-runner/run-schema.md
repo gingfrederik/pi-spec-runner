@@ -5,11 +5,11 @@ every step, and after every change of a plan's status, so a resume reads the tru
 
 - Times are ISO 8601 UTC strings. An open value is `null`.
 - Step names are `p<n>-plan`, `p<n>-execute`, `p<n>-review<k>`, `p<n>-fix<k>`, `p<n>-sync`, `p<n>-redfix`, `audit<g>`.
-- `launch.sh` reads the eight fields marked `launch.sh`. `next-plan.sh` reads `orchestrator`, `lane_env`
+- `launch.sh` reads the nine fields marked `launch.sh`. `next-plan.sh` reads `orchestrator`, `lane_env`
   and, of each plan, `status`, `depends_on`, `paths`, `exclusive` and `lane`. `watchdog.sh` reads
   nothing from `run.json`. The orchestrator reads and writes everything else.
-- Keep `slug`, `orchestrator`, `tmux_session`, `model`, `thinking`, `worker_env`, `worker_flags` and
-  `lane_env` exactly as typed below. A different name or type breaks `launch.sh`.
+- Keep `slug`, `orchestrator`, `tmux_session`, `mux`, `model`, `thinking`, `worker_env`, `worker_flags`
+  and `lane_env` exactly as typed below. A different name or type breaks `launch.sh`.
 
 ## Fields
 
@@ -19,7 +19,8 @@ Run:
 |---|---|---|---|
 | `slug` | string | run start | `launch.sh`, orchestrator |
 | `orchestrator` | string, `<slug>-orchestrator` | run start | `launch.sh`, `next-plan.sh`, orchestrator |
-| `tmux_session` | string, equals `slug` | run start | `launch.sh`, orchestrator |
+| `tmux_session` | string, equals `slug`: the tmux session's name or the Rex session's label | run start | `launch.sh`, orchestrator |
+| `mux` | string, `tmux` or `rex`; missing means `tmux` | run start | `launch.sh`, orchestrator |
 | `model` | string, `<provider>/<id>` | run start | `launch.sh`, orchestrator |
 | `thinking` | string | run start | `launch.sh`, orchestrator |
 | `worker_env` | object, string to string | run start | `launch.sh`, orchestrator |
@@ -73,7 +74,7 @@ Steps and reviews of a plan:
 |---|---|---|---|
 | `plans[].steps[].name` | string | the step is launched | orchestrator |
 | `plans[].steps[].session_id` | string | the step is launched | orchestrator |
-| `plans[].steps[].window_id` | string, tmux id such as `@12` | the step is launched | orchestrator |
+| `plans[].steps[].window_id` | string, the step's handle: a tmux window id such as `@12` or a Rex block id such as `block:01a2…` | the step is launched | orchestrator |
 | `plans[].steps[].started` | string | the step is launched | orchestrator |
 | `plans[].steps[].ended` | string or null | the step's report is recorded | orchestrator |
 | `plans[].steps[].report` | object or null, the step's report JSON as received; the role-line fields `recommended_executor`, `recommended_executor_reason` and `plan_path` (planner) and `blocking_count` (reviewer) sit at its top level | the step's report is recorded | orchestrator |
@@ -91,7 +92,7 @@ Audits, `audits[]`:
 | `audits[].gaps` | array of strings, one per gap | the audit reports | orchestrator |
 | `audits[].gap_plan` | integer or null, the number of the gap plan | the gap plan is added | orchestrator |
 | `audits[].session_id` | string | the audit is launched | orchestrator |
-| `audits[].window_id` | string, tmux id such as `@12` | the audit is launched | orchestrator |
+| `audits[].window_id` | string, the step's handle: a tmux window id such as `@12` or a Rex block id such as `block:01a2…` | the audit is launched | orchestrator |
 | `audits[].report` | object or null, the audit's report JSON as received | the audit reports | orchestrator |
 
 An audit step has no plan, so its `current_steps[]` entry has `plan: null`. While the audit runs, its session and window ids are in its `audits[]` entry and mirrored in its `current_steps[]` entry for resume; its report is recorded when it reports.
@@ -104,7 +105,7 @@ Resume and decisions:
 | `current_steps[].plan` | integer, or null for an audit step | before each launch | orchestrator, on resume |
 | `current_steps[].step` | string, the step name | before each launch | orchestrator, on resume |
 | `current_steps[].session_id` | string | the launch returns | orchestrator, on resume |
-| `current_steps[].window_id` | string | the launch returns | orchestrator, on resume |
+| `current_steps[].window_id` | string, the step's handle: a tmux window id such as `@12` or a Rex block id such as `block:01a2…` | the launch returns | orchestrator, on resume |
 | `current_steps[].nudged` | boolean, true once the orchestrator nudged this step's idle worker | false before each launch; true at the nudge | orchestrator, on resume |
 | `decisions` | array of strings, the orchestrator's own decisions | when made | orchestrator, for the final report |
 
@@ -117,6 +118,7 @@ Two plans. Plan 1 is merged. Plan 2 is running, in its first review round.
   "slug": "webgpu-port",
   "orchestrator": "webgpu-port-orchestrator",
   "tmux_session": "webgpu-port",
+  "mux": "tmux",
   "model": "anthropic/claude-opus-4-5",
   "thinking": "high",
   "worker_env": { "ANDROID_SERIAL": "emulator-5554" },

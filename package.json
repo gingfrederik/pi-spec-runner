@@ -1,7 +1,7 @@
 {
   "name": "pi-spec-runner",
   "version": "0.1.0",
-  "description": "Pi package: build an approved spec end to end without supervision, one Pi session per plan step in tmux.",
+  "description": "Pi package: build an approved spec end to end without supervision, one Pi session per plan step in tmux or Rex.",
   "type": "module",
   "keywords": ["pi-package"],
   "repository": "github:gingfrederik/pi-spec-runner",

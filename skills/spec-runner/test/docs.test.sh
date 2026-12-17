@@ -25,11 +25,14 @@ example=$(awk '/^```json$/ {inside = 1; next} /^```$/ && inside {exit} inside' "
 printf '%s\n' "$example" | jq -e '.slug and .orchestrator and .tmux_session and .model and .thinking
   and (.worker_env|type=="object") and (.worker_flags|type=="array") and (.plans|length==2)
   and (.main_branch|type=="string") and (.lane_env|type=="array") and (.current_steps|type=="array")
-  and (.plans|all(.paths|type=="array")) and has("integrating") and (has("current_step")|not)' >/dev/null ||
+  and (.plans|all(.paths|type=="array")) and has("integrating") and (has("current_step")|not)
+  and (.mux == "tmux" or .mux == "rex")' >/dev/null ||
   fail "run-schema.md example fails the jq check"
 
 schema=$(cat "$schema_file")
 assert_contains "$schema" 'p<n>-sync' "run-schema.md names the p<n>-sync step"
+assert_contains "$schema" '| `mux` |' "run-schema.md has the mux field"
+assert_contains "$schema" 'block:' "run-schema.md describes a Rex window_id"
 case "$schema" in
   *'current_step.'*) fail "run-schema.md still has the dotted name current_step." ;;
 esac

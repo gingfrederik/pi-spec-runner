@@ -1,6 +1,6 @@
 ---
 name: spec-runner
-description: "Use when the user gives an approved spec and wants it built end to end without supervision: splits it into plans, runs every plan step as its own Pi session in tmux, merges into an integration branch, audits spec coverage, and reports once. Start: /skill:spec-runner <spec path>."
+description: "Use when the user gives an approved spec and wants it built end to end without supervision: splits it into plans, runs every plan step as its own Pi session in tmux or Rex, merges into an integration branch, audits spec coverage, and reports once. Start: /skill:spec-runner <spec path>."
 ---
 
 # Spec runner
@@ -16,7 +16,8 @@ Reference files, relative to this skill's folder:
 - [run-schema.md](run-schema.md): every `run.json` field, its type, and when to write it.
 - [resume.md](resume.md): how to resume a run after a restart.
 - [lanes.md](lanes.md): how many lanes a run gets, and the extra rules of a run with two.
-- [scripts/launch.sh](scripts/launch.sh): opens one step session in tmux and starts its watchdog.
+- [scripts/launch.sh](scripts/launch.sh): opens one step session in tmux or Rex and starts its watchdog.
+- [scripts/mux.sh](scripts/mux.sh): the tmux and Rex calls on a step's window. Run it by its absolute path.
 - [scripts/next-plan.sh](scripts/next-plan.sh): prints the plan to start next and its lane.
 - [scripts/worker-state.sh](scripts/worker-state.sh): prints a step session's state, `busy`,
   `idle` or `gone`, from its session id.
@@ -96,7 +97,8 @@ name while you are gone (not always: [resume.md](resume.md), step 3).
    - `worker_flags`: extra `pi` flags the repo requires for every session, usually `[]`;
    - `lane_env`, settled as [lanes.md](lanes.md) says; `[{}]` gives the run one lane.
 6. Write `run.json` with every run field from [run-schema.md](run-schema.md): `tmux_session` is
-   `<slug>`, `main_branch` is `<main>`, `model` is `$PI_PROVIDER/$PI_MODEL`, `thinking` is
+   `<slug>`, `mux` is `rex` when `$REX_BLOCK` is set and `$TMUX` is not, otherwise `tmux`,
+   `main_branch` is `<main>`, `model` is `$PI_PROVIDER/$PI_MODEL`, `thinking` is
    `$PI_REASONING_LEVEL`, `baseline` is `null`, `plans` and `audits` are `[]`, `integrating` is
    `null`, `current_steps` is `[]`.
 7. Record the baseline: in the integration worktree run the install command unless the worktree
@@ -190,8 +192,8 @@ go to section 8. A run with two lanes also follows [lanes.md](lanes.md). For pla
    `scripts/launch.sh <run-dir> <step> <cwd> <role-line> <prompt> <lane>`, each argument one quoted
    word. `<cwd>` is the plan worktree, or the integration worktree for an audit. `<lane>` is the
    plan's `lane`, `0` for an audit.
-   Exit 2 is a usage error: fix the call. Exit 1 means `run.json` or the contract is missing or
-   tmux failed: fix the cause and launch once more; a second failure makes the step `failed`.
+   Exit 2 is a usage error: fix the call. Exit 1 means `run.json` or the contract is missing or the
+   window did not open: fix the cause and launch once more; a second failure makes the step `failed`.
 4. It prints `<window-id> <session-id>`. Store both in the step's `current_steps` entry, and in a new
    `plans[].steps[]` entry with `name` and `started`; for an audit, in a new `audits[]` entry
    (relaunching `audit<g>`: its existing entry) with `g`, `session_id`, `window_id`, and
@@ -206,7 +208,7 @@ fields (`recommended_executor`, `recommended_executor_reason`, `plan_path`, `blo
 1. Store it as the step's `report` (and set a `steps[]` entry's `ended`). Add its `decisions`
    and `manual_checks` to the plan.
 2. Remove the step's entry from `current_steps` and write `run.json`.
-3. Close the step's window: `tmux kill-window -t <window-id>`. This also ends its watchdog.
+3. Close the step's window: `scripts/mux.sh close <window-id>`. This also ends its watchdog.
 4. Act on `status`: `done` continues the loop; `blocked`, `failed` and `stop` go to section 7, or
    to section 8 for an audit.
 
@@ -214,9 +216,9 @@ fields (`recommended_executor`, `recommended_executor_reason`, `plan_path`, `blo
 
 - After a launch, end your turn (with two lanes, as [lanes.md](lanes.md) rule 2 says). Reports, questions and watchdog notices arrive as new turns.
 - Never sleep or poll in a loop. The one timer below is a job and wakes you.
-- `watchdog: <step> idle without a report`: read the pane (`tmux capture-pane -p -t <window-id>`).
+- `watchdog: <step> idle without a report`: read the pane (`scripts/mux.sh tail <window-id>`).
   If the step's entry in `current_steps` has `nudged: true`, the step is `failed`. Otherwise
-  nudge the worker once with `tmux send-keys -t <window-id> -l '<nudge>'`, then `Enter`, where
+  nudge the worker once with `scripts/mux.sh send <window-id> '<nudge>'` (it presses Enter), where
   the nudge tells it to finish the step and send its report to `<slug>-orchestrator`. Set the
   entry's `nudged: true`, write `run.json`, start a one-shot timer, and end your turn. The timer
   is `job_start` with the command
@@ -269,8 +271,9 @@ Run this when no plan is `pending` or `running`. A gap round is one gap plan; ru
 
 ## 9. Final report
 
-Write `<run-dir>/report.md`, set `ended`, and print the report as your last message. It is the
-only time the owner hears from the run. It holds:
+Write `<run-dir>/report.md`, set `ended`, run `scripts/mux.sh end <mux> <tmux_session>` (it closes
+the run's Rex session once no step tab is left), and print the report as your last message. It is
+the only time the owner hears from the run. It holds:
 - the outcome: complete, complete with open items, or halted (stop point or baseline), with the
   reason; a non-empty baseline goes at the top;
 - the integration branch, `git rev-parse <slug>`, `git diff --stat <main>...<slug>`, and the

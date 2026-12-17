@@ -8,7 +8,8 @@ section numbers are the ones in SKILL.md.
    `current_step`: replace it with `current_steps` (`[]` for `null`, else an array of that one
    object), add `lane_env: [{}]` and `integrating: null` when they are missing, and set `lane: 0`
    on every `running` plan that has no `lane`. An `integrating` that names a plan no longer
-   `running` becomes `null`.
+   `running` becomes `null`. A `run.json` without `mux` is a tmux run, whatever terminal you are
+   in now: add `mux: "tmux"`.
 3. Record every report that arrives queued, as in "Record a report". The broker queues a report
    sent while no orchestrator ran, unless a second disconnected session has the name
    `<slug>-orchestrator`: then the worker's `send` fails instead of queueing, and step 5 recovers
@@ -20,8 +21,8 @@ section numbers are the ones in SKILL.md.
      with two lanes, take the turn as [lanes.md](lanes.md) rule 2 says.
 5. Otherwise, for each entry of `current_steps`, check the running step's worker: run this
    skill's `scripts/worker-state.sh <session-id>` by its absolute path with the entry's
-   `session_id`, and check its window with `tmux list-panes -t <window-id>` (non-zero: the window
-   is gone).
+   `session_id`, and check its window with `scripts/mux.sh alive <window-id>`, also by its
+   absolute path (non-zero: the window is gone).
    - It reported: record the report.
    - It is `busy` or `idle`:
      1. If `pgrep -f "watchdog.sh <window-id> <session-id>"` finds nothing, its watchdog died with
@@ -33,6 +34,7 @@ section numbers are the ones in SKILL.md.
         is true, the step is `failed`; otherwise nudge it once, asking it to finish the step and
         resend its report to `<slug>-orchestrator`, set `nudged`, and start the recheck timer.
      3. Otherwise keep waiting (section 5).
-   - It is gone without a report: kill its window if it still exists, then launch the same step
-     again in the same cwd ("Launch a step").
+   - It is gone without a report: close its window if it still exists
+     (`scripts/mux.sh close <window-id>`), then launch the same step again in the same cwd
+     ("Launch a step").
    Then, with two lanes, take the turn as [lanes.md](lanes.md) rule 2 says.

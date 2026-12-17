@@ -18,7 +18,7 @@ esac
 lines=$(wc -l < "$skill_file" | tr -d ' ')
 [ "$lines" -le 300 ] || fail "SKILL.md has $lines lines, expected 300 or fewer"
 
-for target in scripts/launch.sh prompts.md run-schema.md contract.md lanes.md scripts/next-plan.sh; do
+for target in scripts/launch.sh scripts/mux.sh prompts.md run-schema.md contract.md lanes.md scripts/next-plan.sh; do
   grep -q -F -e "]($target)" "$skill_file" || fail "SKILL.md does not link $target"
 done
 
@@ -26,7 +26,9 @@ for needle in '--set-upstream-to' '--no-ff' 'info/exclude' 'name_session' 'merge
   'at most 3' 'at most 2' 'Never merge into main' 'main_branch' 'check-ignore -q .worktrees' \
   'create_worktree' 'unfilled' 'No .worktreeinclude' 'parent directory is not in this checkout' \
   'the directory the install command creates' 'under `patches/`' 'must print `0`' \
-  'job_start' 'current_steps' 'lane_env' 'p<n>-sync' 'merge-base --is-ancestor <slug> <branch>'; do
+  'job_start' 'current_steps' 'lane_env' 'p<n>-sync' 'merge-base --is-ancestor <slug> <branch>' \
+  'scripts/mux.sh close <window-id>' 'scripts/mux.sh tail <window-id>' 'scripts/mux.sh send <window-id>' \
+  'scripts/mux.sh end' '$REX_BLOCK'; do
   grep -q -F -e "$needle" "$skill_file" || fail "SKILL.md does not contain [$needle]"
 done
 ! grep -q -E 'current_step([^s]|$)' "$skill_file" || fail "SKILL.md still names the singular current_step"
@@ -52,8 +54,13 @@ grep -q -F -e "repo's instructions" "$lanes_file" || fail "lanes.md does not con
 resume_file="$skill_dir/resume.md"
 assert_file "$resume_file" "resume.md exists"
 for needle in '`baseline` is `null`' '`plans` is empty' 'pgrep -f "watchdog.sh <window-id> <session-id>"' \
-  '`nudged`' 'resend its report' 'older run' 'current_steps'; do
+  '`nudged`' 'resend its report' 'older run' 'current_steps' 'scripts/mux.sh alive <window-id>' \
+  'scripts/mux.sh close <window-id>' 'mux: "tmux"'; do
   grep -q -F -e "$needle" "$resume_file" || fail "resume.md does not contain [$needle]"
+done
+# The tmux and Rex calls live in scripts/mux.sh; the text names the helper, not one multiplexer's command.
+for file in "$skill_file" "$resume_file"; do
+  ! grep -q -E 'tmux (kill-window|capture-pane|send-keys|list-panes)' "$file" || fail "$file still quotes a raw tmux command"
 done
 
 # Every non-URL markdown link target, and every backticked scripts/*.sh, exists in the skill folder.
