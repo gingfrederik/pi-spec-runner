@@ -1,5 +1,6 @@
 #!/bin/bash
-# Opens one step session of a spec run in a new tmux window and starts its watchdog.
+# Opens one step session of a spec run in a tmux window, the first one of a new session,
+# and starts its watchdog.
 # Usage: launch.sh <run-dir> <step> <cwd> <role-line> <prompt> [lane]
 # lane (default 0) picks run.json's lane_env[<lane>]; those variables follow worker_env.
 # Prints "<window-id> <session-id>" on success.
@@ -111,13 +112,15 @@ pause_dir=$(SPEC_RUNNER_SOURCE_ONLY=1 . "$skill_dir/scripts/watchdog.sh" && paus
 chmod +x "$launch_file"
 
 # "=" makes tmux match the session name exactly; a bare name also matches by prefix.
-if ! tmux has-session -t "=$tmux_session" > /dev/null 2>&1; then
-  tmux new-session -d -s "$tmux_session" -n runner -c "$cwd" > /dev/null 2>&1
+# A missing session starts with the step as its only window: an idle first window would
+# stay unused and keep the session alive after the run.
+if tmux has-session -t "=$tmux_session" > /dev/null 2>&1; then
+  window_id=$(tmux new-window -d -P -F '#{window_id}' -t "=$tmux_session:" -c "$cwd" "$(printf '%q' "$launch_file")" 2> /dev/null)
+else
+  window_id=$(tmux new-session -d -P -F '#{window_id}' -s "$tmux_session" -c "$cwd" "$(printf '%q' "$launch_file")" 2> /dev/null)
 fi
-
-window_id=$(tmux new-window -d -P -F '#{window_id}' -t "=$tmux_session:" -c "$cwd" "$(printf '%q' "$launch_file")" 2> /dev/null)
 if [ -z "$window_id" ]; then
-  echo "launch.sh: tmux new-window failed for session $tmux_session" >&2
+  echo "launch.sh: tmux could not open a window in session $tmux_session" >&2
   exit 1
 fi
 

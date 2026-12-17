@@ -9,6 +9,7 @@ setup_stubs
 printf '#!/bin/bash\nexit 0\n' > "$STUB_DIR/sleep"
 chmod +x "$STUB_DIR/sleep"
 echo "@42" > "$STUB_DIR/tmux.new-window.out"
+echo "@41" > "$STUB_DIR/tmux.new-session.out"
 # Any watchdog that gets spawned exits on its first check.
 touch "$STUB_DIR/window-gone"
 export SPEC_RUNNER_TICK_S=0
@@ -53,6 +54,7 @@ echo "$calls" | grep 'new-window -d -P -F' | grep -q 'launch-p1-plan.sh' \
 # Exact-match targets: a session such as demo-orch must not stand in for demo.
 assert_contains "$calls" "has-session -t =demo" "launch checks for the tmux session by exact name"
 assert_contains "$calls" "-t =demo: " "launch targets the tmux session by exact name"
+case "$calls" in *new-session*) fail "an existing session was created again: [$calls]" ;; esac
 
 # Review Focus 1: the prompt reaches pi as one unchanged argument.
 prompt="it's \"\$HOME\" \`x\` a b"
@@ -86,15 +88,26 @@ assert_eq "0" "$?" "special-character role exits 0"
 grep -qF -- "$role" "$RUN/contract-p2-plan.md" || fail "role line is not verbatim: [$(cat "$RUN/contract-p2-plan.md")]"
 grep -qF 'step `p2-plan`' "$RUN/contract-p2-plan.md" || fail "step is not substituted"
 
-# Review Focus 5: a missing tmux session is created detached, never attached.
+# A missing tmux session is created detached with the step as its only window: no idle first tab.
 : > "$STUB_DIR/calls.log"
 echo 1 > "$STUB_DIR/tmux.has-session.exit"
 out=$("$launch" "$RUN" p3-plan "$WORKDIR" 'Role: planner.' 'go')
 assert_eq "0" "$?" "missing-session case exits 0"
-echo "$out" | grep -Eq '^@42 [0-9a-f-]{36}$' || fail "stdout with a missing session: [$out]"
+echo "$out" | grep -Eq '^@41 [0-9a-f-]{36}$' || fail "stdout with a missing session: [$out]"
 calls=$(cat "$STUB_DIR/calls.log")
-assert_contains "$calls" "new-session -d -s demo" "launch creates the missing session detached"
-case "$calls" in *attach*) fail "launch must not attach: [$calls]" ;; esac
+grep 'new-session -d -P -F' "$STUB_DIR/calls.log" | grep -e '-s demo ' | grep -q 'launch-p3-plan.sh' \
+  || fail "no new-session line that runs launch-p3-plan.sh: [$calls]"
+case "$calls" in
+  *attach*) fail "launch must not attach: [$calls]" ;;
+  *new-window*) fail "a new session got a second window: [$calls]" ;;
+  *"-n runner"*) fail "a new session got a runner window: [$calls]" ;;
+esac
+# A session that cannot be created: exit 1 and no id on stdout.
+: > "$STUB_DIR/tmux.new-session.out"
+out=$("$launch" "$RUN" p3-plan "$WORKDIR" 'Role: planner.' 'go' 2> /dev/null)
+assert_eq "1" "$?" "a failed new-session exits 1"
+assert_eq "" "$out" "a failed new-session prints no id"
+echo "@41" > "$STUB_DIR/tmux.new-session.out"
 rm -f "$STUB_DIR/tmux.has-session.exit"
 
 # Missing run.json or contract: exit 1.
