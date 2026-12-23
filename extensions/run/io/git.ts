@@ -51,20 +51,24 @@ export function excludeWorktrees(main_checkout: string): void {
 }
 
 /**
- * Removes the branch's worktree when git died while it made it. git writes the index at the end of a
- * checkout, so without one nobody has worked there. The branch stays.
+ * Clears up after a git that died while it made the branch's worktree. git keeps the worktree locked
+ * until it is made, and writes the index when all files are there: without one nobody has worked in it,
+ * and it goes. The branch stays.
  */
-function dropHalfMade(main_checkout: string, branch: string): void {
+function clearHalfMade(main_checkout: string, branch: string): void {
 	const made = listWorktrees(main_checkout).find((wt) => wt.branch === branch);
 	if (!made || !fs.existsSync(made.path)) return;
-	if (fs.existsSync(git(made.path, "rev-parse", "--path-format=absolute", "--git-path", "index"))) return;
-	git(main_checkout, "worktree", "remove", "-f", "-f", made.path); // twice "f": git still has it locked
+	const own = git(made.path, "rev-parse", "--absolute-git-dir");
+	const lock = path.join(own, "locked");
+	if (!fs.existsSync(lock)) return;
+	if (!fs.existsSync(path.join(own, "index"))) git(main_checkout, "worktree", "remove", "-f", "-f", made.path); // twice "f": it is locked
+	else if (fs.readFileSync(lock, "utf8").trim() === "initializing") git(main_checkout, "worktree", "unlock", made.path); // not someone's lock
 }
 
 /** The integration branch and its worktree. A branch that exists is used as it is. */
 export function openIntegration(main_checkout: string, slug: string, main_branch: string): Pick<RunInfo, "integration_worktree" | "base_commit"> {
 	excludeWorktrees(main_checkout);
-	dropHalfMade(main_checkout, slug);
+	clearHalfMade(main_checkout, slug);
 	const { root, baseSha } = ensureWorktree(main_checkout, slug, branchRef(main_branch));
 	return { integration_worktree: root, base_commit: baseSha };
 }
@@ -84,7 +88,7 @@ export function openPlan(run: RunInfo, plan: PlanId): { branch: string; worktree
 		const count = Number(git(main_checkout, "rev-list", "--count", `${base}..${branchRef(branch)}`));
 		if (count) return { leftover: `branch ${branch} has ${count} commit${count > 1 ? "s" : ""} of an earlier attempt` };
 	}
-	dropHalfMade(main_checkout, branch);
+	clearHalfMade(main_checkout, branch);
 	const { root } = ensureWorktree(main_checkout, branch, base);
 	git(main_checkout, "branch", `--set-upstream-to=${base}`, branch); // `@{upstream}...HEAD` is the plan's own diff
 	return { branch, worktree: root };

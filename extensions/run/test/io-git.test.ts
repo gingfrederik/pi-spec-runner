@@ -73,11 +73,64 @@ test("a plan's worktree starts at the integration branch, which is its upstream"
 
 test("a start that is repeated finds its worktree; commits of an earlier attempt are left alone", (t) => {
 	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	write(worktree, { "draft.md": "not committed" });
 	assert.deepEqual(openPlan(run, run.plans[0]), { branch: "demo-1-core", worktree });
+	assert.equal(git(worktree, "status", "--porcelain"), "?? draft.md");
 	const head = commit(worktree, { "b.txt": "b" });
 	const again = openPlan(run, run.plans[0]);
 	assert.match("leftover" in again ? again.leftover : "", /demo-1-core has 1 commit/);
 	assert.equal(git(repo, "rev-parse", "demo-1-core"), head);
+});
+
+/** Kills git, and the git that started that one, the first time that git runs this. Then `began` exists. */
+const killOnce = (began: string) =>
+	`if [ ! -e ${began} ]; then touch ${began}; p=$PPID; all=; while ps -o comm= -p $p | grep -q 'git$'; do all="$p $all"; p=$(ps -o ppid= -p $p); done; kill -9 $all; fi`;
+
+test("a worktree that git was killed in while it made it is made again", (t) => {
+	const repo = makeRepo(t);
+	const run = aRun(repo);
+	const began = path.join(makeTmp(t), "began");
+	git(repo, "config", "filter.once.smudge", `${killOnce(began)}; cat`); // for every file that git writes
+	write(repo, { ".git/info/attributes": "* filter=once\n" });
+	for (const [name, open] of [
+		["demo", () => openIntegration(repo, "demo", "main")], ["demo-1-core", () => openPlan(run, { n: 1, slug: "core" })],
+	] as [string, () => unknown][]) {
+		const worktree = path.join(repo, ".worktrees", name);
+		assert.throws(open);
+		assert.ok(fs.existsSync(path.join(repo, ".git/worktrees", name, "index.lock")));
+		assert.equal(fs.existsSync(path.join(worktree, "a.txt")), false);
+		open();
+		assert.deepEqual([git(worktree, "status", "--porcelain"), git(worktree, "branch", "--show-current")], ["", name]);
+		assert.doesNotMatch(git(repo, "worktree", "list", "--porcelain"), /^locked/m);
+		fs.rmSync(began);
+	}
+});
+
+test("a worktree that git was killed in when all its files were there is kept, and can be removed", (t) => {
+	const { repo, run } = withPlans(t);
+	const plan = { n: 1, slug: "core" };
+	const hook = path.join(repo, ".git/hooks/post-index-change");
+	write(repo, { ".git/hooks/post-index-change": `#!/bin/bash\n${killOnce(path.join(makeTmp(t), "began"))}\n` });
+	fs.chmodSync(hook, 0o755);
+	assert.throws(() => openPlan(run, plan));
+	const worktree = path.join(repo, ".worktrees/demo-1-core");
+	assert.match(git(repo, "worktree", "list", "--porcelain"), /^locked initializing$/m);
+	write(worktree, { "draft.md": "not committed" });
+	assert.deepEqual(openPlan(run, plan), { branch: "demo-1-core", worktree });
+	assert.equal(git(worktree, "status", "--porcelain"), "?? draft.md");
+	assert.equal(removePlan(run, plan), null);
+});
+
+test("a worktree that someone locked, or made without its files, stays as it is", (t) => {
+	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	git(repo, "worktree", "lock", "--reason", "on a USB disk", worktree);
+	openPlan(run, run.plans[0]);
+	assert.match(git(repo, "worktree", "list", "--porcelain"), /^locked on a USB disk$/m);
+	const bare = path.join(repo, ".worktrees/other");
+	git(repo, "worktree", "add", "-q", "--no-checkout", "-b", "other", bare);
+	write(bare, { "draft.md": "not committed" });
+	openIntegration(repo, "other", "main");
+	assert.ok(fs.existsSync(path.join(bare, "draft.md")));
 });
 
 test("a branch name is cut to what a worktree accepts, and keeps the plan's number", () => {
