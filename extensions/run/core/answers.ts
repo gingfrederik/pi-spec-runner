@@ -65,8 +65,12 @@ function reviseProblems(state: RunState, changes: PlanChange[], spec: string): s
 	}
 	if (problems.length) return problems;
 	const plans = state.plans.map((plan) => changes.filter((c) => c.n === plan.n).reduce(changed, plan));
-	const touched = plans.filter((p) => changes.some((c) => c.n === p.n));
-	return planProblems(state, touched, plans, spec);
+	const isTouched = ({ n }: Plan) => changes.some((c) => c.n === n);
+	const kept = (words: string) => plans.some((p) => p.status === "pending" && p.stop_point !== null && inSpec(words, p.stop_point));
+	for (const { n, stop_point } of state.plans.filter(isTouched))
+		if (stop_point !== null && !kept(stop_point))
+			problems.push(`The stop point of plan ${n} would be lost: keep it, or give all of its words to another pending plan.`);
+	return [...problems, ...planProblems(state, plans.filter(isTouched), plans, spec)];
 }
 
 /** What is wrong with `plans`, some or all of the plans in `all`. */

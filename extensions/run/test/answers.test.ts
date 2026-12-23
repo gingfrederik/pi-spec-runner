@@ -65,6 +65,19 @@ test("a revision changes pending plans only, and never makes one wait for a plan
 	assert.match(revise([{ n: 3, depends_on: [3], carry: [] }]), /wait for each other/);
 });
 
+test("a revision may move a stop point to another pending plan, but not drop it", () => {
+	const stop_point = "Stop and report when the frame takes longer than 50 ms";
+	const h = new Host({ plans: [draft("a"), draft("b", { stop_point }), draft("c")] });
+	h.go();
+	const revise = (changes: any[]) => answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join("\n");
+	const lost = /stop point of plan 2 would be lost/;
+	assert.match(revise([{ n: 2, stop_point: null, carry: [] }]), lost);
+	assert.match(revise([{ n: 2, stop_point: "若基準測試失敗,停止並回報", carry: [] }]), lost);
+	assert.match(revise([{ n: 2, stop_point: null, carry: [] }, { n: 3, stop_point: "takes longer than 50 ms", carry: [] }]), lost);
+	assert.equal(revise([{ n: 2, stop_point: null, carry: [] }, { n: 3, stop_point: `**${stop_point}.**`, carry: [] }]), "");
+	assert.equal(revise([{ n: 2, scope: "less", carry: [] }, { n: 3, scope: "more", carry: [] }]), "");
+});
+
 test("a bad setup is answered with what to change", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const good = h.answerDefault({ kind: "setup" }) as any;
