@@ -69,6 +69,18 @@ test("checks that outlive a call: the next one gets their results and says how o
 	assert.equal(fs.readFileSync(`${tmp}/ran`, "utf8"), "x\n");
 	assert.equal((await checks.run(undefined, 30_000)).earlier, false);
 });
+test("a call that asks for other checks than the ones under way says that they did not run", async (t) => {
+	const tmp = makeTmp(t);
+	const { step } = setUp(t, [check("slow", `until [ -e ${tmp}/go ]; do sleep 0.05; done`), check("unit", "true"), check("web", "true", { paths: ["web"] })]);
+	const checks = new Checks(step);
+	await checks.run(["slow"], 50);
+	await assert.rejects(checks.run(["lint"], 50), /lint[\s\S]*slow, unit, web/);
+	const waiting = checksText(await checks.run(["slow", "unit"], 50));
+	assert.equal(waiting, "Still running: slow. Call run_checks again to go on waiting.\nnot run: unit. The checks of an earlier call came first: call run_checks for the others when they have ended.");
+	fs.writeFileSync(`${tmp}/go`, "");
+	assert.match(checksText(await checks.run(undefined, 30_000)), /^Started .*\ngreen: slow\nnot run: unit, web\. The checks of an earlier call/);
+	assert.equal(checksText(await checks.run(["unit"], 30_000)), "green: unit");
+});
 for (const how of ["the call is aborted", "the session ends"]) test(`checks end when ${how}`, async (t) => {
 	const tmp = makeTmp(t);
 	const { step } = setUp(t, [check("slow", `echo $$ > ${tmp}/pid; sleep 60`)]);

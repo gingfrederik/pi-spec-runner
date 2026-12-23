@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tailOf } from "../../jobs/jobs.ts";
-import type { CheckResult, Time } from "../core/state.ts";
+import type { Check, CheckResult, Time } from "../core/state.ts";
 import { runChecks } from "../io/checks.ts";
 import { readJson, writeJson } from "../io/dir.ts";
 import type { StepSession } from "./session.ts";
@@ -44,10 +44,11 @@ function questionId({ dir, name }: StepSession, text: string): string {
 }
 
 export type ChecksSeen = {
-	names: string[]; // the checks that were asked for
+	names: string[]; // the checks that run now, or ran
 	results: CheckResult[] | null; // null: they still run
 	started: Time;
 	earlier: boolean; // an earlier call started them
+	left_out: string[]; // asked for now, and not among the ones that call started
 };
 type Run = { names: string[]; started: Time; results: Promise<CheckResult[]>; end: AbortController };
 
@@ -61,8 +62,10 @@ export class Checks {
 
 	/** One run at a time: a call while one is under way waits for that one. Without names: every check. */
 	async run(names: string[] | undefined, limit_ms: number, signal?: AbortSignal): Promise<ChecksSeen> {
+		const asked = this.named(names);
 		const earlier = this.under_way !== null;
-		const run = (this.under_way ??= this.start(names));
+		const run = (this.under_way ??= this.start(asked));
+		const left_out = asked.map((c) => c.name).filter((name) => !run.names.includes(name));
 		const abort = () => run.end.abort();
 		signal?.addEventListener("abort", abort, { once: true });
 		if (signal?.aborted) abort();
@@ -71,7 +74,7 @@ export class Checks {
 		try {
 			const results = await Promise.race([run.results, limit]);
 			if (results) this.clear(run);
-			return { names: run.names, results, started: run.started, earlier };
+			return { names: run.names, results, started: run.started, earlier, left_out };
 		} catch (e) {
 			this.clear(run);
 			throw e;
@@ -87,13 +90,16 @@ export class Checks {
 		await this.under_way?.results.catch(() => {});
 	}
 
-	private start(names: string[] | undefined): Run {
-		const { run, worktree, env, base } = this.step.place();
-		const all = run.setup?.checks ?? [];
+	private named(names: string[] | undefined): Check[] {
+		const all = this.step.place().run.setup?.checks ?? [];
 		const known = all.map((c) => c.name);
 		const unknown = names?.filter((name) => !known.includes(name)) ?? [];
 		if (unknown.length) throw new Error(`There is no check ${unknown.join(", ")}. The checks of this run: ${known.join(", ") || "none"}.`);
-		const checks = names?.length ? all.filter((c) => names.includes(c.name)) : all;
+		return names?.length ? all.filter((c) => names.includes(c.name)) : all;
+	}
+
+	private start(checks: Check[]): Run {
+		const { worktree, env, base } = this.step.place();
 		const end = new AbortController();
 		const results = runChecks(checks, base, { dir: this.step.dir, worktree, env, put_back: false, signal: end.signal });
 		results.catch(() => {}); // they can fail while no call waits; the next one hears of it
@@ -107,9 +113,12 @@ export class Checks {
 
 const LOG_LINES = 30;
 
-export function checksText({ names, results, started, earlier }: ChecksSeen): string {
+export function checksText({ names, results, started, earlier, left_out }: ChecksSeen): string {
 	if (!names.length) return "This run has no checks.";
-	if (!results) return `Still running: ${names.join(", ")}. Call run_checks again to go on waiting.`;
+	const others = left_out.length
+		? [`not run: ${left_out.join(", ")}. The checks of an earlier call came first: call run_checks for the others when they have ended.`]
+		: [];
+	if (!results) return [`Still running: ${names.join(", ")}. Call run_checks again to go on waiting.`, ...others].join("\n");
 	const blocks = names.map((name) => {
 		const result = results.find((r) => r.check === name);
 		if (!result) return `not needed: ${name} (the changes touch none of its paths)`;
@@ -117,5 +126,5 @@ export function checksText({ names, results, started, earlier }: ChecksSeen): st
 		return `red: ${name},${result.timed_out ? " timed out," : ""} log ${result.log}\n${tailOf(result.log, LOG_LINES)}`;
 	});
 	if (earlier) blocks.unshift(`Started ${started} by an earlier call: what you changed since then is not in these results.`);
-	return blocks.join("\n");
+	return [...blocks, ...others].join("\n");
 }
