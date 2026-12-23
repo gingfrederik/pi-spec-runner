@@ -93,7 +93,7 @@ export async function endLeftovers(folder: string, worktree: string, put_back: b
 	const leftovers = names.flatMap((name) => {
 		const own = path.join(folder, name);
 		const left = readJson<Running>(path.join(own, RUNNING));
-		return left && left.worktree === realPath(worktree) && !isAlive(left) ? [{ own, left }] : [];
+		return left && left.worktree === realPath(worktree) && !hostLives(left) ? [{ own, left }] : [];
 	});
 	for (const { own, left } of leftovers) {
 		const group = fs.existsSync(path.join(own, GROUP)) ? Number(fs.readFileSync(path.join(own, GROUP), "utf8")) : 0;
@@ -106,16 +106,27 @@ export async function endLeftovers(folder: string, worktree: string, put_back: b
 	}
 }
 
+const SAME_TIME_MS = 5000; // `ps` gives whole seconds
+
+/** Another program can have the host's id by now: one that started after the host's command. */
+function hostLives(left: Running): boolean {
+	return isAlive(left) && !(startOf(left.pid) - Date.parse(left.started) > SAME_TIME_MS);
+}
+
 /** Another program can have the id by now: after a reboot, or as a process that started at another time. */
 function isStillOurs(group: number, { boot_id, started }: Running): boolean {
 	if (!isThisBoot(boot_id)) return false;
 	if (!isAlive({ pid: group, boot_id })) return true; // only members are left, and no process gets the id while they live
+	return Math.abs(startOf(group) - Date.parse(started)) < SAME_TIME_MS;
+}
+
+/** When a process started. NaN when that is unknown, and then no comparison holds: a host counts as alive, a command as another's. */
+function startOf(pid: number): number {
 	const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
 	try {
-		const since = execFileSync("ps", ["-o", "lstart=", "-p", `${group}`], { env, stdio: "pipe" }).toString().trim();
-		return Math.abs(Date.parse(`${since} UTC`) - Date.parse(started)) < 5000; // lstart has whole seconds
+		return Date.parse(`${execFileSync("ps", ["-o", "lstart=", "-p", `${pid}`], { env, stdio: "pipe" }).toString().trim()} UTC`);
 	} catch {
-		return false;
+		return Number.NaN;
 	}
 }
 

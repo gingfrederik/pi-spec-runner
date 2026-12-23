@@ -96,6 +96,7 @@ const dead = spawnSync("true").pid;
 for (const [name, change, runs, folder] of [
 	["a dead host: it ends", {}, false, false],
 	["a live host: it is not left over", { pid: process.ppid }, true, true],
+	["a dead host whose id went to a program that started later", { pid: process.ppid, started: "2026-01-01T00:00:00Z" }, true, false],
 	["a dead host, in another worktree: that is for the work there", { worktree: "/other" }, true, true],
 	["an earlier boot: its id is another program's now", { boot_id: "earlier" }, true, false],
 	["a dead host, but its id went to a program that started later", { started: "2026-01-01T00:00:00Z" }, true, false],
