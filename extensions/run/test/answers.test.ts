@@ -41,6 +41,32 @@ test("a number that is cut off, or loses its minus sign, is not the spec's numbe
 	assert.equal(inSpec("Stop when fps < 3", `${spec}Stop when fps < 3.`), true);
 });
 
+test("a line that starts with `>` is quoted, unless a sentence goes on there with \"greater than\"", () => {
+	const spec = [
+		"# Demo", "", "Stop when the p95 latency is", "> 200 ms after the change.", "",
+		"- Stop when the bundle is", "  > the budget of 5 MB.", "",
+		"> Stop when the first start", "> takes 5 s or more.", "",
+		"## Memory", "> Stop when it needs", "> 300 MB.",
+	];
+	const found = [
+		"Stop when the p95 latency is > 200 ms after the change", "p95 latency is\n> 200 ms after", "when the bundle is > the budget",
+		"stop when the first start takes 5 s", "> Stop when the first start\n> takes 5 s", "the first start\n> takes 5 s or more",
+		"Memory: stop when it needs 300 MB",
+	];
+	const other = ["the p95 latency is 200 ms after the change", "the p95 latency is < 200 ms", "the bundle is the budget of 5 MB", "stop when it needs > 300 MB"];
+	for (const end of ["\n", "\r\n"]) {
+		for (const words of found) assert.equal(inSpec(words, spec.join(end)), true, words);
+		for (const words of other) assert.equal(inSpec(words, spec.join(end)), false, words);
+	}
+});
+
+test("a revision may quote a stop point from the middle of a quote", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { stop_point: "若基準測試失敗,停止並回報" }), draft("c")] });
+	h.go();
+	const changes = [{ n: 2, stop_point: null, carry: [] }, { n: 3, stop_point: "若基準測試\n> 失敗,停止並回報", carry: [] }];
+	assert.deepEqual(answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC), []);
+});
+
 test("a split is accepted, or answered with what to change", () => {
 	const split = (h: Host, plans: any[]) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans, choices: [] }, SPEC).join("\n");
 	const h = at(1);
