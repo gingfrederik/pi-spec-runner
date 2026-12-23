@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { newRun } from "../core/state.ts";
@@ -237,6 +238,96 @@ test("a repo without the main branch, or a spec named after it, is refused befor
 	await assertRefused(s, /called main, as the main branch is\. Rename the spec/, { ...s.hand, spec: "main.md" });
 	git(s.main, "branch", "-m", "trunk");
 	await assertRefused(s, /no branch master/);
+});
+
+test("a main checkout on the run's branch is refused before anything is written", async (t) => {
+	const s = setUp(t);
+	git(s.main, "switch", "-q", "-c", "my-feature");
+	const told = /main checkout is on branch `my-feature`, which the run needs\. Switch to `main` there, then call start_run again\./;
+	await assertRefused(s, told);
+});
+
+for (const branch of ["without", "with"])
+	test(`a folder in the way of the run's worktree is refused, ${branch} the branch`, async (t) => {
+		const s = setUp(t);
+		if (branch === "with") git(s.main, "branch", "my-feature");
+		const folder = path.join(s.main, ".worktrees/my-feature");
+		fs.mkdirSync(folder, { recursive: true });
+		await assertRefused(s, new RegExp(`Move or remove \`${folder}\`, then call start_run again\\.`));
+	});
+
+test("the run's branch in another worktree is refused, also when that folder is gone", async (t) => {
+	const s = setUp(t);
+	const other = path.join(s.main, ".worktrees/elsewhere");
+	git(s.main, "worktree", "add", "-q", "-b", "my-feature", other);
+	await assertRefused(s, new RegExp(`checked out in \`${other}\`\\. Switch to another branch there, then call start_run again\\.`));
+	fs.rmSync(other, { recursive: true });
+	await assertRefused(s, /which is gone\. Run `git worktree prune` in .*, then call start_run again\./);
+});
+
+const refusedReference = (s: Given, given: string) =>
+	assertRefused(s, /takes in all of .*Name the files or folders/, { ...s.hand, references: [{ path: given, about: "all" }] });
+
+test("a reference that takes in the checkout or the run's folder is refused before anything is written", async (t) => {
+	const s = setUp(t);
+	fs.symlinkSync(s.main, path.join(s.main, "docs/up"));
+	for (const given of ["", ".", "docs/..", "docs/up", s.agent_dir]) await refusedReference(s, given);
+});
+
+test("a reference that holds the main checkout is refused", async (t) => {
+	const s = setUp(t);
+	const outer = makeTmp(t);
+	s.main = s.caller.cwd = path.join(outer, "repo");
+	fs.renameSync(path.dirname(path.dirname(s.spec)), s.main);
+	await refusedReference(s, outer);
+});
+
+test("a reference that names the whole of a linked worktree is refused", async (t) => {
+	const s = setUp(t);
+	const linked = path.join(s.main, ".worktrees/other");
+	git(s.main, "worktree", "add", "-q", "-b", "other", linked);
+	s.caller.cwd = linked;
+	await refusedReference(s, ".");
+});
+
+const asRoot = process.getuid?.() === 0 && "root reads all";
+
+/** The error names the reference, and a start without it goes through. */
+async function assertNotCopied(s: Given, given: string): Promise<void> {
+	s.hand.references = [{ path: given, about: "x" }];
+	await assert.rejects(startRun(s.hand, s.caller), (e: Error) =>
+		e.message.startsWith(`The reference ${path.join(s.main, given)} cannot be copied: `) && /call start_run again/.test(e.message));
+	assert.equal(loadState(s.dir), null);
+	assert.match(await startRun({ ...s.hand, references: [] }, s.caller), /has started/);
+}
+
+test("an unreadable reference is named", { skip: asRoot }, async (t) => {
+	const s = setUp(t);
+	write(s.main, { "secret.txt": "x" });
+	fs.chmodSync(path.join(s.main, "secret.txt"), 0);
+	await assertNotCopied(s, "secret.txt");
+});
+
+test("a reference folder with a folder that cannot be read is named", { skip: asRoot }, async (t) => {
+	const s = setUp(t);
+	write(s.main, { "api/in/a.json": "{}" });
+	const locked = path.join(s.main, "api/in");
+	fs.chmodSync(locked, 0);
+	// Not in t.after: the hook that removes the repo comes first, and it could not.
+	try {
+		await assertNotCopied(s, "api");
+	} finally {
+		fs.chmodSync(locked, 0o700);
+	}
+});
+
+test("a reference folder with a socket in it is named", async (t) => {
+	const s = setUp(t);
+	write(s.main, { "api/a.json": "{}" });
+	const server = net.createServer();
+	t.after(() => void server.close());
+	await new Promise<void>((resolve) => server.listen(path.join(s.main, "api/s"), resolve));
+	await assertNotCopied(s, "api");
 });
 
 test("a folder outside of git is an error that says where to call from", async (t) => {

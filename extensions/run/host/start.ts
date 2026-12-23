@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { branchExists, listWorktrees, mainRootOf, WORKTREES_DIR } from "../../worktree/git.ts";
+import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
 import { newRun, type RunState } from "../core/state.ts";
 import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
 import { mainBranch, openIntegration } from "../io/git.ts";
@@ -39,7 +39,11 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 	if (existing) return showRun(existing, spec, hand, dir, caller);
 
 	refuseOldRun(main, slug, spec);
-	const references = hand.references.map(({ path: given, about }) => ({ path: find("reference", given, fs.existsSync), about }));
+	const references = hand.references.map(({ path: given, about }) => {
+		const source = find("reference", given, fs.existsSync);
+		refuseWholeFolder(given, source, [...listWorktrees(main).map((wt) => wt.path), dir.root]);
+		return { path: source, about };
+	});
 	const main_branch = mainBranch(main);
 	refuseBranches(main, slug, main_branch);
 
@@ -131,6 +135,36 @@ function refuseBranches(main: string, slug: string, main_branch: string): void {
 	if (!branchExists(main, slug) && !branchExists(main, main_branch)) {
 		throw new Error(`There is no branch ${main_branch} in ${main} to start from. Make it, with a commit, and start again.`);
 	}
+	refuseTakenPlace(main, slug, main_branch);
+}
+
+/** The run's branch gets its worktree at `.worktrees/<slug>`, or has it there already. */
+function refuseTakenPlace(main: string, slug: string, main_branch: string): void {
+	const own = path.join(managedDir(main), slug);
+	const at = listWorktrees(main).find((wt) => wt.branch === slug)?.path;
+	const refuse = (why: string) => {
+		throw new Error(`${why}, then call start_run again.`);
+	};
+	if (at && !fs.existsSync(at)) {
+		refuse(`git has a worktree of branch \`${slug}\` at \`${at}\`, which is gone. Run \`git worktree prune\` in ${main}`);
+	}
+	if (at === main) refuse(`The main checkout is on branch \`${slug}\`, which the run needs. Switch to \`${main_branch}\` there`);
+	if (at && realPath(at) !== realPath(own)) {
+		refuse(`Branch \`${slug}\`, which the run needs, is checked out in \`${at}\`. Switch to another branch there`);
+	}
+	if (!at && fs.existsSync(own)) refuse(`\`${own}\` is in the way of the run's worktree. Move or remove \`${own}\``);
+}
+
+/** A copy of a whole checkout, or of the run's folder, would take in far more than was meant, and the copy itself. */
+function refuseWholeFolder(given: string, source: string, folders: string[]): void {
+	const from = realPath(source);
+	const held = folders.map(realPath).find((folder) => !path.relative(from, folder).startsWith(".."));
+	if (held) throw new Error(`The reference "${given}" takes in all of ${held}. Name the files or folders that are meant.`);
+}
+
+/** The real path, also of one whose end is not there yet. */
+function realPath(file: string): string {
+	return fs.existsSync(file) ? fs.realpathSync.native(file) : path.join(realPath(path.dirname(file)), path.basename(file));
 }
 
 /** Into the run's folder, numbered: two can have the same name. */
@@ -138,7 +172,13 @@ function copyReferences(dir: RunDir, references: HandOver["references"]): HandOv
 	fs.rmSync(dir.references, { recursive: true, force: true }); // of a start that broke off
 	return references.map(({ path: source, about }, i) => {
 		const copy = path.join(dir.references, `${i + 1}-${path.basename(source)}`);
-		fs.cpSync(fs.realpathSync.native(source), copy, { recursive: true });
+		try {
+			// With a filter Node copies in JavaScript and throws. Without one, Node 24 aborts the process at a folder it cannot read.
+			fs.cpSync(fs.realpathSync.native(source), copy, { recursive: true, filter: () => true });
+		} catch (e) {
+			const why = `The reference ${source} cannot be copied: ${(e as Error).message}`;
+			throw new Error(`${why}\nMake it readable or leave it out, then call start_run again.`);
+		}
 		return { path: copy, about };
 	});
 }
