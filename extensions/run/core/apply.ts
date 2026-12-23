@@ -86,6 +86,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			Object.assign(planOf(s, e.plan), {
 				status: "merged",
 				merged: { commit: e.commit, at: e.at, leaked_plan_files: e.leaked_plan_files },
+				revision: s.plans.some((p) => p.status === "pending") ? "due" : "none",
 			});
 			s.head = e.commit;
 			s.integrating = null;

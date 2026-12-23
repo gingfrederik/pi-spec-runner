@@ -1,6 +1,6 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
 import { hasRedfix, lastRun, verdict } from "./checks.ts";
-import { talk } from "./decisions.ts";
+import { dueDecisions, talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
 import { foundBy, isDoing, isTail } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
@@ -29,7 +29,9 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	}
 	// Starting and merging a plan both change the git directory that all worktrees share.
 	const gitBusy = [...state.doing.map((d) => d.work), ...works].some((w) => w.do === "start_plan" || w.do === "merge");
-	const next = gitBusy ? null : nextPlan(state, facts.other_run_active);
+	// What the last merge showed can halt the run or change the plans.
+	const unsettled = dueDecisions(state).some((d) => d.kind === "stop_check" || d.kind === "revise");
+	const next = gitBusy || unsettled ? null : nextPlan(state, facts.other_run_active);
 	if (next) works.push({ do: "start_plan", ...next });
 	return works;
 }

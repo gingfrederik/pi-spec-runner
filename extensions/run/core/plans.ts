@@ -76,6 +76,16 @@ export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | nu
 	return null;
 }
 
+/** Merged, and nobody looked yet whether its stop point is met. */
+export function stopIsOpen(plan: Plan): boolean {
+	return plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null;
+}
+
+/** Merged, and the later plans are not revised yet. */
+export function revisionIsDue(plan: Plan): boolean {
+	return plan.status === "merged" && plan.revision === "due";
+}
+
 /** The findings a step filed. */
 export function foundBy(plan: Plan, step: string): Finding[] {
 	return plan.findings.filter((f) => f.by === step);
