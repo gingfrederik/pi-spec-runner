@@ -129,7 +129,7 @@ export type Question = {
 export type Choice = { choice: string; reason: string; alternatives: string[] };
 export type Halt = {
 	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
-	plan: number | null;
+	plan: number | null; // null for a stop point too, when an audit met it
 	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;
 	at: Time;

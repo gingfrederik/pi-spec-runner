@@ -11,12 +11,9 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	const { step, plan, audit } = found;
 	step.report = report;
 	step.ended = at;
+	if (report.status === "stop" && report.stop?.in_spec) return stopRun(s, plan, report.stop, at);
 	if (audit) return takeAudit(s, audit, report);
-	if (!plan) return;
-	if (report.status === "stop") {
-		if (report.stop?.in_spec) stopRun(s, plan, report.stop, at);
-		return; // else the plan waits for a `stop_check`
-	}
+	if (!plan || report.status === "stop") return; // a stopped plan waits for a `stop_check`
 	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
 	switch (step.kind) {
 		case "plan":
@@ -40,7 +37,10 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	}
 }
 
-/** An audit counts as finished only when it says which gaps it found, and where they are written down. */
+/**
+ * An audit counts as finished only when it says which gaps it found, and where they are written down.
+ * A stop whose words are not in the spec does not finish it either.
+ */
 function takeAudit(s: RunState, audit: Audit, { status, audit_file, gaps }: StepReport): void {
 	if (status !== "done" || !audit_file || !gaps) {
 		audit.incomplete = audit.steps.length > 1;

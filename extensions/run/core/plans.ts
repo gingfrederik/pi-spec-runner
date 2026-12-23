@@ -74,10 +74,10 @@ export function haltAt(s: RunState, halt: Halt): void {
 	s.halt ??= halt;
 }
 
-/** Changes `s`: a step met a stop point of the spec. */
-export function stopRun(s: RunState, plan: Plan, { words, evidence }: { words: string | null; evidence: string }, at: Time): void {
-	block(s, plan, "stop", evidence);
-	haltAt(s, { why: "stop_point", plan: plan.n, words, evidence, at });
+/** Changes `s`: a step met a stop point of the spec. An audit's step has no plan. */
+export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { words: string | null; evidence: string }, at: Time): void {
+	if (plan) block(s, plan, "stop", evidence);
+	haltAt(s, { why: "stop_point", plan: plan?.n ?? null, words, evidence, at });
 }
 
 /** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
