@@ -26,6 +26,7 @@ export const skip: string | false = missing.length > 0 && `no ${missing.join(" a
 
 const LIMIT_MS = 20_000;
 const extension = (name: string) => path.join(import.meta.dirname, name);
+const linesOf = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -78,7 +79,8 @@ export async function runStep(
 		exit: readJson<StepProcess>(files.process)?.exit_code ?? null,
 		report: readJson<StepReport>(files.report),
 		state: readJson<StepState>(files.state),
-		seen: fs.existsSync(`${answers}.seen`) ? fs.readFileSync(`${answers}.seen`, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
+		// The file is there, and empty, a moment before its first line.
+		seen: fs.existsSync(`${answers}.seen`) ? linesOf(`${answers}.seen`).map((line) => JSON.parse(line)) : [],
 	});
 	try {
 		const end = Date.now() + (real?.limit_ms ?? LIMIT_MS);
