@@ -8,7 +8,7 @@ import type { Draft } from "./report.ts";
 import { StepSession } from "./session.ts";
 import { ask, Checks, checksText, waitLimit } from "./wait.ts";
 
-const text = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
+const textResult = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
 
 /** Throws when the run or the step is not there. */
 export function startStep(pi: ExtensionAPI, role: { run: string; step: string }, ctx: ExtensionContext): void {
@@ -31,7 +31,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 			judged = true;
 			if (refused !== null) throw new Error(refused);
 			ctx.shutdown();
-			return { ...text("Reported. The step is over."), terminate: true };
+			return { ...textResult("Reported. The step is over."), terminate: true };
 		},
 	});
 	pi.registerTool({
@@ -43,7 +43,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		async execute(_id, { question }, signal, _onUpdate, ctx) {
 			if (!question.trim()) throw new Error("The question is empty.");
 			const answer = await ask(step, question, waitLimit(ctx.model?.provider), signal);
-			return text(answer ?? "Still waiting. Call ask_run again with the same question.");
+			return textResult(answer ?? "Still waiting. Call ask_run again with the same question.");
 		},
 	});
 	pi.registerTool({
@@ -54,7 +54,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		parameters: Type.Object({ names: Type.Optional(Type.Array(Type.String(), { description: "Only these checks. Default: all." })) }),
 		exposure: "model-only",
 		async execute(_id, { names }, signal, _onUpdate, ctx) {
-			return text(checksText(await checks.run(names, waitLimit(ctx.model?.provider), signal)));
+			return textResult(checksText(await checks.run(names, waitLimit(ctx.model?.provider), signal)));
 		},
 	});
 
