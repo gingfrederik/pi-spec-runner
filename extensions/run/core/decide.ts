@@ -1,9 +1,11 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
 import { talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
-import { isDoing } from "./plans.ts";
+import { foundBy, isDoing } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Plan, RunState, StepKind } from "./state.ts";
+
+export const MAX_ROUNDS = 3;
 
 export function decide(state: RunState, facts: Facts): Action[] {
 	if (state.ended) return [];
@@ -36,6 +38,7 @@ function planWork(plan: Plan): Work | null {
 		plan: n,
 		round,
 	});
+	const verify: Work = { do: "verify", plan: n, stage: "merge" };
 	const run = plan.check_runs.at(-1);
 	const last = plan.steps.at(-1);
 	if (!run) return { do: "verify", plan: n, stage: "start" };
@@ -47,7 +50,14 @@ function planWork(plan: Plan): Work | null {
 			return launch("execute");
 		case "execute":
 			return launch("review", 1);
+		case "review":
+			return foundBy(plan, last.name).length ? launch("fix", last.round) : verify;
+		case "fix": {
+			const round = last.round ?? 1;
+			const blocking = foundBy(plan, `p${n}-review${round}`).some((f) => f.blocking);
+			return blocking && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
+		}
 		default:
-			return { do: "verify", plan: n, stage: "merge" };
+			return verify;
 	}
 }

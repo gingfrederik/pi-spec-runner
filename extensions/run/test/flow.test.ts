@@ -50,3 +50,42 @@ test("an event the state does not wait for changes nothing", () => {
 	assert.equal(apply(h.state, { at, type: "baseline_done", results: [] }), h.state);
 	assert.equal(apply(h.state, { at, type: "intended", work: h.state.doing[0].work, session_id: "other" }), h.state);
 });
+
+const reviewed = (findings: object) => {
+	const h = one();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	return { h, did: h.report("p1-review1", findings) };
+};
+const fixed = (...ids: string[]) => ({ answers: ids.map((id) => ({ id, result: "fixed" as const, detail: "abc" })) });
+
+test("findings without a blocking one get a fix and no second round", () => {
+	const { h, did } = reviewed(blockers(0, 2));
+	assert.deepEqual(did, ["p1-fix1"]);
+	assert.deepEqual(h.plan(1).findings.map((f) => [f.id, f.by, f.blocking, f.answer]), [["F1", "p1-review1", false, null], ["F2", "p1-review1", false, null]]);
+	assert.deepEqual(h.report("p1-fix1", fixed("F1", "F2")).slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.plan(1).findings[1].answer, { result: "fixed", detail: "abc" });
+});
+
+test("a blocking finding brings the next round, also when it was fixed; ids go on counting", () => {
+	const { h } = reviewed(blockers(1, 1));
+	assert.deepEqual(h.report("p1-fix1", fixed("F1", "F2")), ["p1-review2"]);
+	h.report("p1-review2", blockers(0, 1));
+	assert.equal(h.plan(1).findings[2].id, "F3");
+	assert.equal(h.report("p1-fix2", fixed("F3"))[0], "verify p1 merge");
+});
+
+test("after fix 3 the plan merges, and every blocking finding of round 3 that is not fixed is unresolved", () => {
+	const { h } = reviewed(blockers(1));
+	h.report("p1-fix1", { answers: [{ id: "F1", result: "rejected", detail: "no" }] });
+	h.report("p1-review2", blockers(1));
+	h.report("p1-fix2", fixed("F2"));
+	assert.deepEqual(h.report("p1-review3", blockers(4, 1)), ["p1-fix3"]);
+	const did = h.report("p1-fix3", { answers: [
+		{ id: "F3", result: "fixed", detail: "abc" }, { id: "F4", result: "rejected", detail: "no" },
+		{ id: "F5", result: "deferred", detail: "later" }, { id: "F99", result: "fixed", detail: "abc" },
+	] });
+	assert.deepEqual(did.slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.plan(1).unresolved_blocking, ["F4", "F5", "F6"]);
+});

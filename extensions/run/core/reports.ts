@@ -1,5 +1,6 @@
 /** What a step's report means. */
-import { stepOf } from "./plans.ts";
+import { MAX_ROUNDS } from "./decide.ts";
+import { foundBy, stepOf } from "./plans.ts";
 import type { Plan, RunState, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
@@ -13,6 +14,21 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	switch (step.kind) {
 		case "plan":
 			return takePlan(s, plan, report);
+		case "review":
+			for (const { text, category, blocking } of report.findings ?? [])
+				plan.findings.push({ id: `F${plan.findings.length + 1}`, by: name, text, category, blocking, answer: null });
+			return;
+		case "fix":
+			for (const { id, result, detail } of report.answers ?? []) {
+				const finding = plan.findings.find((f) => f.id === id);
+				if (finding) finding.answer = { result, detail };
+			}
+			// No round checks the last fix, so its word that a finding does not hold is not taken.
+			if (step.round === MAX_ROUNDS)
+				plan.unresolved_blocking = foundBy(plan, `p${plan.n}-review${MAX_ROUNDS}`)
+					.filter((f) => f.blocking && f.answer?.result !== "fixed")
+					.map((f) => f.id);
+			return;
 	}
 }
 

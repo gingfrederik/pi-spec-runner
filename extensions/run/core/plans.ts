@@ -1,6 +1,6 @@
 /** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
 import type { PlanDraft, Work } from "./protocol.ts";
-import type { Audit, Plan, RunState, Step } from "./state.ts";
+import type { Audit, Finding, Plan, RunState, Step } from "./state.ts";
 
 export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
 	return {
@@ -46,6 +46,11 @@ export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | nu
 		if (step) return { step, plan: null, audit };
 	}
 	return null;
+}
+
+/** The findings a step filed. */
+export function foundBy(plan: Plan, step: string): Finding[] {
+	return plan.findings.filter((f) => f.by === step);
 }
 
 /** Two works with the same key are the same work. A plan never has two of one kind at a time. */
