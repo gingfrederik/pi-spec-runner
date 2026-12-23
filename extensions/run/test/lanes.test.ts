@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { test } from "node:test";
+import { nextPlan } from "../core/lanes.ts";
+import { newRun, type Plan, type RunState } from "../core/state.ts";
+
+const info = {
+	slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
+	main_checkout: "/r", main_branch: "main", integration_worktree: "/r/.worktrees/demo", base_commit: "c0",
+	mux: "tmux" as const, model: "a/b", thinking: "high", started: "2026-01-01T00:00:00Z",
+};
+type Plans = Record<number, Plan>;
+const plan = (n: number, status: string, depends_on: number[], paths: string[]) =>
+	({ n, status, depends_on, paths, stop_point: null, lane: null }) as unknown as Plan;
+const start = (p: Plan, lane = 0) => Object.assign(p, { status: "running", lane });
+
+const cases: [string, string, (p: Plans, s: RunState) => void, boolean?][] = [
+	["nothing running", "2 0", () => {}],
+	["second lane", "3 1", (p) => start(p[2])],
+	["lowest free lane", "3 0", (p) => start(p[2], 1)],
+	["both lanes taken", "", (p) => { start(p[2]); start(p[3], 1); }],
+	["dependency not merged", "", (p) => { p[2].status = "merged"; p[5].status = "merged"; start(p[3]); }],
+	["blocked dependency", "3 0", (p) => { p[2].status = "blocked"; }],
+	["nested path", "", (p) => { start(p[2]); p[3].paths = ["src/a/x"]; p[5].status = "merged"; }],
+	["sibling prefix", "3 1", (p) => { start(p[2]).paths = ["src/app"]; p[3].paths = ["src/application"]; }],
+	["trailing slash", "", (p) => { start(p[2]); p[3].paths = ["src/a/"]; p[5].status = "merged"; }],
+	["leading ./", "", (p) => { start(p[2]); p[3].paths = ["./src/a"]; p[5].status = "merged"; }],
+	["whole repo", "", (p) => { start(p[2]); p[3].paths = ["."]; p[5].status = "merged"; }],
+	["candidate without paths", "5 1", (p) => { start(p[2]); p[3].paths = []; }],
+	["running without paths", "", (p) => { start(p[2]).paths = []; }],
+	["a plan with a stop point is passed over", "5 1", (p) => { start(p[2]); p[3].stop_point = "stop"; }],
+	["a plan with a stop point runs alone", "", (p) => { start(p[2]).stop_point = "stop"; }],
+	["a plan with a stop point may start alone", "2 0", (p) => { p[2].stop_point = "stop"; }],
+	["one lane", "", (p, s) => { s.setup!.lane_env = [{}]; start(p[2]); }],
+	["all merged", "", (p) => { for (const x of Object.values(p)) x.status = "merged"; }],
+	["another run is active", "", (p) => start(p[2]), true],
+	["another run, first lane", "2 0", () => {}, true],
+];
+for (const [name, want, change, other] of cases)
+	test(`next plan: ${name}`, () => {
+		const s = newRun(info);
+		s.setup = { install_command: null, checks: [], env: {}, lane_env: [{}, {}], pi_flags: [] };
+		s.plans = [
+			plan(1, "merged", [], ["src/x"]), plan(2, "pending", [1], ["src/a"]), plan(3, "pending", [1], ["src/b"]),
+			plan(4, "pending", [2, 3], ["src"]), plan(5, "pending", [1], ["docs"]),
+		];
+		change(Object.fromEntries(s.plans.map((p) => [p.n, p])), s);
+		const got = nextPlan(s, other ?? false);
+		assert.equal(got ? `${got.plan} ${got.lane}` : "", want);
+	});
+
+test("a new run survives JSON and names its version", () => {
+	const s = newRun(info);
+	assert.deepEqual([s.version, s.head], [2, "c0"]);
+	assert.deepEqual(JSON.parse(JSON.stringify(s)), s);
+});
+
+test("the core imports only itself and reads no clock, process or random number", () => {
+	const dir = new URL("../core/", import.meta.url);
+	for (const file of readdirSync(dir)) {
+		const text = readFileSync(new URL(file, dir), "utf8");
+		for (const [, from] of text.matchAll(/from "([^"]+)"/g)) assert.match(from, /^\.\/[a-z-]+\.ts$/, file);
+		assert.doesNotMatch(text, /import\(|Date\.now|new Date\(\)|Math\.random|\b(process|console|fetch|setTimeout)\b/, file);
+	}
+});
