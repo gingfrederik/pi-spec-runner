@@ -87,6 +87,8 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 			session_id, until: (now) => now.state?.ending === "error" && !now.state.busy,
 		});
 		assert.deepEqual([ran.exit, ran.report, ran.state?.reminders, ran.state?.error], [null, null, 0, "invalid api key"]);
+		const { answered, at } = ran.state!;
+		assert.ok(answered && answered < at, `the refused report was answered, the error is no answer: ${answered}, ${at}`);
 		ran = await runStep(t, s, [report()], { session_id, role: null });
 		assert.deepEqual([ran.exit, ran.report?.status, ran.state?.refusals], [0, "done", 1]);
 	});

@@ -87,7 +87,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 	pi.on("message_end", ({ message }) => {
 		if (message.role !== "assistant") return;
 		unread = new Map(message.content.flatMap((part) => (part.type === "toolCall" && part.argumentsError ? [[part.id, part.argumentsError]] : [])));
-		step.seen({ error: message.errorMessage ?? null });
+		step.seen({ error: message.errorMessage ?? null, ...(!message.errorMessage && { answered: new Date().toISOString() }) });
 	});
 	pi.on("agent_start", () => step.seen({ busy: true }));
 	pi.on("agent_before_settle", (event, ctx) => {
