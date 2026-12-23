@@ -1,0 +1,131 @@
+/** The files of a run: where they lie, and how they are read and written. */
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { RunEvent } from "../core/protocol.ts";
+import type { RunState } from "../core/state.ts";
+
+export type StepDir = { root: string; contract: string; launch: string; process: string; state: string; report: string };
+export type RunDir = {
+	root: string;
+	state: string;
+	events: string;
+	owner: string;
+	spec: string;
+	references: string;
+	steps: string;
+	questions: string;
+	verify: string;
+	report: string;
+	plan(n: number): string;
+	step(name: string): StepDir;
+	question(id: string): string;
+};
+
+const hash8 = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 8);
+
+export function runsRoot(agent_dir: string): string {
+	return path.join(agent_dir, "state", "spec-runner");
+}
+
+/** Outside the repo: removing a worktree deletes nothing of it, and steps may write there. */
+export function runRoot(agent_dir: string, main_checkout: string, slug: string): string {
+	return path.join(runsRoot(agent_dir), `${path.basename(main_checkout)}-${hash8(main_checkout)}`, slug);
+}
+
+/** Names only: creates nothing. */
+export function runDir(root: string): RunDir {
+	const at = (...names: string[]) => path.join(root, ...names);
+	return {
+		root,
+		state: at("run.json"),
+		events: at("events.jsonl"),
+		owner: at("owner.json"),
+		spec: at("spec.md"),
+		references: at("references"),
+		steps: at("steps"),
+		questions: at("questions"),
+		verify: at("verify"),
+		report: at("report.md"),
+		plan: (n) => at("plans", `${n}.md`),
+		step: (name) => ({
+			root: at("steps", name),
+			contract: at("steps", name, "contract.md"),
+			launch: at("steps", name, "launch.sh"),
+			process: at("steps", name, "process.json"),
+			state: at("steps", name, "state.json"),
+			report: at("steps", name, "report.json"),
+		}),
+		question: (id) => at("questions", `${id}.json`),
+	};
+}
+
+const MAX_SLUG = 48; // a plan's branch adds its number and name, and a worktree's name holds 63
+
+/** The run's name, from the spec's file name. It is a branch, a worktree and a tmux session too. */
+export function slugOf(spec: string): string {
+	const name = path.basename(spec).replace(/\.md$/, "").replace(/^\d{4}-\d{2}-\d{2}-/, "").replace(/-design$/, "");
+	const trim = (text: string) => text.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, "");
+	const slug = trim(name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/\.{2,}/g, ".")).replace(/\.lock$/, "-lock");
+	const lossy = slug === "" || slug.length > MAX_SLUG || /[^\x00-\x7f]/.test(name);
+	return lossy ? `${trim(slug.slice(0, MAX_SLUG - 9)) || "spec"}-${hash8(name)}` : slug;
+}
+
+/** The file has its old text or the new one, also after a crash. */
+export function writeAtomic(file: string, text: string): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	const temp = `${file}.${process.pid}.tmp`;
+	const fd = fs.openSync(temp, "w");
+	try {
+		fs.writeFileSync(fd, text);
+		fs.fsyncSync(fd);
+	} finally {
+		fs.closeSync(fd);
+	}
+	fs.renameSync(temp, file);
+}
+
+export function writeJson(file: string, value: unknown): void {
+	writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Null when there is no such file. */
+export function readJson<T>(file: string): T | null {
+	let text: string;
+	try {
+		text = fs.readFileSync(file, "utf8");
+	} catch (e) {
+		if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw e;
+	}
+	try {
+		return JSON.parse(text) as T;
+	} catch (e) {
+		throw new Error(`${file} is not JSON: ${(e as Error).message}`);
+	}
+}
+
+export function saveState(dir: RunDir, state: RunState): void {
+	writeJson(dir.state, state);
+}
+
+export function loadState(dir: RunDir): RunState | null {
+	const state = readJson<RunState>(dir.state);
+	if (state && state.version !== 2) throw new Error(`${dir.state} has version ${(state as { version: unknown }).version}, not 2`);
+	return state;
+}
+
+export function logEvent(dir: RunDir, event: RunEvent): void {
+	fs.mkdirSync(dir.root, { recursive: true });
+	const fd = fs.openSync(dir.events, "a+");
+	try {
+		const { size } = fs.fstatSync(fd);
+		const last = Buffer.alloc(1);
+		if (size) fs.readSync(fd, last, 0, 1, size - 1);
+		// A crash can tear the last line. The next event must not be lost with it.
+		const gap = size && last.toString() !== "\n" ? "\n" : "";
+		fs.writeSync(fd, `${gap}${JSON.stringify(event)}\n`);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
