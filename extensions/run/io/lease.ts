@@ -1,0 +1,97 @@
+/** Which process drives a run. Exactly one may. */
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { defaultRun, type Runner } from "../../worktree/fill.ts";
+import type { Time } from "../core/state.ts";
+import { readJson, runsRoot, writeJson } from "./dir.ts";
+
+export type Proc = { pid: number; boot_id: string };
+export type Owner = Proc & { session_id: string; beat: Time };
+export type Lease = { release(): void };
+
+let boot: string | null = null;
+
+/** Tells one start of the machine from the next: a pid means nothing after a reboot. "" when unknown. */
+export function bootId(): string {
+	boot ??= readBootId();
+	return boot;
+}
+
+function readBootId(): string {
+	try {
+		if (process.platform !== "darwin") return fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+		return execFileSync("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], { stdio: "pipe" }).toString().trim();
+	} catch {
+		return "";
+	}
+}
+
+export function isAlive({ pid, boot_id }: Proc): boolean {
+	if (boot_id !== bootId()) return false;
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM"; // another user's process
+	}
+}
+
+const isMine = (owner: Owner) => owner.pid === process.pid && owner.boot_id === bootId();
+
+/**
+ * Only a dead holder loses its lease, never one with an old beat: the computer may have slept.
+ * `onLost` is called once when another process has taken it all the same.
+ */
+export async function takeLease(
+	file: string,
+	session_id: string,
+	onLost: (by: Owner) => void,
+	{ beat_ms = 30_000, settle_ms = 200 }: { beat_ms?: number; settle_ms?: number } = {},
+): Promise<{ lease: Lease } | { held_by: Owner }> {
+	const beat = () => writeJson(file, { pid: process.pid, boot_id: bootId(), session_id, beat: new Date().toISOString() });
+
+	const holder = readJson<Owner>(file);
+	if (holder && !isMine(holder) && isAlive(holder)) return { held_by: holder };
+	beat();
+	// Two processes can both have found it free. The one that wrote last is in the file.
+	await new Promise((resolve) => setTimeout(resolve, settle_ms));
+	const winner = readJson<Owner>(file);
+	if (winner && !isMine(winner)) return { held_by: winner };
+
+	const timer = setInterval(() => {
+		let taker: Owner | null = null;
+		try {
+			const owner = readJson<Owner>(file);
+			if (!owner || isMine(owner)) return beat();
+			taker = owner;
+		} catch {
+			return; // a full disk, for example: the next beat tries again
+		}
+		clearInterval(timer);
+		onLost(taker);
+	}, beat_ms);
+	timer.unref();
+	return {
+		lease: {
+			release() {
+				clearInterval(timer);
+				const owner = readJson<Owner>(file);
+				if (owner && isMine(owner)) fs.rmSync(file, { force: true });
+			},
+		},
+	};
+}
+
+/** Another run on this computer, also one of the old version, whose steps have a `watchdog.sh` each. */
+export async function otherRunActive(agent_dir: string, own_root: string, run: Runner = defaultRun): Promise<boolean> {
+	const roots = foldersIn(runsRoot(agent_dir)).flatMap(foldersIn);
+	const owners = roots.filter((root) => root !== own_root).map((root) => readJson<Owner>(path.join(root, "owner.json")));
+	if (owners.some((owner) => owner && isAlive(owner))) return true;
+	return (await run("pgrep", ["-f", "scripts/watchdog\\.sh"], {})).code === 0;
+}
+
+function foldersIn(folder: string): string[] {
+	if (!fs.existsSync(folder)) return [];
+	return fs.readdirSync(folder, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(folder, e.name));
+}
