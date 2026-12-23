@@ -1,0 +1,146 @@
+/** Does the work of a run on its repo, and returns the event that says how it went. */
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
+import { planOf } from "../core/plans.ts";
+import type { Launch, RunEvent, Work } from "../core/protocol.ts";
+import type { RunState, Setup } from "../core/state.ts";
+import { type Place, runBaseline, runChecks } from "./checks.ts";
+import { runCommand } from "./command.ts";
+import { type RunDir, writeAtomic } from "./dir.ts";
+import { branchRef, mergePlan, openPlan, removePlan } from "./git.ts";
+import { laneEnv } from "./launch.ts";
+import { putBack, treeOf } from "./tree.ts";
+
+type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
+type Result = "baseline_done" | "baseline_failed" | "plan_started" | "start_failed" | "checked" | "merged" | "merge_failed";
+
+export type RepoWork = Exclude<Work, Launch | { do: "write_report" }>;
+export type WorkEvent = WithoutTime<Extract<RunEvent, { type: Result }>>;
+export type WorkContext = { run: RunState; dir: RunDir; signal?: AbortSignal; warn: (text: string) => void };
+
+const INSTALL_LIMIT_MIN = 60;
+
+/**
+ * The install command has nothing left to do: `fillWorktree` cloned the folder it fills, and checked
+ * it. Only npm's folder is known. A flag with a value can name another one, so it does not count.
+ */
+export function isWarm({ lines }: FillReport, install_command: string): boolean {
+	if (!/^npm\s+(ci|i|install)(\s+--?[a-z][a-z-]*)*$/.test(install_command.trim())) return false;
+	return (
+		lines.some((line) => line.entry === "node_modules" && line.status === "cloned") &&
+		lines.every(({ status, detail }) => status === "cloned" || (status === "skipped" && detail === NO_PARENT))
+	);
+}
+
+/**
+ * Safe to repeat after a crash. Rejects only when `signal` was aborted: then nothing is known, and
+ * the work is done again.
+ */
+export async function doWork(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
+	at.signal?.throwIfAborted();
+	try {
+		return await perform(work, at);
+	} catch (e) {
+		at.signal?.throwIfAborted();
+		return failed(work, (e as Error).message, at);
+	}
+}
+
+async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
+	const { run, signal, warn } = at;
+	const setup = setupOf(run);
+	switch (work.do) {
+		case "baseline": {
+			const place = placeOf(at, run.integration_worktree, 0);
+			const problem = await prepare(place, at);
+			const done = problem ? { reason: problem } : await runBaseline(setup.checks, place);
+			return "reason" in done ? { type: "baseline_failed", reason: done.reason } : { type: "baseline_done", results: done.results };
+		}
+		case "start_plan": {
+			const opened = openPlan(run, planOf(run, work.plan));
+			if ("leftover" in opened) return { type: "start_failed", plan: work.plan, reason: opened.leftover, leftover: true };
+			const problem = await prepare(placeOf(at, opened.worktree, work.lane), at);
+			if (problem) return failed(work, problem, at);
+			return { type: "plan_started", plan: work.plan, ...opened };
+		}
+		case "verify": {
+			const { worktree, lane } = planOf(run, work.plan);
+			if (!worktree) throw new Error(`plan ${work.plan} has no worktree`);
+			// Before the first step the diff is empty, so checks with paths stay out.
+			const results = await runChecks(setup.checks, branchRef(run.slug), placeOf(at, worktree, lane ?? 0));
+			return { type: "checked", plan: work.plan, results };
+		}
+		case "merge": {
+			const plan = planOf(run, work.plan);
+			const merged = await mergePlan(run, plan, signal);
+			if ("reason" in merged) return failed(work, merged.reason, at);
+			// The plan is merged: nothing below can change that.
+			const stayed = removePlan(run, plan);
+			if (stayed) warn(stayed);
+			if (merged.changed.some(changesInstall)) {
+				// Later worktrees are cloned from this one.
+				const problem = await install(placeOf(at, run.integration_worktree, 0), at).catch((e: Error) => {
+					signal?.throwIfAborted();
+					return e.message;
+				});
+				if (problem) warn(`after the merge of plan ${plan.n}: ${problem}`);
+			}
+			return { type: "merged", plan: work.plan, commit: merged.commit, leaked_plan_files: merged.leaked_plan_files };
+		}
+	}
+}
+
+/** The event of a work that did not succeed. */
+function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): WorkEvent {
+	switch (work.do) {
+		case "baseline": return { type: "baseline_failed", reason };
+		case "start_plan": return { type: "start_failed", plan: work.plan, reason, leftover: false };
+		case "merge": return { type: "merge_failed", plan: work.plan, reason };
+		case "verify": {
+			// Every check is red: one without a result would count as one that does not apply, and the plan would merge.
+			const log = path.join(dir.verify, `error-${shortId()}.log`);
+			writeAtomic(log, `the checks could not be done: ${reason}\n`);
+			const results = setupOf(run).checks.map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
+			return { type: "checked", plan: work.plan, results };
+		}
+	}
+}
+
+/** Fills a worktree with what its commands need. Returns what went wrong. */
+async function prepare(place: Place, at: WorkContext): Promise<string | null> {
+	const filled = await fillWorktree(at.run.main_checkout, place.worktree, { signal: at.signal });
+	at.signal?.throwIfAborted();
+	const { install_command } = setupOf(at.run);
+	return install_command && isWarm(filled, install_command) ? null : install(place, at);
+}
+
+/** Runs the install command, if there is one. What it changes in a clean worktree is put back; ignored folders stay. */
+async function install({ dir, worktree, env, signal }: Place, { run }: WorkContext): Promise<string | null> {
+	const { install_command } = setupOf(run);
+	if (!install_command) return null;
+	const log = path.join(dir.verify, `install-${shortId()}.log`);
+	const clean = treeOf(worktree) !== null;
+	try {
+		const { ok, ending, tail } = await runCommand(install_command, { cwd: worktree, env, log, limit_min: INSTALL_LIMIT_MIN, signal });
+		return ok ? null : `the install command failed (${ending}): ${install_command}\n${tail}\nlog: ${log}`;
+	} finally {
+		if (clean) putBack(worktree);
+	}
+}
+
+/** A merge of this file changes what the install command does. */
+function changesInstall(file: string): boolean {
+	return isLockFileName(path.posix.basename(file)) || path.posix.dirname(file).split("/").includes("patches");
+}
+
+function placeOf({ run, dir, signal }: WorkContext, worktree: string, lane: number): Place {
+	return { dir, worktree, env: laneEnv(run.setup, lane), put_back: true, signal };
+}
+
+function setupOf({ setup }: RunState): Setup {
+	if (!setup) throw new Error("the run has no setup yet");
+	return setup;
+}
+
+const shortId = () => randomUUID().slice(0, 8);

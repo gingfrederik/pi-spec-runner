@@ -75,6 +75,8 @@ export function orderCandidates(
 		.map(({ wt }) => wt.path);
 }
 
+/** The detail of an entry that was skipped because the worktree has no place for it. */
+export const NO_PARENT = "parent directory is not in this checkout";
 export type FillStatus = "cloned" | "kept" | "skipped" | "unfilled";
 export type FillLine = { entry: string; status: FillStatus; detail: string };
 export type FillReport = {
@@ -257,7 +259,7 @@ export async function fillWorktree(
 		const dest = path.join(root, entry);
 		if (lstat(dest)) return { entry, status: "kept", detail: "already present" };
 		if (!fs.statSync(path.dirname(dest), { throwIfNoEntry: false })?.isDirectory()) {
-			return { entry, status: "skipped", detail: "parent directory is not in this checkout" };
+			return { entry, status: "skipped", detail: NO_PARENT };
 		}
 		const locks = lockFilesFor(root, entry);
 		const npm = path.basename(entry) === "node_modules";
@@ -319,6 +321,6 @@ export function formatFill(report: FillReport): string {
 	return [
 		`Dependency directories (${report.includeFile}):`,
 		...report.lines.map((line) => `- ${line.entry}: ${line.status} (${line.detail})`),
-		"Skip the install command only when the directory it creates is listed above as cloned and every other entry is cloned or skipped (parent directory is not in this checkout).",
+		`Skip the install command only when the directory it creates is listed above as cloned and every other entry is cloned or skipped (${NO_PARENT}).`,
 	].join("\n");
 }
