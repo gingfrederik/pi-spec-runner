@@ -206,6 +206,8 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
 	});
 
+const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+
 test("a host that died during a merge: that merge ends, and the plan is merged once", async (t) => {
 	const { repo, demo, at, go, plan, warnings } = setUp(t, { install_command: null });
 	await go(start);
@@ -227,6 +229,26 @@ test("a host that died during a merge: that merge ends, and the plan is merged o
 	assert.throws(end, { code: "ESRCH" });
 	assert.deepEqual([git(repo, "rev-list", "--count", "--merges", "demo"), git(demo, "status", "--porcelain"), warnings], ["1", "", []]);
 	assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+});
+
+test("a host that died together with git, which was writing a merge's files: the plan is merged", async (t) => {
+	const { repo, demo, at, go, plan } = setUp(t, { install_command: null });
+	await go(start);
+	commit(plan().worktree!, { "a.txt": "plan 1", "b.txt": "b" });
+	const began = path.join(makeTmp(t), "began");
+	// git runs this for every file it writes, and waits for it.
+	git(repo, "config", "filter.slow.smudge", `if [ -e ${began} ]; then cat; else touch ${began}; sleep 60; fi`);
+	write(repo, { ".git/info/attributes": "b.txt filter=slow\n" });
+	await crash(merge, at, began);
+	const [running] = fs.readdirSync(at.dir.verify).filter((file) => file.startsWith("running-"));
+	const group = Number(fs.readFileSync(path.join(at.dir.verify, running, "group"), "utf8"));
+	assert.ok(group > 1);
+	process.kill(-group, "SIGKILL"); // git cannot clean up
+	assert.ok(fs.existsSync(path.join(repo, ".git/worktrees/demo/index.lock")));
+	assert.notEqual(git(demo, "status", "--porcelain"), "");
+
+	assert.deepEqual(await go(merge), merged(repo));
+	assert.equal(git(demo, "status", "--porcelain"), "");
 });
 
 test("what someone changed in the integration worktree before the run stays", async (t) => {

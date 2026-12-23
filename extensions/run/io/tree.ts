@@ -1,4 +1,5 @@
 /** What is in a worktree. */
+import fs from "node:fs";
 import { runGit } from "../../worktree/git.ts";
 
 const git = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).trim();
@@ -36,8 +37,17 @@ export function touches(worktree: string, base: string, paths: string[]): boolea
 	}
 }
 
-/** Undoes every change that is not committed. Ignored files stay. */
-export function putBack(worktree: string): void {
+/**
+ * What is undone of a command's changes. true: all of them, in a clean worktree. "staged": what it
+ * staged, in a worktree with someone's changes, but none of them staged. false: nothing.
+ */
+export type PutBack = boolean | "staged";
+
+/** Undoes changes that are not committed. Ignored files stay. To be called when the command that made them has ended. */
+export function putBack(worktree: string, what: true | "staged"): void {
+	// A git that was killed leaves its lock, and every later one would refuse to work.
+	fs.rmSync(git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"), { force: true });
+	if (what === "staged") return void git(worktree, "reset", "-q", "--merge"); // also ends a merge
 	git(worktree, "reset", "-q", "--hard");
 	git(worktree, "clean", "-ffdq"); // twice "f": also a git repository that a command made
 }

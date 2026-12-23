@@ -160,9 +160,16 @@ test("a step's own session keeps its edits, whatever a dead host left to put bac
 	assert.equal(fs.existsSync(path.join(place.dir.verify, "running-x")), false); // nor may the engine's next check undo them
 });
 
+test("a check that was killed while it used git does not keep the worktree locked", async (t) => {
+	const { worktree, run } = setUp(t);
+	const [{ ok }] = await run(check("test", "echo x > a.txt; touch .git/index.lock; kill -9 $$"));
+	assert.deepEqual([ok, git(worktree, "status", "--porcelain")], [false, ""]);
+	git(worktree, "add", "-A"); // needs the lock
+});
+
 test("what cannot be put back is not tried again later, when it can be someone's work", async (t) => {
 	const { place, run } = setUp(t);
-	await assert.rejects(run(check("test", "touch .git/index.lock")), /index\.lock/);
+	await assert.rejects(run(check("test", "mv .git gone")), /not a git repository/);
 	assert.deepEqual(fs.readdirSync(place.dir.verify).filter((name) => name.startsWith("running-")), []);
 });
 
