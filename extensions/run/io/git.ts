@@ -155,6 +155,15 @@ export function behind(run: RunState): number[] {
 		.map((p) => p.n);
 }
 
+/**
+ * The merged plans that the plan's branch does not have. Their times would not tell: one can merge
+ * between this plan's cut and its first step.
+ */
+export function lacks(run: RunState, plan: Plan): Plan[] {
+	const has = (commit: string) => isIn(run.main_checkout, commit, branchRef(plan.branch!));
+	return run.plans.filter((p) => p.merged && !has(p.merged.commit));
+}
+
 /** The branch has the commit. */
 const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
 

@@ -6,7 +6,7 @@ import { newPlan } from "../core/plans.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
 import {
-	behind, branchOf, excludeWorktrees, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
+	behind, branchOf, excludeWorktrees, lacks, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
 } from "../io/git.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
@@ -165,6 +165,26 @@ test("the plan file moves out of the worktree, and moving it again changes nothi
 	takePlan(dir, 2, file);
 	assert.deepEqual([fs.readFileSync(dir.plan(2), "utf8"), git(worktree, "status", "--porcelain")], ["committed", ""]);
 	assert.throws(() => takePlan(dir, 3, path.join(worktree, "none.md")), /none\.md/);
+});
+
+test("a plan lacks the plans that merged after its branch was cut, not those before", async (t) => {
+	const { run, worktrees, merge } = withPlans(t, "a", "b");
+	const merged = async (plan: Plan) => {
+		const result = await merge(plan);
+		assert.ok("commit" in result);
+		plan.merged = { commit: result.commit, at: "2026-01-01T00:00:00Z", leaked_plan_files: [] };
+	};
+	commit(worktrees[0], { "a1.txt": "a" });
+	commit(worktrees[1], { "b1.txt": "b" });
+	await merged(run.plans[0]);
+	const c = newPlan(3, "split", { slug: "c", scope: "c", depends_on: [], paths: [], stop_point: null });
+	const third: Plan = { ...c, status: "running", ...(openPlan(run, c) as Open) };
+	run.plans.push(third);
+	assert.deepEqual(lacks(run, third), []);
+	await merged(run.plans[1]);
+	assert.deepEqual(lacks(run, third).map((p) => p.n), [2]);
+	git(third.worktree!, "merge", "-q", "demo");
+	assert.deepEqual(lacks(run, third), []);
 });
 
 const PLAN_FILE = "docs/superpowers/plans/p.md";
