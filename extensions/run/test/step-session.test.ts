@@ -17,6 +17,12 @@ test("a good report is stored under the step's name", (t) => {
 	assert.deepEqual([step.reported, step.report(aDraft({ commits: [s.commit] })), step.reported], [false, null, true]);
 	assert.deepEqual(stored(s), { step: "p1-execute", ...aDraft({ commits: [s.commit] }) });
 });
+test("a report names the step that wrote it, also when the model names another one", (t) => {
+	const s = makeStep(t, "execute");
+	const sent = { ...aDraft(), step: "p1" };
+	assert.equal(open(s).report(sent), null);
+	assert.equal(stored(s)?.step, "p1-execute");
+});
 test("a stop of the spec is marked as one", (t) => {
 	const s = makeStep(t, "execute");
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };

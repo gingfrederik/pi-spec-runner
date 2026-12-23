@@ -122,6 +122,6 @@ export class StepSession {
 	}
 
 	private store(report: Omit<StepReport, "step">): void {
-		writeJson(this.dir.step(this.name).report, { step: this.name, ...report } satisfies StepReport);
+		writeJson(this.dir.step(this.name).report, { ...report, step: this.name } satisfies StepReport); // last: the model can send a `step` too
 	}
 }
