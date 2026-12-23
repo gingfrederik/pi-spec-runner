@@ -44,6 +44,16 @@ test("a split is accepted, or answered with what to change", () => {
 	assert.match(split(at(2), [draft("a")]), /needs paths/);
 });
 
+test("with two lanes a path that would overlap nothing is refused, in a split and in a revision", () => {
+	const h = at(2);
+	const split = (path: string) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["docs", path] })], choices: [] }, SPEC).join("\n");
+	for (const path of ["src/**", "src/*.ts", "src/{a,b}", "/r/src", "src//a", "../a", "src/../a", "src/./a", " src"]) assert.match(split(path), /cannot be compared/, path);
+	for (const path of [".", "./src/a", "src/a/", "app/[id]", ".github", "src/a..b", "src/.env"]) assert.equal(split(path), "", path);
+	const changes = [{ n: 3, paths: ["src/**"], carry: [] }];
+	assert.match(answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join(), /"src\/\*\*" of plan 3 cannot be compared/);
+	assert.deepEqual(answerProblems(at(1).state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["src/**"] })], choices: [] }, SPEC), []);
+});
+
 test("a revision changes pending plans only, and never makes one wait for a plan that will not merge", () => {
 	const h = at(1);
 	h.report("p1-plan", { status: "blocked" });

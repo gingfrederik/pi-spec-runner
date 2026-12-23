@@ -6,6 +6,9 @@ import { inSpec } from "./stop.ts";
 
 const blank = (text: string) => !text.trim();
 
+/** Absolute, a pattern, or with an empty, `.` or `..` part: `nextPlan` compares plain paths, and this would overlap nothing. */
+const notPlain = (path: string) => path !== path.trim() || /^\/|\/\/|[*?{]|(^|\/)\.\.(\/|$)|\/\.(\/|$)/.test(path);
+
 /** One string per problem, each says what to change; [] when the answer can be applied. */
 export function answerProblems(state: RunState, decision: Decision, answer: Answer, spec: string): string[] {
 	if (answer.kind !== decision.kind) return [`The open decision is ${decision.kind}, not ${answer.kind}.`];
@@ -69,10 +72,13 @@ function reviseProblems(state: RunState, changes: PlanChange[], spec: string): s
 /** What is wrong with `plans`, some or all of the plans in `all`. */
 function planProblems(state: RunState, plans: Plan[], all: Plan[], spec: string): string[] {
 	const problems: string[] = [];
+	const twoLanes = (state.setup?.lane_env.length ?? 1) > 1;
 	for (const { n, scope, depends_on, paths, stop_point } of plans) {
 		if (blank(scope)) problems.push(`Plan ${n} has no scope.`);
-		if (!paths.length && (state.setup?.lane_env.length ?? 1) > 1)
+		if (twoLanes && !paths.length)
 			problems.push(`Plan ${n} needs paths, because this run has two lanes: name what it writes, "." when unsure.`);
+		for (const path of twoLanes ? paths.filter(notPlain) : [])
+			problems.push(`The path "${path}" of plan ${n} cannot be compared with other plans' paths: name a file or directory, relative to the repo's root.`);
 		if (stop_point !== null && !inSpec(stop_point, spec))
 			problems.push(`The stop point of plan ${n} is not in the spec, or too short to tell: quote the spec's whole sentence, or use null.`);
 		for (const m of depends_on) {
