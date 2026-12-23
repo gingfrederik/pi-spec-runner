@@ -26,6 +26,21 @@ test("a number and a comparison are part of the stop words, and a few letters ar
 	for (const words of ["stop", "top", "5", "fps < 30", "停止"]) assert.equal(inSpec(words, spec), false, words);
 });
 
+test("a number that is cut off, or loses its minus sign, is not the spec's number", () => {
+	const spec = "1. Stop when fps < 30\n2. Stop at a latency over 200.5 ms, or 1,000 errors.\n3. Stop below -5 degrees, or in phase-2.\n\n溫度低於-5度就停止並回報。\n";
+	const found = [
+		"Stop when fps < 30", "Stop when fps < 30. 2. Stop at a latency", "2. Stop at a latency over 200.5", "200.5 ms, or 1,000 errors",
+		"Stop below -5 degrees", "stop below **−5** degrees", "-5 degrees, or in phase 2", "or 1,000 errors. 3. Stop below", "溫度低於 -5 度就停止",
+	];
+	for (const words of found) assert.equal(inSpec(words, spec), true, words);
+	const other = [
+		"Stop when fps < 3", "Stop at a latency over 200", "Stop at a latency over 20", "5 ms, or 1,000 errors", "000 errors. 3. Stop below",
+		"200.5 ms, or 1", "Stop below 5 degrees", "5 degrees, or in phase-2", "溫度低於5度就停止",
+	];
+	for (const words of other) assert.equal(inSpec(words, spec), false, words);
+	assert.equal(inSpec("Stop when fps < 3", `${spec}Stop when fps < 3.`), true);
+});
+
 test("a split is accepted, or answered with what to change", () => {
 	const split = (h: Host, plans: any[]) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans, choices: [] }, SPEC).join("\n");
 	const h = at(1);
