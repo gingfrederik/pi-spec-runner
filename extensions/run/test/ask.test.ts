@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Decision, PlanDraft } from "../core/protocol.ts";
+import type { RunState } from "../core/state.ts";
+import { askText, orchestratorText, statusText } from "../host/ask.ts";
+import { runDir } from "../io/dir.ts";
+import { blockers, draft, Host, stopAt } from "./host.ts";
+
+const dir = runDir("/runs/demo");
+const WORDS = "Stop and report when the price is over 200 dollars.";
+
+type Asked = { state: RunState; decision: Decision };
+
+/** Keeps the state at each decision the run asks for. */
+function recording(h: Host, answer = h.answer): Asked[] {
+	const asked: Asked[] = [];
+	h.answer = (decision) => {
+		asked.push({ state: h.state, decision });
+		return answer(decision);
+	};
+	return asked;
+}
+
+function assertFilled(text: string): void {
+	assert.doesNotMatch(text, /undefined|null|\[object|\{\{/, text);
+}
+
+/** The message of the first decision of this kind, which has its tool and each of `parts`. */
+function textFor(asked: Asked[], kind: Decision["kind"], parts: string[]): string {
+	const found = asked.find((a) => a.decision.kind === kind);
+	assert.ok(found, `${kind} was not asked: ${asked.map((a) => a.decision.kind).join(", ")}`);
+	const text = askText(found.state, dir, found.decision, 0);
+	assertFilled(text);
+	assert.ok(text.startsWith(`Decision: ${kind}. Answer with \`run_`), text);
+	for (const part of parts) assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	return text;
+}
+
+const twoPlans = (b: Partial<PlanDraft> = {}) => [draft("a", { scope: "the parser" }), draft("b", { scope: "the printer", ...b })];
+
+test("the setup is asked with the main checkout and the rules for checks and lanes", () => {
+	const h = new Host({ plans: twoPlans() });
+	const asked = recording(h);
+	h.go();
+	textFor(asked, "setup", [
+		"Answer with `run_setup`.",
+		"in the main checkout `/r`",
+		"`AGENTS.md` / `CLAUDE.md`", "`package.json` or its equivalent where they say nothing",
+		"`install_command`", "`env`", "`pi_flags`",
+		"every check the repo requires before a merge, none of your own",
+		"`timeout_min` 60 unless the repo says more",
+		"`lane_env` holds one object per lane, at most 2, the first `{}`.",
+		"instructions that do not say it mean one lane.",
+	]);
+});
+
+test("a reminder says first that the answer is missing", () => {
+	const h = new Host({ plans: twoPlans() });
+	const text = askText(h.state, dir, { kind: "setup" }, 1);
+	const first = "Reminder 1 of 2: your last turn ended without this answer.\n";
+	assert.ok(text.startsWith(`${first}Decision: setup. Answer with \`run_setup\`.`), text);
+});
+
+test("the split is asked with the rules, and names the baseline's red checks", () => {
+	const h = new Host({ plans: twoPlans(), checks: ["test", "lint", "types"], baselineRed: ["test", "types"] });
+	const asked = recording(h);
+	h.go();
+	const text = textFor(asked, "split", [
+		"Answer with `run_plans`.", "`plans`", "`/runs/demo/spec.md`",
+		"1. **Backbone.**", "2. **Mergeable.**", "3. **Size.**", "4. **Stop points.**", "5. **Dependencies.**", "6. **Owner-only work.**",
+		"7. **Spec-wide chores.**", "numbered from 1",
+		"Quote the stop point's words from the spec in `stop_point`; you are asked about it right after the merge.\n5.",
+		"A `scope` names the spec sections or requirement ids the plan covers",
+		"Red before the run, in the baseline: `test`, `types`.",
+	]);
+	assert.doesNotMatch(text, /two lanes|8\. \*\*|section \d/);
+});
+
+test("with two lanes every plan of the split needs paths", () => {
+	const h = new Host({ plans: twoPlans(), lanes: 2 });
+	const asked = recording(h);
+	h.go();
+	const text = textFor(asked, "split", [
+		"Give every plan `paths`: the directories or files it will write, repo-relative, including generated files it regenerates",
+		"when unsure, the wider directory.",
+	]);
+	assert.doesNotMatch(text, /exclusive|in the baseline: /);
+});
+
+test("a question is asked with its step, its plan and the run's plans", () => {
+	const h = new Host({ plans: twoPlans() });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan");
+	h.send({ type: "asked", id: "q7", step: "p1-execute", text: "Which parser?\nThe old one?" });
+	h.go();
+	textFor(asked, "answer", [
+		"Answer with `run_answer`.", "question `q7`", "Step `p1-execute`", "Which parser?\nThe old one?",
+		"plan 1 `a`", "the parser", "`/plans/p1-plan.md`",
+		"- plan 1 `a`: running", "- plan 2 `b`: pending",
+		"Never grant a merge, a push, or a change to `main`.",
+	]);
+});
+
+test("a plan's own stop point is checked in the integration worktree", () => {
+	const h = new Host({ plans: twoPlans().map((p, i) => (i ? p : { ...p, stop_point: WORDS })) });
+	const asked = recording(h);
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	const text = textFor(asked, "stop_check", [
+		"Answer with `run_stop_check`.", "plan 1 `a`", `“${WORDS}”`, "`m1`", "Check it read-only in `/r/.worktrees/demo`.",
+	]);
+	assert.doesNotMatch(text, /Its words are not in the spec/);
+});
+
+test("a step's stop is asked with its words and evidence", () => {
+	const h = new Host({ plans: twoPlans() });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan", stopAt("the price is too high", false));
+	textFor(asked, "stop_check", [
+		"Step `p1-plan`", "plan 1 `a`", "“the price is too high”", "the price is too high: seen",
+		"Its words are not in the spec. `met: true` when the spec has this stop point in other words and the evidence meets it.",
+	]);
+});
+
+test("a step's stop without words says that it gave none, and shows its summary", () => {
+	const h = new Host({ plans: twoPlans() });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan", { status: "stop", summary: "too expensive" });
+	const text = textFor(asked, "stop_check", ["Step `p1-plan`", "It gave no words of a stop point.", "too expensive"]);
+	assert.doesNotMatch(text, /“/);
+});
+
+test("an audit's stop belongs to no plan", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	h.report("audit1", stopAt("the price is too high", false));
+	const text = textFor(asked, "stop_check", ["Step `audit1`", "“the price is too high”", "Its words are not in the spec."]);
+	assert.doesNotMatch(text, /plan/);
+});
+
+test("a red check that was red before is compared by its two logs", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.red["p1 start"] = ["test"];
+	const asked = recording(h);
+	h.go();
+	textFor(asked, "compare", [
+		"Answer with `run_compare`.", "`test`", "plan 1 `a`", "`baseline.log`", "`p1 start.log`",
+		"Does it fail now for a reason it did not have in the baseline?",
+	]);
+});
+
+test("the revision is asked with the merged plan's reports and open findings, and every pending plan", () => {
+	const h = new Host({ plans: [...twoPlans({ depends_on: [1], paths: ["src/print"] }), draft("c", { stop_point: WORDS })] });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.report("p1-review1", blockers(1, 2));
+	h.report("p1-fix1", {
+		answers: [
+			{ id: "F1", result: "rejected", detail: "it is\nintended" },
+			{ id: "F2", result: "fixed", detail: "abc1234" },
+		],
+	});
+	h.state = { ...h.state, plans: h.state.plans.map((p) => (p.n === 2 ? { ...p, carried_over: ["the old flag"] } : p)) };
+	h.report("p1-review2");
+	const text = textFor(asked, "revise", [
+		"Answer with `run_plans`.", "plan 1 `a`", "`m1`",
+		"- `/runs/demo/steps/p1-plan/report.json`", "- `/runs/demo/steps/p1-execute/report.json`",
+		"- `/runs/demo/steps/p1-review1/report.json`", "- `/runs/demo/steps/p1-fix1/report.json`",
+		"- `/runs/demo/steps/p1-review2/report.json`",
+		"- F1 (blocking) — f0 — rejected: it is intended", "- F3 (not blocking) — f2 — not answered",
+		"- plan 2 `b`: the printer", "depends on: 1", "paths: src/print", "carried over:", "the old flag",
+		"- plan 3 `c`: c", `stop point: “${WORDS}”`,
+		"Give a later plan what it needs to know as `carry`, and change its scope, dependencies or paths when this merge changed them.",
+		"`changes: []` when nothing changes.",
+	]);
+	assert.doesNotMatch(text, /F2/);
+});
+
+test("the opening is asked with the computed result, the open items and the report's language", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] });
+	h.state = { ...h.state, language: "German" };
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan", { status: "blocked", summary: "no account" });
+	h.report("audit1", { gaps: ["no printer"] });
+	h.finish();
+	const text = textFor(asked, "finish", [
+		"Answer with `run_finish`.", "complete with open items",
+		"- plan 1 is blocked: p1-plan blocked: no account", "- plan 2 is skipped: plan 1 is blocked",
+		"Write `opening`, at most 5 lines: what was built and what to look at first.",
+		"Do not repeat the result or call the run complete when it is not.", "German",
+	]);
+	assert.doesNotMatch(text, /halted/);
+});
+
+test("a halt without words shows its evidence", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const met = { kind: "stop_check", met: true, evidence: "it is" } as const;
+	const asked = recording(h, (d) => (d.kind === "stop_check" ? met : h.answerDefault(d)));
+	h.go();
+	h.report("p1-plan", { status: "stop", summary: "too expensive" });
+	textFor(asked, "finish", ["halted", "at plan 1", "too expensive", "- plan 1 is blocked: too expensive"]);
+});
+
+test("a halt that is no stop point says why it came", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.startFails[1] = { reason: "the branch demo-1 has commits", leftover: true };
+	const asked = recording(h);
+	h.finish();
+	textFor(asked, "finish", ["The run halted (`leftover_branch`)", "the branch demo-1 has commits"]);
+});
+
+const minutesAfter = (time: string, minutes: number) => new Date(Date.parse(time) + minutes * 60_000).toISOString();
+
+test("the status lists the plans, the running steps, the open decision and the outage", () => {
+	const plans = [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { depends_on: [1] })];
+	const h = new Host({ plans, lanes: 2 });
+	h.go();
+	const early = statusText(h.state, h.now(), dir);
+	assert.doesNotMatch(early, /Open decision|reached|halted|report/);
+	h.send({ type: "asked", id: "q1", step: "p1-plan", text: "which?" });
+	const decision: Decision = { kind: "answer", question: "q1" };
+	h.send({ type: "asked_model", decision });
+	h.send({ type: "turn_ended", decision, ending: "outage" });
+	const text = statusText(h.state, minutesAfter(h.state.doing[0].since, 12.5), dir);
+	assertFilled(text);
+	for (const part of [
+		"- plan 1 `a`: running, lane 0", "- plan 2 `b`: running, lane 1", "- plan 3 `c`: pending\n",
+		"- p1-plan: 12 min", "- p2-plan: 12 min",
+		"Open decision: answer (question `q1`), with `run_answer`.",
+		`next try at ${h.state.outage?.retry_at}`,
+	])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+});
+
+test("the status of a halted run says why, and after the end where the report is", () => {
+	const h = new Host({ plans: [draft("a", { stop_point: WORDS })] });
+	const halted = () => statusText(h.state, h.now(), dir);
+	h.go();
+	h.report("p1-plan", stopAt(WORDS));
+	const text = halted();
+	assertFilled(text);
+	assert.ok(h.state.ended);
+	for (const part of ["- plan 1 `a`: blocked", "at plan 1", `“${WORDS}”`, `${WORDS}: seen`, "`/runs/demo/report.md`"])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+});
+
+test("the status of a new run has no plans yet", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const text = statusText(h.state, h.now(), dir);
+	assertFilled(text);
+	assert.match(text, /No plans yet\./);
+});
+
+test("the orchestrator's instructions name the run, the spec and the language, without notes", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const text = orchestratorText(h.state, dir);
+	assertFilled(text);
+	assert.ok(text.startsWith("You are the orchestrator of the unattended spec-runner run `demo`."), text);
+	assert.ok(text.includes("the spec `/runs/demo/spec.md` and the owner's notes below"), text);
+	assert.ok(text.includes("and the report's opening lines, in en."), text);
+	assert.ok(text.endsWith("**Owner's notes.** None.\n"), text);
+});
+
+test("the orchestrator's instructions list the notes and point to the owner's conversation", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const conversation =
+		"The conversation this run came from is in `/s/x.jsonl`. Search it for one specific point when the spec and the notes leave a " +
+		"question open. Never read it whole: such files can be huge.";
+	const text = orchestratorText({ ...h.state, notes: ["Use SQLite.", "No new\ndependency."], owner_session: "/s/x.jsonl" }, dir);
+	assertFilled(text);
+	assert.ok(text.endsWith(`**Owner's notes.** \n\n- Use SQLite.\n- No new dependency.\n\n${conversation}\n`), text);
+	const alone = orchestratorText({ ...h.state, owner_session: "/s/x.jsonl" }, dir);
+	assert.ok(alone.endsWith(`**Owner's notes.** None.\n\n${conversation}\n`), alone);
+});

@@ -69,9 +69,9 @@ function stepContract(run: RunState, dir: RunDir, step: string, role: string): s
 }
 
 /** A text of several lines must not break up the list it is in. */
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
-const bullets = (items: string[]) => items.map((item) => `- ${oneLine(item)}`).join("\n");
-const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
+export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+export const bullets = (items: string[]) => items.map((item) => `- ${oneLine(item)}`).join("\n");
+export const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
 
 function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
 	const carried = plan.carried_over.length ? `\nCarried over from earlier plans:\n${bullets(plan.carried_over)}` : "";
@@ -112,7 +112,7 @@ function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
 	};
 }
 
-const disposition = ({ answer }: Finding) => (answer ? `${answer.result}: ${oneLine(answer.detail)}` : "not answered");
+export const disposition = ({ answer }: Finding) => (answer ? `${answer.result}: ${oneLine(answer.detail)}` : "not answered");
 
 function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
 	const earlier = plan.findings.map((f) => `${f.id} — ${oneLine(f.text)} — ${disposition(f)}`);
@@ -151,7 +151,7 @@ function redfixText(run: RunState, plan: Plan): StepText {
 }
 
 /** In a fence that no run of backticks in the text can close. */
-function fenced(text: string): string {
+export function fenced(text: string): string {
 	const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((ticks) => ticks.length));
 	const fence = "`".repeat(longest + 1);
 	return `${fence}\n${text}\n${fence}`;
@@ -161,7 +161,9 @@ function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepTex
 	const left = run.plans.filter((p) => p.status === "blocked" || p.status === "skipped").map(planName);
 	const leave_out = left.length ? ` Leave out requirements of these blocked or skipped plans: ${left.join(", ")}.` : "";
 	return {
-		role: `Auditor, round \`${round}\`. Read only. Report each gap in one line under \`gaps\`, and the file as \`audit_file\`.`,
+		role:
+			`Auditor, round \`${round}\`. Read only. Report each gap in one line under \`gaps\`, and the file as \`audit_file\`. Its ` +
+			"file lies outside the worktree: write it there, and nothing in the worktree.",
 		prompt:
 			`Audit the spec \`${dir.spec}\` against \`git diff ${run.main_branch}...HEAD\` on this branch, section by section. Mark ` +
 			"every requirement and Done-when line built, accepted deviation, missing or wrong, citing file:line. Owner-only items (real " +

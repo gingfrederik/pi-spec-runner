@@ -193,7 +193,8 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 	assert.ok(prompt.includes("`manual_checks`"), prompt);
 	assert.equal(
 		textOf(h, "audit1").role,
-		"Auditor, round `1`. Read only. Report each gap in one line under `gaps`, and the file as `audit_file`.",
+		"Auditor, round `1`. Read only. Report each gap in one line under `gaps`, and the file as `audit_file`. Its file lies outside " +
+			"the worktree: write it there, and nothing in the worktree.",
 	);
 	const merged = after(["p1-plan", "p1-execute", "p1-review1"]);
 	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out/);
