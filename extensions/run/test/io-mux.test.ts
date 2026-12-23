@@ -128,6 +128,23 @@ test("tail, send and close use the handle's multiplexer", async () => {
 	for (const reply of [{ code: 1 }, { dies: true }] as Reply[]) assert.equal(await fake({ tmux: reply }).mux.tail("@1"), "");
 });
 
+test("focus shows the window, and that nobody looks is no failure", async () => {
+	const shows = [
+		["tmux", "select-window", "-t", "@1"],
+		["tmux", "switch-client", "-t", "@1"],
+		["rex", "focus", "-s", "block:b", "block:b"],
+	];
+	for (const reply of [{}, { code: 1 }] as Reply[]) {
+		const { calls, mux } = fake({ tmux: reply, rex: reply });
+		await mux.focus("@1");
+		await mux.focus("block:b");
+		assert.deepEqual(calls, shows);
+	}
+	const silent = fake({ tmux: { dies: true }, rex: { dies: true } });
+	for (const handle of ["@1", "block:b", "%5"]) await silent.mux.focus(handle);
+	assert.deepEqual(silent.calls, [shows[0], shows[2]]);
+});
+
 test("closing a window that is gone is fine; one that stays open is an error", async () => {
 	await fake({ tmux: { code: 1 } }).mux.close("@1");
 	await assert.rejects(fake({ "tmux kill-window": { code: 1 } }).mux.close("@1"), /@1/);

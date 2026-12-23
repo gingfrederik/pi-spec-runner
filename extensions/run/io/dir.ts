@@ -17,6 +17,7 @@ export type RunDir = {
 	questions: string;
 	verify: string;
 	report: string;
+	orchestrator: StepDir;
 	plan(n: number): string;
 	step(name: string): StepDir;
 	question(id: string): string;
@@ -36,6 +37,14 @@ export function runRoot(agent_dir: string, main_checkout: string, slug: string):
 /** Names only: creates nothing. */
 export function runDir(root: string): RunDir {
 	const at = (...names: string[]) => path.join(root, ...names);
+	const session = (...names: string[]): StepDir => ({
+		root: at(...names),
+		contract: at(...names, "contract.md"),
+		launch: at(...names, "launch.sh"),
+		process: at(...names, "process.json"),
+		state: at(...names, "state.json"),
+		report: at(...names, "report.json"),
+	});
 	return {
 		root,
 		state: at("run.json"),
@@ -47,15 +56,9 @@ export function runDir(root: string): RunDir {
 		questions: at("questions"),
 		verify: at("verify"),
 		report: at("report.md"),
+		orchestrator: session("orchestrator"),
 		plan: (n) => at("plans", `${n}.md`),
-		step: (name) => ({
-			root: at("steps", name),
-			contract: at("steps", name, "contract.md"),
-			launch: at("steps", name, "launch.sh"),
-			process: at("steps", name, "process.json"),
-			state: at("steps", name, "state.json"),
-			report: at("steps", name, "report.json"),
-		}),
+		step: (name) => session("steps", name),
 		question: (id) => at("questions", `${id}.json`),
 	};
 }
@@ -102,6 +105,24 @@ export function readJson<T>(file: string): T | null {
 		return JSON.parse(text) as T;
 	} catch (e) {
 		throw new Error(`${file} is not JSON: ${(e as Error).message}`);
+	}
+}
+
+/** The newest change, in ms, of these files and of the files in these folders. 0 when there is none. */
+export function lastWrite(paths: string[]): number {
+	let newest = 0;
+	for (const file of paths) {
+		const stat = fs.statSync(file, { throwIfNoEntry: false });
+		if (stat) newest = Math.max(newest, stat.isDirectory() ? lastWrite(filesIn(file)) : stat.mtimeMs);
+	}
+	return newest;
+}
+
+function filesIn(folder: string): string[] {
+	try {
+		return fs.readdirSync(folder).map((name) => path.join(folder, name));
+	} catch {
+		return []; // removed meanwhile
 	}
 }
 

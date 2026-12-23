@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { defaultRun } from "../../worktree/fill.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { readJson, runDir, writeJson } from "../io/dir.ts";
-import { contractText, launchStep, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { carriedEnv, closeStep, contractText, launchStep, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
@@ -62,14 +62,14 @@ test("the contract takes its values literally, and lists the references", () => 
 test("a step's session gets its arguments and environment byte for byte", async (t) => {
 	const prompt = "it's \"$HOME\" `x`\na b";
 	const s = setUp(t, {}, { env: { A: "1", B: "1", C: "1" }, lane_env: [{}, { B: "two words", C: "2" }], pi_flags: ["-e", "/x y"] });
-	const handle = await launchStep(s.run, s.dir, { ...s.launch, prompt, lane: 1, env: { C: "3" } }, s.tools);
+	const handle = await launchStep(s.run, s.dir, { ...s.launch, prompt, lane: 1, env: { C: "3" }, flags: ["--x", "a b"] }, s.tools);
 	assert.equal(handle, "@7");
 	assert.deepEqual(s.calls, [["open", "tmux", "demo", "p1-plan", s.launch.cwd, s.files.launch]]);
 	assert.equal(fs.readFileSync(s.files.contract, "utf8"), "the contract");
 	assert.match(s.start(), /\[pi exited\]/);
 	const { args, env, cwd } = s.pi()!;
 	assert.deepEqual(args, [
-		"--session-id", "s-1", "--model", "a/b", "--thinking", "high", "--approve", "-e", "/x y",
+		"--session-id", "s-1", "--model", "a/b", "--thinking", "high", "--approve", "-e", "/x y", "--x", "a b",
 		"--append-system-prompt", s.files.contract, "-n", "demo p1-plan", prompt,
 	]);
 	assert.equal(cwd, s.launch.cwd);
@@ -172,4 +172,53 @@ test("real tmux: the recorded window is the one that was opened", { skip: noTmux
 	assert.match(text, /\[pi exited\]/);
 	const { exit_code, handle: recorded } = readJson<StepProcess>(s.files.process)!;
 	assert.deepEqual([exit_code, recorded], [3, handle]);
+});
+
+test("a tab is given our agent folder, when we have one of our own", () => {
+	assert.deepEqual(carriedEnv({ PI_CODING_AGENT_DIR: "/x", HOME: "/h" }), { PI_CODING_AGENT_DIR: "/x" });
+	assert.deepEqual(carriedEnv({ HOME: "/h" }), {});
+});
+
+test("sessionRuns: its pi runs in an open window, and nothing is known without a record", async (t) => {
+	const s = setUp(t);
+	const runs = () => sessionRuns(s.files, s.tools.mux);
+	assert.equal(await runs(), null);
+	writeJson(s.files.process, open3());
+	assert.equal(await runs(), true);
+	writeJson(s.files.process, { ...open3(), exit_code: 0 });
+	assert.equal(await runs(), false);
+	writeJson(s.files.process, { ...open3(), boot_id: "earlier" });
+	assert.equal(await runs(), false);
+	writeJson(s.files.process, open3());
+	s.gone.push("@3");
+	assert.equal(await runs(), false);
+});
+
+test("closeStep closes nothing without a live record", async (t) => {
+	const s = setUp(t);
+	await closeStep(s.files, s.tools.mux);
+	writeJson(s.files.process, { ...open3(), boot_id: "earlier" });
+	await closeStep(s.files, s.tools.mux);
+	assert.deepEqual(s.calls, []);
+});
+
+test("closeStep ends a pi that outlives its window", { skip: noTmux }, async (t) => {
+	const s = setUp(t);
+	for (const name of ["tmux", "sleep"]) fs.rmSync(path.join(s.bin, name));
+	const started = path.join(s.bin, "pid");
+	write(s.bin, { pi: `#!/bin/bash\ntrap '' HUP\necho $$ > ${JSON.stringify(started)}\nexec sleep 60\n` });
+	const own = ownTmux(t);
+	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
+	const handle = await launchStep(s.run, s.dir, s.launch, { ...s.tools, mux, PATH: `${s.bin}:${process.env.PATH}` });
+	const text = () => (fs.existsSync(started) ? fs.readFileSync(started, "utf8") : "");
+	for (let i = 0; i < 100 && !text().endsWith("\n"); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+	const pid = Number(text());
+	assert.ok(pid > 1);
+
+	const before = Date.now();
+	await closeStep(s.files, mux, 200);
+	const took = Date.now() - before;
+	assert.ok(took >= 200 && took < 1200, `took ${took} ms`);
+	assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+	assert.equal(await mux.alive(handle), false);
 });

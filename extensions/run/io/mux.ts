@@ -14,6 +14,8 @@ export type Multiplexer = {
 	/** Types `text`, then Enter. */
 	send(handle: string, text: string): Promise<void>;
 	close(handle: string): Promise<void>;
+	/** Shows the window to whoever looks at the multiplexer. Never rejects: nobody may be looking. */
+	focus(handle: string): Promise<void>;
 	/** Closes a Rex session that has no tab left. tmux does that by itself. */
 	end(mux: Mux, session: string): Promise<void>;
 };
@@ -118,6 +120,16 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 			const args = kindOf(handle) === "tmux" ? ["kill-window", "-t", handle] : ["block", "close", "-s", handle, handle];
 			const { code, stderr } = await call(kindOf(handle), ...args);
 			if (code !== 0 && (await alive(handle))) throw new Error(`window ${handle} stays open: ${stderr.trim() || `exit ${code}`}`);
+		},
+		async focus(handle) {
+			try {
+				if (kindOf(handle) === "tmux") {
+					await call("tmux", "select-window", "-t", handle);
+					await call("tmux", "switch-client", "-t", handle);
+				} else await call("rex", "focus", "-s", handle, handle);
+			} catch {
+				// no handle of ours, or no answer, and then no more is asked
+			}
 		},
 		async end(mux, session) {
 			if (mux === "tmux") return;
