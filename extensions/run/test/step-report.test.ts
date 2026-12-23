@@ -7,7 +7,7 @@ import { checkReport, type Draft, snapshot, type StepPlace } from "../step/repor
 import { aDraft, commit, git, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
 const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({
-	kind, worktree, branch: "main", start: snapshot(worktree), open: [], spec: SPEC, ...x,
+	kind, worktree, branch: "main", start: snapshot(worktree), open: [], subagents: [], spec: SPEC, ...x,
 });
 /** Each pattern matches one problem, in this order, and there are no others. */
 function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
@@ -119,6 +119,14 @@ test("a done report leaves nothing half done in git, also when the status is cle
 	refuses(aDraft(), place, /on no branch/, /rebase is not finished/);
 	git(repo, "rebase", "--abort");
 	refuses(aDraft(), place);
+});
+test("a done report leaves no subagent at work", (t) => {
+	const repo = makeRepo(t);
+	for (const kind of ["execute", "review"] as const) {
+		const place = at(repo, kind, { subagents: ["/x/async-subagent-runs/r1", "/x/async-subagent-runs/r2"] });
+		refuses(aDraft({ findings: [] }), place, /subagents.* r1, r2\b.*Wait.*stop/);
+		refuses(aDraft({ status: "blocked" }), place);
+	}
 });
 test("a planner's plan may stay uncommitted, and nothing else", (t) => {
 	const repo = makeRepo(t);

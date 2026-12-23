@@ -88,6 +88,16 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.deepEqual([ran.exit, ran.report, ran.state?.reminders, ran.seen.length], [null, null, 0, 1]);
 	});
 
+	it("a step is not done before its subagents are", async (t) => {
+		const s = makeStep(t, "execute");
+		const session_id = randomUUID();
+		const file = path.join(path.dirname(s.dir.root), "subagents/async-subagent-runs/r1/status.json");
+		write(path.dirname(file), { "status.json": JSON.stringify({ state: "running", pid: process.pid, sessionId: session_id }) });
+		const ran = await runStep(t, s, [report(), [bash(`echo '{"state":"complete"}' > '${file}'`)], report()], { session_id });
+		assert.match(ran.seen[1], /^Refused \(1 of 5\)[\s\S]* r1\b/);
+		assert.deepEqual([ran.exit, ran.report?.status, ran.state?.refusals, ran.seen.length], [0, "done", 1, 3]);
+	});
+
 	it("the owner can talk to a step that the engine ended without a report", async (t) => {
 		const s = makeStep(t, "execute");
 		s.run.plans[0].steps[0].ended = "2026-01-01T01:00:00Z";

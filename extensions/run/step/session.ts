@@ -6,6 +6,7 @@ import { inSpec } from "../core/stop.ts";
 import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
 import { laneEnv } from "../io/launch.ts";
+import { liveSubagents } from "../io/subagents.ts";
 import { checkReport, type Draft, type Snapshot, snapshot } from "./report.ts";
 
 export const MAX_REFUSALS = 5;
@@ -74,7 +75,8 @@ export class StepSession {
 		const { step, plan, worktree, branch } = this.place();
 		const open = plan?.findings.filter((f) => !f.answer) ?? [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
-		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, spec });
+		const subagents = liveSubagents(this.state.session_id);
+		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, subagents, spec });
 		if (problems.length) return this.refuse(problems.join("\n"), draft);
 		const { stop, ...rest } = report;
 		this.store(rest.status === "stop" && stop ? { ...rest, stop: { ...stop, in_spec: true } } : rest);

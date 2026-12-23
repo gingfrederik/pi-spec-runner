@@ -9,8 +9,11 @@ import { inSpec } from "../core/stop.ts";
 export type Draft = Omit<StepReport, "step" | "stop"> & { stop?: { words: string; evidence: string } };
 /** dirty: git status, "" when clean. */
 export type Snapshot = { head: string; dirty: string };
-/** branch: the one the engine goes on with. start: as the step found it. open: the findings without an answer. */
-export type StepPlace = { kind: StepKind; worktree: string; branch: string; start: Snapshot; open: Finding[]; spec: string };
+/**
+ * branch: the one the engine goes on with. start: as the step found it. open: the findings without an
+ * answer. subagents: the folders of the step's live ones.
+ */
+export type StepPlace = { kind: StepKind; worktree: string; branch: string; start: Snapshot; open: Finding[]; subagents: string[]; spec: string };
 
 const NOT_IN_SPEC =
 	"stop.words: they are not in the spec. Copy the sentence from the spec: at least 10 letters or digits (a Chinese, Japanese or Korean character " +
@@ -59,6 +62,10 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 	const reads = at.kind === "review" || at.kind === "audit";
 	if (reads) problems.push(...aboutChanges(at));
 	if (draft.status === "done") {
+		if (at.subagents.length) {
+			const names = at.subagents.map((folder) => path.basename(folder)).join(", ");
+			problems.push(`Background subagents of yours are still at work: ${names}. Wait for them, or stop them: nobody looks at what they do after your report.`);
+		}
 		if (!reads) problems.push(...aboutLeftovers(at, report.plan_path));
 		problems.push(...aboutKind(report, at));
 	}
