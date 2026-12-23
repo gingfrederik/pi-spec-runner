@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { Check, Finding } from "../core/state.ts";
-import { readJson, writeJson } from "../io/dir.ts";
+import { readJson, saveState, writeJson } from "../io/dir.ts";
 import type { Draft } from "../step/report.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { runStep, type Say, skip } from "./pi.ts";
@@ -81,6 +81,15 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		write(path.dirname(s.dir.root), { "subagents/async-subagent-runs/r1/status.json": JSON.stringify(status) });
 		const ran = await runStep(t, s, ["waiting for it", "x"], { session_id, until: (now) => now.state?.ending === "completed" && !now.state.busy });
 		assert.deepEqual([ran.exit, ran.report, ran.state?.reminders, ran.seen.length], [null, null, 0, 1]);
+	});
+
+	it("the owner can talk to a step that the engine ended without a report", async (t) => {
+		const s = makeStep(t, "execute");
+		s.run.plans[0].steps[0].ended = "2026-01-01T01:00:00Z";
+		saveState(s.dir, s.run);
+		let looks = 0;
+		const ran = await runStep(t, s, ["it hung", "x"], { until: (now) => now.seen.length > 0 && ++looks > 20 }); // a second for a reminder to come
+		assert.deepEqual([ran.exit, ran.report, ran.seen], [null, null, ["go"]]);
 	});
 
 	it("what a step starts has no role", async (t) => {

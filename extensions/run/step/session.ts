@@ -64,6 +64,11 @@ export class StepSession {
 		return fs.existsSync(this.dir.step(this.name).report);
 	}
 
+	/** The engine ended the step itself, for example after it had reopened it twice. */
+	get givenUp(): boolean {
+		return !this.reported && this.place().step.ended !== null;
+	}
+
 	/** Null: stored, the step is over. Otherwise the text for the model. The same holds for `refuse` and `remind`. */
 	report(draft: Draft): string | null {
 		const { step, plan, worktree, branch } = this.place();
