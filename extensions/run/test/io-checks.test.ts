@@ -50,18 +50,30 @@ test("paths: a file, a folder or a pattern, in commits and in files not committe
 	commit(worktree, { "db/x/1.sql": "s", "top.sql": "s" });
 	commit(worktree, { "docs/a.md": "d" });
 	write(worktree, { "src/new.ts": "n" });
-	write(worktree, { "app/(auth)/page.ts": "p" }); // brackets in a name are no pattern
-	const yes = ["db", "db/", "./db/x", "db/**", "*.sql", "**/*.sql", "docs/a.md", "src", ".", "app/(auth)", "app/(auth)/*.ts"];
-	assert.deepEqual(hit(...yes, "d", "sql", "ios/**", "a.txt", "app/(shop)"), yes);
+	write(worktree, { "app/(auth)/page.ts": "p", "app/[id]/page.ts": "p" }); // brackets in a name are no pattern
+	const yes = ["db", "db/", "./db/x", "db/**", "*.sql", "**/*.sql", "docs/a.md", "src", ".", "app/(auth)", "app/(auth)/*.ts", "app/[id]/", "app/[id]/page.ts"];
+	assert.deepEqual(hit(...yes, "d", "sql", "ios/**", "a.txt", "app/(shop)", "app/[slug]"), yes);
 	git(worktree, "branch", "-f", "main", "plan"); // main moved on: only the plan's own diff counts
 	git(worktree, "reset", "-q", "--hard", "HEAD~1");
 	assert.deepEqual(hit("docs"), []);
+});
+
+test("a pattern can name a folder: what is in it counts, with a final slash and without", (t) => {
+	const { worktree } = setUp(t);
+	const hit = (...paths: string[]) => paths.filter((p) => touches(worktree, "main", [p]));
+	const yes = ["packages/*/", "packages/**/", "packages/*/src", "packages/*/src/", "packages/?1/", "**/src", "**/packages/", "*/p1/", "packages/p[12]/"];
+	const no = ["packages/*/test/", "packages/?/", "**/p/", "packages/p[23]/"];
+	write(worktree, { "packages/p1/src/deep/i.ts": "i" });
+	assert.deepEqual(hit(...yes, ...no), yes);
+	commit(worktree, {});
+	assert.deepEqual(hit(...yes, ...no), yes);
 });
 
 test("paths that git cannot read run the check", (t) => {
 	const { worktree } = setUp(t);
 	const unreadable = [
 		"/etc", ":(bad)x", "src/*.{ts,sql}", "!docs", ":!docs", ":^docs", ":(exclude)docs", "src/*.@(ts|sql)", "src/!(x).ts", "src/*.ts|db",
+		"app/[id]/**", "app/[id]/*.tsx", "*/[id]/page.tsx", // git takes "[id]" for "i or d" next to a wildcard
 	];
 	for (const p of unreadable) assert.equal(touches(worktree, "main", [p]), true, p);
 	assert.equal(touches(worktree, "no-such-branch", ["db"]), true);

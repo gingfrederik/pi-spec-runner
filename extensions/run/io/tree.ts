@@ -15,15 +15,18 @@ export function treeOf(worktree: string): string | null {
 
 /**
  * The changes since the branch left `base` touch one of the paths, not committed ones included. A
- * path is a file, a folder or a pattern. One that git cannot read counts as touched, so that its
- * check runs and never stays out unnoticed.
+ * path is a file, a folder or a pattern for either. One that git cannot read counts as touched, so
+ * that its check runs and never stays out unnoticed.
  */
 export function touches(worktree: string, base: string, paths: string[]): boolean {
 	// git has no "!", no braces and no "@(a|b)": it would look for a file with that name. A path that starts
-	// with ":" can leave files out, and says nothing about the others. Brackets alone are part of a name.
-	if (paths.some((p) => /^[!:]|[{}|]|[?*+@!]\(/.test(p))) return true;
-	// Without `:(glob)` only `*.sql` matches files at the top, with it only `**/*.sql` does.
-	const specs = ["--", ...paths.flatMap((p) => [p, `:(glob)${p}`])];
+	// with ":" can leave files out, and says nothing about the others. Brackets alone are part of a name, but
+	// next to a wildcard git reads the folder "[id]" as "i or d".
+	if (paths.some((p) => /^[!:]|[{}|]|[?*+@!]\(|\[.*[?*]|[?*].*\[/.test(p))) return true;
+	// Without `:(glob)` only `*.sql` matches files at the top, with it only `**/*.sql` does. A pattern has to
+	// match a file's whole path: one for a folder misses what is in it, and with a final "/" everything.
+	const names = paths.map((p) => p.replace(/\/+$/, ""));
+	const specs = ["--", ...names.flatMap((p) => [p, `:(glob)${p}`, `${p}/*`, `:(glob)${p}/**`])];
 	try {
 		const from = git(worktree, "merge-base", base, "HEAD");
 		if (git(worktree, "diff", "--name-only", from, ...specs)) return true;
