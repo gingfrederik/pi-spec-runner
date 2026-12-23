@@ -113,6 +113,16 @@ test("a reopened session goes on with its counts, another one starts anew", (t) 
 	const other = open(s, "s2").state;
 	assert.deepEqual([other.refusals, other.reminders, other.session_file, other.start], [0, 0, "/x/s2.jsonl", start]);
 });
+test("a reopened session that only talks still says what was wrong with its last report", (t) => {
+	const s = makeStep(t, "review");
+	open(s).report(aDraft());
+	const again = open(s);
+	for (let i = 0; i < 4; i++) again.remind();
+	assert.match(stored(s)!.summary, /^Stored by spec-runner: the session stopped[\s\S]*findings: list what you found/);
+	const other = open(s, "s2");
+	for (let i = 0; i < 4; i++) other.remind();
+	assert.doesNotMatch(stored(s)!.summary, /findings/);
+});
 test("the state file has the last event, and streaming does not write it each time", (t) => {
 	const s = makeStep(t, "execute");
 	const step = open(s);

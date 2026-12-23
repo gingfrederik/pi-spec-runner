@@ -22,6 +22,7 @@ export type StepState = {
 	ending: "completed" | "aborted" | "error" | null; // of the last turn; null before the first ended
 	error: string | null; // the last response's error message
 	refusals: number;
+	problems: string | null; // why the last refused report was refused
 	reminders: number;
 	refused_stop: { words: string; evidence: string } | null; // the last one that said what it saw
 	start: Snapshot; // the worktree when the step first began
@@ -32,7 +33,6 @@ export class StepSession {
 	readonly name: string;
 	state: StepState;
 	private saved = 0; // when the state file was written
-	private problems: string | null = null; // of the last refused report
 
 	/** Throws when the run or the step is not there. */
 	constructor(root: string, name: string, who: Pick<StepState, "session_id" | "session_file">) {
@@ -40,7 +40,7 @@ export class StepSession {
 		this.name = name;
 		const { worktree } = this.place();
 		const old = readJson<StepState>(this.dir.step(name).state);
-		const fresh = { ending: null, error: null, refusals: 0, reminders: 0, refused_stop: null };
+		const fresh = { ending: null, error: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
 		this.state = {
 			...(old?.session_id === who.session_id ? old : { ...fresh, start: old?.start ?? snapshot(worktree) }),
 			...who, at: "", busy: false, tools: [],
@@ -78,9 +78,8 @@ export class StepSession {
 
 	/** sent: what the model sent, which can be anything when it broke the schema. */
 	refuse(why: string, sent?: unknown): string | null {
-		this.problems = why;
 		// Whatever the step does next, the orchestrator has to hear of a stop.
-		this.seen({ refusals: this.state.refusals + 1, refused_stop: stopIn(sent) ?? this.state.refused_stop });
+		this.seen({ refusals: this.state.refusals + 1, problems: why, refused_stop: stopIn(sent) ?? this.state.refused_stop });
 		const { refusals } = this.state;
 		if (refusals < MAX_REFUSALS) return `Refused (${refusals} of ${MAX_REFUSALS}). Fix this and call report_step again:\n${why}`;
 		return this.giveUp(`${refusals} reports were refused.`);
@@ -106,10 +105,10 @@ export class StepSession {
 
 	/** Only `failed`, or the stop that the model reported: any other status would say something that code cannot know. */
 	private giveUp(why: string): null {
-		const stop = this.state.refused_stop;
+		const { refused_stop: stop, problems } = this.state;
 		this.store({
 			status: stop ? "stop" : "failed",
-			summary: `Stored by spec-runner: ${why}${this.problems ? ` What was wrong with the last one it sent:\n${this.problems}` : ""}`,
+			summary: `Stored by spec-runner: ${why}${problems ? ` What was wrong with the last one it sent:\n${problems}` : ""}`,
 			commits: [],
 			decisions: [],
 			manual_checks: [],
