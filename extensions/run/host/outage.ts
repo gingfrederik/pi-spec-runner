@@ -15,8 +15,9 @@ const STAYS = new RegExp(
 const PASSES = new RegExp(
 	[
 		"rate.?limit|too many requests|limit (was )?reached|hit your (\\w+ )?limit|quota|overloaded",
-		"\\b(429|5\\d\\d)\\b|server.?error|internal.?error|api_error|service.?unavailable",
-		"fetch failed|network.?error|connection.?(error|refused|reset|lost|closed)|socket hang up|other side closed|terminated",
+		"\\b(429|5\\d\\d)\\b|server.?error|internal.?error|api_error|service.?unavailable|provider returned error",
+		"fetch failed|network.?error|connection.?(error|refused|reset|lost|(was )?closed)|socket hang up|other side closed|terminated",
+		"websocket (error|closed)|upstream connect error|did not get a response",
 		"ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH",
 		"timed? ?out|stream ended|ended without",
 	].join("|"),

@@ -66,3 +66,15 @@ test("lastWrite is the newest change of the files and of what the folders hold",
 	assert.equal(lastWrite([at("session.jsonl"), at("runs")]), 3_000_000);
 	assert.deepEqual([lastWrite([at("gone")]), lastWrite([])], [0, 0]);
 });
+
+test("a folder that cannot be read does not count as one without files", { skip: process.getuid?.() === 0 && "root reads everything" }, (t) => {
+	const root = makeTmp(t);
+	const locked = path.join(root, "runs/a");
+	write(locked, { "status.json": "" });
+	fs.chmodSync(locked, 0o000);
+	try {
+		assert.throws(() => lastWrite([path.join(root, "runs")]), { code: "EACCES" });
+	} finally {
+		fs.chmodSync(locked, 0o700);
+	}
+});

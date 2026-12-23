@@ -28,7 +28,9 @@ export function careOf(seen: Seen): Care {
 	const why = troubleOf(seen);
 	if (why === null) return { do: "wait" };
 	const { now, started, opened, reopened, state } = seen;
-	if (state?.error && isOutage(state.error) && now - opened >= QUIET_MS) {
+	// An error from before it was opened says nothing about this time: its pi can hang before it loads our extension.
+	const heard = state !== null && Date.parse(state.at) >= opened;
+	if (heard && state.error && isOutage(state.error) && now - opened >= QUIET_MS) {
 		// Up to the last try, not up to now: while nobody tries, as when the computer sleeps, nothing shows that it lasts.
 		const lasted = Date.parse(state.at) - (state.answered ? Date.parse(state.answered) : started);
 		if (lasted >= OUTAGE_MS) return { do: "give_up", why: `${why}, and the model has not answered for 8 days: ${state.error}` };

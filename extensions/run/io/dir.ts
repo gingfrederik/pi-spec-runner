@@ -121,8 +121,10 @@ export function lastWrite(paths: string[]): number {
 function filesIn(folder: string): string[] {
 	try {
 		return fs.readdirSync(folder).map((name) => path.join(folder, name));
-	} catch {
-		return []; // removed meanwhile
+	} catch (e) {
+		// Removed meanwhile. Any other error must not read as "nothing was written".
+		if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) return [];
+		throw e;
 	}
 }
 

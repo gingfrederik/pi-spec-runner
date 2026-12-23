@@ -93,6 +93,13 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.deepEqual([ran.exit, ran.report?.status, ran.state?.refusals], [0, "done", 1]);
 	});
 
+	it("an error is no answer of the model", async (t) => {
+		const ran = await runStep(t, makeStep(t, "execute"), [{ error: "invalid api key" }], {
+			until: (now) => now.state?.ending === "error" && !now.state.busy,
+		});
+		assert.deepEqual([ran.exit, ran.state?.error, ran.state?.answered], [null, "invalid api key", null]);
+	});
+
 	it("a live subagent keeps the guard quiet", async (t) => {
 		const s = makeStep(t, "execute");
 		const session_id = randomUUID();
