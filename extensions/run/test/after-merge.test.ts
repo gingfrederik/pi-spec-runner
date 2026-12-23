@@ -22,6 +22,19 @@ test("the last merge asks for no revision", () => {
 	assert.ok(!afterMerge(new Host({ plans: [draft("a")] })).includes("ask revise p1"));
 });
 
+test("a revision is no longer due when the last pending plan is skipped, nor when a gap plan comes later", () => {
+	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { depends_on: [2] })] });
+	h.go();
+	for (const step of ["p1-plan", "p2-plan", "p1-execute"]) h.report(step);
+	// The model cannot be reached, so the revision after the merge stays open.
+	h.send({ type: "asked", id: "q1", step: "p2-execute", text: "?" });
+	h.send({ type: "asked_model", decision: { kind: "answer", question: "q1" } });
+	h.send({ type: "turn_ended", decision: { kind: "answer", question: "q1" }, ending: "outage" });
+	assert.deepEqual([h.report("p1-review1").at(-1), h.plan(1).revision], ["merge p1", "due"]);
+	assert.deepEqual(h.report("p2-execute", { status: "blocked" }), ["audit1"]);
+	assert.equal(h.report("audit1", { gaps: ["x"] })[0], "start p4 lane 0");
+});
+
 test("a stop point that ends a plan is checked right after its merge; not met, the run goes on", () => {
 	const h = new Host({ plans: [draft("a", { stop_point: "stop when slow" }), draft("b")] });
 	assert.deepEqual(afterMerge(h).slice(0, 3), ["ask stop_check p1", "ask revise p1", "start p2 lane 0"]);

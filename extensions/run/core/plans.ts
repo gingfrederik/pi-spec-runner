@@ -49,7 +49,8 @@ export function planOf(s: RunState, n: number): Plan {
 
 /**
  * Changes `s`: ends a plan that cannot go on. Its branch and worktree stay. What depends on it is
- * skipped, unless the whole run halts: then every plan that is left ends because of the halt.
+ * skipped, unless the whole run halts: then every plan that is left ends because of the halt, and a
+ * revision stays due for when a ruling reopens them.
  */
 export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"], reason: string): void {
 	plan.status = "blocked";
@@ -63,6 +64,9 @@ export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"
 			p.why = { by: "dependency", reason: `plan ${from.n} is ${from.status}` };
 			lost.push(p);
 		}
+	// No pending plan is left to revise. A gap plan that comes later is not what a merge asked about.
+	if (!s.plans.some((p) => p.status === "pending"))
+		for (const p of s.plans) if (p.revision === "due") p.revision = "none";
 }
 
 /** Changes `s`: nothing new starts from now on. The first halt stays. */
