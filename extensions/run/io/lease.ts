@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
-import type { Time } from "../core/state.ts";
-import { readJson, runsRoot, writeJson } from "./dir.ts";
+import type { RunState, Time } from "../core/state.ts";
+import { readJson, runDir, runsRoot, writeJson } from "./dir.ts";
 
 export type Proc = { pid: number; boot_id: string };
 export type Owner = Proc & { session_id: string; beat: Time };
@@ -108,9 +108,21 @@ export async function takeLease(
 /** Another run on this computer, also one of the old version, whose steps have a `watchdog.sh` each. */
 export async function otherRunActive(agent_dir: string, own_root: string, run: Runner = defaultRun): Promise<boolean> {
 	const roots = foldersIn(runsRoot(agent_dir)).flatMap(foldersIn);
-	const owners = roots.filter((root) => root !== own_root).map((root) => readJson<Owner>(path.join(root, "owner.json")));
-	if (owners.some((owner) => owner && holds(owner))) return true;
+	const isActive = (root: string) => {
+		const owner = readJson<Owner>(runDir(root).owner);
+		return owner !== null && holds(owner) && !hasEnded(root);
+	};
+	if (roots.some((root) => root !== own_root && isActive(root))) return true;
 	return (await run("pgrep", ["-f", "scripts/watchdog\\.sh"], {})).code === 0;
+}
+
+/** The tab of an ended run stays open and keeps the lease. A run whose state cannot be read counts as one that goes on. */
+function hasEnded(root: string): boolean {
+	try {
+		return Boolean(readJson<RunState>(runDir(root).state)?.ended);
+	} catch {
+		return false;
+	}
 }
 
 function foldersIn(folder: string): string[] {

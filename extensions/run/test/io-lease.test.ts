@@ -95,5 +95,13 @@ test("another run is active: a live lease, or a watchdog of the old version", as
 	writeJson(other.owner, owner({ beat: "2020-01-01T00:00:00Z" })); // another program has the id now
 	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), false);
 	writeJson(other.owner, owner({}));
+	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), true); // its run.json is not there
+
+	// The tab of an ended run stays open and keeps the lease.
+	for (const [ended, active] of [[null, true], [now, false]] as const) {
+		writeJson(other.state, { version: 2, ended });
+		assert.equal(await otherRunActive(agent, own.root, pgrep(1)), active);
+	}
+	write(other.root, { "run.json": "" });
 	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), true);
 });

@@ -1,8 +1,9 @@
 /** The orchestrator's tools and events in Pi, and `start_run`. What they do is in the files next to this one. */
+import fs from "node:fs";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Answer } from "../core/protocol.ts";
-import { loadState, runDir } from "../io/dir.ts";
+import { loadState, type RunDir, runDir } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
 import { type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
@@ -16,34 +17,42 @@ const STOPS_MS = 10_000; // how long the host may take to stop in a pi that hang
 
 /** For the files of runs, and the flags of every pi that a run starts. Tests and dry runs set the variables. */
 const places = () => ({
-	agent_dir: process.env.SPEC_RUNNER_HOME ?? getAgentDir(),
-	flags: JSON.parse(process.env.SPEC_RUNNER_FLAGS ?? "[]") as string[],
+	agent_dir: process.env.SPEC_RUNNER_HOME || getAgentDir(),
+	flags: JSON.parse(process.env.SPEC_RUNNER_FLAGS || "[]") as string[],
 	env: carriedEnv(),
 });
 
-/** Drives the run from this session, unless another process does. Throws when there is no run. */
+/** Drives the run from this session, unless another process does or the run is gone. Throws when it could drive it, but not now. */
 export async function startOrchestrator(pi: ExtensionAPI, role: { run: string }, ctx: ExtensionContext): Promise<void> {
 	const dir = runDir(role.run);
-	if (!loadState(dir)) throw new Error(`There is no run in ${dir.root}.`); // before the lease, which would make that folder
-	const at = places();
+	// Before the lease, which would make that folder.
+	if (!loadState(dir)) return ctx.ui.notify(`There is no run in ${dir.root}.`, "warning");
 
+	let host: RunHost | null = null;
 	const lost = (by: Owner) => {
-		void host.stop();
+		void host?.stop();
 		ctx.ui.notify(`Process ${by.pid} drives this run now. Use its tab.`, "warning");
 	};
 	// Also for a run that has ended: the launch file takes a pi without a fresh lease for one that hangs.
-	const taken = await takeLease(dir.owner, ctx.sessionManager.getSessionId(), lost);
-	if ("held_by" in taken) return ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
-
+	const taking = takeLease(dir.owner, ctx.sessionManager.getSessionId(), lost);
 	const letGo = async () => {
-		await host.stop();
-		taken.lease.release();
+		await host?.stop();
+		const taken = await taking;
+		if ("lease" in taken) taken.lease.release();
 	};
 	let closed = false;
+	// The owner can reload or leave the session while the lease is still being taken. Then `pi` and `ctx` are of no use
+	// after the wait, and that is no error. Pi waits for this handler, so the next session finds the lease free.
 	pi.on("session_shutdown", () => {
 		closed = true;
 		return letGo();
 	});
+	const taken = await taking.catch((e) => {
+		if (!closed) throw e;
+	});
+	if (closed || !taken) return;
+	if ("held_by" in taken) return ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
+
 	/** The launch file opens the session again after an error. Nothing that hangs here may keep this pi from its end. */
 	const endPi = () => {
 		// Pi closes a session only after its turn has ended. Then nothing hangs any more, and the owner wants to leave this one.
@@ -51,21 +60,40 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 		setTimeout(end, STOPS_MS);
 		letGo().then(end, end);
 	};
+	try {
+		host = drive(pi, ctx, dir, endPi);
+	} catch (e) {
+		taken.lease.release();
+		throw e;
+	}
+}
 
+function drive(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, stuck: () => void): RunHost {
 	const say = (content: string, triggerTurn: boolean) =>
 		pi.sendMessage({ customType: "spec-runner", content, display: true }, { triggerTurn });
 	const host = new RunHost({
 		root: dir.root,
-		...at,
+		...places(),
 		mux: multiplexer(),
 		model: { ask: (text) => say(text, true), abort: () => ctx.abort(), busy: () => !ctx.isIdle() },
 		show: (text) => say(text, false),
 		draft: () => ctx.ui.getEditorText(),
-		stuck: endPi,
+		stuck,
 	});
 	addTools(pi, host);
 	follow(pi, host);
 	host.start();
+	return host;
+}
+
+/**
+ * For an orchestrator that cannot start: a pi that stays open drives nothing, and nobody would notice. After an
+ * error the launch file tries again. The text stays in the tab, above the line of the launch file.
+ */
+export function giveUp(e: unknown): never {
+	// Pi's screen goes away in its own handler for `exit`, with all that was written on it. This one comes after it.
+	process.on("exit", () => fs.writeSync(2, `This run cannot be driven now: ${e instanceof Error ? e.message : e}\n`));
+	process.exit(1);
 }
 
 /** Tells the host how the model's turns go. */
@@ -90,15 +118,15 @@ function follow(pi: ExtensionAPI, host: RunHost): void {
 		if (DECIDING.has(toolName) && isError && durationMs === undefined && !ctx.signal?.aborted) host.refused();
 	});
 	pi.on("agent_settled", ({ aborted }) => {
+		typed = false;
 		if (aborted) return host.turnEnded("other");
 		host.turnEnded(error === null ? "completed" : isOutage(error) ? "outage" : "other");
 	});
 
-	// Another extension can still take what the owner sent while Pi was idle. Then no turn starts, and no message of his comes.
+	// What the owner sends while Pi is idle counts only when its message comes: another extension can take it, or it fails.
 	pi.on("input", ({ source, streamingBehavior }) => {
-		if (source !== "interactive") return;
-		if (streamingBehavior) host.ownerSpoke();
-		else typed = true;
+		typed = source === "interactive" && !streamingBehavior;
+		if (source === "interactive" && streamingBehavior) host.ownerSpoke();
 	});
 	pi.on("message_start", ({ message }) => {
 		if (message.role !== "user" || !typed) return;
@@ -201,8 +229,8 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		async execute(_id, { plans, changes, choices }) {
 			if (plans && !changes) return decide({ kind: "split", plans, choices });
 			if (changes && !plans) return decide({ kind: "revise", changes, choices });
-			host.refused();
-			throw new Error("Give either `plans` for a split or `changes` for a revision, and leave out the other one.");
+			const why = "Give either `plans` for a split or `changes` for a revision, and leave out the other one.";
+			throw new Error([why, ...host.refused()].join("\n"));
 		},
 	});
 	pi.registerTool({

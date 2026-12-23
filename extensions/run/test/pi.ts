@@ -137,7 +137,12 @@ export type Orchestrator = {
  */
 export async function runOrchestrator(
 	t: T,
-	{ says, prepare = () => {}, env = {} }: { says: Say[]; prepare?: (run: RunState, dir: RunDir) => void; env?: Record<string, string> },
+	{ says, prepare = () => {}, env = {}, flags = [] }: {
+		says: Say[];
+		prepare?: (run: RunState, dir: RunDir) => void;
+		env?: Record<string, string>;
+		flags?: string[];
+	},
 ): Promise<Orchestrator> {
 	const { dir, run, agent_dir } = simRun(t, { setup: null, baseline: null, plans: [], model: "faux/m", thinking: "off" });
 	prepare(run, dir);
@@ -153,7 +158,7 @@ export async function runOrchestrator(
 			...roleEnv({ role: "orchestrator", run: dir.root }),
 			FAUX_ANSWERS: answers, PI_CODING_AGENT_DIR: path.join(agent_dir, "pi"), SPEC_RUNNER_HOME: agent_dir, ...env,
 		},
-		flags: FAUX_FLAGS,
+		flags: [...FAUX_FLAGS, ...flags],
 	};
 	const { handle } = await openOrchestrator(run, dir, launch, mux, { first_pause_s: 0 });
 	const look = (): Look => ({

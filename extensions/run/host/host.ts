@@ -318,17 +318,17 @@ export class RunHost {
 		const open = this.dead ? null : this.coming.decision;
 		if (!open) return ["No decision is open now."];
 		const problems = answerProblems(this.coming, open.decision, answer, this.spec());
-		if (problems.length) return this.refuse(open.decision) ? [...problems, SETTLED] : problems;
+		if (problems.length) return [...problems, ...this.refuse(open.decision)];
 		if (this.turn) this.turn.answered = true;
 		this.send({ type: "decided", decision: open.decision, answer });
 		this.wake();
 		return [];
 	}
 
-	/** Pi refused a call of a decision's tool before it came here. */
-	refused(): void {
+	/** A call of a decision's tool was refused before it came here. Returns what the model has to know besides the reason. */
+	refused(): string[] {
 		const open = this.dead ? null : this.coming.decision;
-		if (open) this.refuse(open.decision);
+		return open ? this.refuse(open.decision) : [];
 	}
 
 	/** What the owner decided in a message. [] when it is recorded. */
@@ -376,11 +376,11 @@ export class RunHost {
 		return fs.readFileSync(this.dir.spec, "utf8");
 	}
 
-	/** Says whether that was the last try: the next look applies the fallback. */
-	private refuse(decision: Decision): boolean {
+	/** After the last try the next look applies the fallback, and the model is told so. */
+	private refuse(decision: Decision): string[] {
 		this.send({ type: "call_refused", decision });
 		this.wake();
-		return (this.coming.decision?.refused ?? 0) >= MAX_REFUSED;
+		return (this.coming.decision?.refused ?? 0) >= MAX_REFUSED ? [SETTLED] : [];
 	}
 
 	private askModel({ decision, reminder }: Extract<Talk, { do: "ask_model" }>): void {

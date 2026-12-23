@@ -4,12 +4,12 @@ import path from "node:path";
 import { test } from "node:test";
 import type { RunEvent } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
-import type { Halt } from "../core/state.ts";
-import { readJson, runDir, runRoot, writeJson } from "../io/dir.ts";
+import type { Halt, RunState } from "../core/state.ts";
+import { readJson, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { closeStep, type StepProcess } from "../io/launch.ts";
 import { bootId, isAlive, type Owner } from "../io/lease.ts";
 import { FAUX_FLAGS, type Look, muxOf, type Orchestrator, runOrchestrator, runStep, type Say, skip } from "./pi.ts";
-import { aDraft, makeStep, ownTmux, SPEC, type T, write } from "./repo.ts";
+import { aDraft, makeStep, makeTmp, ownTmux, SPEC, type T, write } from "./repo.ts";
 import { aCheck, until } from "./sim.ts";
 
 const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish"];
@@ -20,9 +20,18 @@ const setup = (x: Record<string, unknown> = {}): Say => [
 	["run_setup", { install_command: null, checks: [check()], env: {}, lane_env: [{}], pi_flags: [], choices: [], ...x }],
 ];
 const note: Say = [["run_note", { notes: ["use SQLite"], changes: [], choices: [] }]];
-/** A turn that goes on until `go`. */
-const untilGo: Say = [["bash", { command: "until [ -e go ]; do sleep 0.1; done" }]];
-const go = ({ look }: Orchestrator) => fs.writeFileSync(path.join(look().run.main_checkout, "go"), "");
+/** Runs until `go`. */
+const waiting = (file = "go") => `until [ -e '${file}' ]; do sleep 0.1; done`;
+const untilGo: Say = [["bash", { command: waiting() }]];
+const go = ({ look }: Orchestrator, file = "go") => fs.writeFileSync(path.join(look().run.main_checkout, file), "");
+/** Its only check runs until `go`, and writes `begun`. */
+const inBaseline = (run: RunState) => {
+	const at = (name: string) => path.join(run.main_checkout, name); // the check runs in another folder
+	const checks = [aCheck({ command: `touch '${at("begun")}'; ${waiting(at("go"))}` })];
+	run.setup = { install_command: null, checks, env: {}, lane_env: [{}], pi_flags: [] };
+	run.doing = [{ work: { do: "baseline" }, since: run.started }];
+};
+const halt: Halt = { why: "setup", plan: null, words: null, evidence: "no node", at: "2026-01-01T00:00:00Z" };
 const isSplit = (text: string) => text.startsWith("Decision: split");
 const count = ({ events }: Look, type: RunEvent["type"]) => events.filter((e) => e.type === type).length;
 /** Its orchestrator's pi, by the pid in the run's own `owner.json`. */
@@ -77,7 +86,6 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 	});
 
 	it("run_finish gives the report its first lines and its words", async (t) => {
-		const halt: Halt = { why: "setup", plan: null, words: null, evidence: "no node", at: "2026-01-01T00:00:00Z" };
 		const labels = Object.fromEntries(LABELS.map((label) => [label, `${label} (de)`]));
 		const o = await runOrchestrator(t, {
 			says: [[["run_finish", { opening: "Nichts gebaut." }]], [["run_finish", { opening: "Nichts gebaut.", labels }]]],
@@ -99,6 +107,67 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual([after.owner!.session_id, after.tab!.pid], [before.owner!.session_id, before.tab!.pid]);
 		assert.equal(count(after, "baseline_done"), 1);
 		assert.deepEqual([after.run.decision?.turn, after.run.decision?.missed], [true, 0]);
+	});
+
+	it("an error at the start ends pi, and the run goes on when the error has passed", async (t) => {
+		const o = await runOrchestrator(t, { says: [HANG, HANG] });
+		const { owner } = await o.until(({ seen }) => seen.length === 1, "the question about the setup");
+		process.kill(owner!.pid, "SIGKILL");
+		fs.rmSync(o.dir.owner);
+		fs.mkdirSync(o.dir.owner); // long before the next pi is there
+		await o.shows("This run cannot be driven now: EISDIR");
+		await o.shows("[pi ended with 1 and starts again in 0 s]");
+		fs.rmdirSync(o.dir.owner);
+		const now = await o.until(({ seen }) => seen.length === 2, "the question once more");
+		assert.ok(runs(now));
+		assert.equal(now.owner!.session_id, owner!.session_id);
+	});
+
+	it("an error after the lease is taken gives it back", async (t) => {
+		const o = await runOrchestrator(t, { says: [], env: { SPEC_RUNNER_FLAGS: "no json" } });
+		await o.shows("This run cannot be driven now: Unexpected token");
+		await o.until(({ owner }) => owner === null, "the free lease");
+	});
+
+	/**
+	 * A run that is over when its check ends, whose model then gives 5 refused answers and goes on. The host
+	 * ends that turn, because its decision is settled, but not while the owner is there. `typed` comes before all that.
+	 */
+	const settledWith = async (t: T, typed: string, flags: string[] = []) => {
+		const none: Say = [["run_plans", { choices: [] }]];
+		const o = await runOrchestrator(t, {
+			says: ["hello", none, none, none, none, none, [["bash", { command: waiting("go on") }]], "bye"],
+			prepare: (run) => inBaseline(Object.assign(run, { halt })),
+			flags,
+		});
+		// The host's first look is over then. One that sees what is typed takes the owner for present, and rightly so.
+		await until(() => fs.existsSync(path.join(o.look().run.main_checkout, "begun")), "the check", 60_000);
+		await o.mux.send(o.handle, typed);
+		await o.until(({ seen }) => seen.length === 1, "the turn before the question");
+		await o.shows("hello");
+		go(o);
+		const { seen } = await o.until(({ run }) => run.ended !== null, "the end of the run");
+		assert.match(seen[1], /^Decision: finish/);
+		return o;
+	};
+	it("the turn that the owner is at is not ended, and the last refusal says that the decision is settled", async (t) => {
+		const o = await settledWith(t, "Hi");
+		const { seen } = await o.until(({ seen }) => seen.length === 7, "the last refusal");
+		assert.equal(seen[0], "Hi");
+		assert.deepEqual(seen.slice(2).map((text) => text.includes("This decision is settled")), [false, false, false, false, true]);
+		go(o, "go on");
+		await o.until(({ seen }) => seen.length === 8, "the rest of the turn");
+	});
+	it("what another extension takes from the owner, and what it sends itself, is no message of his", async (t) => {
+		const file = path.join(makeTmp(t), "takes.ts");
+		fs.writeFileSync(file, `export default (pi) => pi.on("input", ({ source }) => {
+			if (source !== "interactive") return;
+			setTimeout(() => pi.sendUserMessage("from an extension"), 100);
+			return { action: "handled" };
+		});`);
+		const o = await settledWith(t, "Hi", ["-e", file]);
+		await o.shows("Operation aborted");
+		assert.equal(o.look().seen[0], "from an extension");
 	});
 
 	it("a pi whose turn does not end is ended, and the session goes on in a new one", async (t) => {
@@ -147,14 +216,27 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		const o = await runOrchestrator(t, { says: [untilGo, note], env: { FAUX_SPEED: "150" } });
 		await o.until(({ seen }) => seen.length === 1, "the question about the setup");
 		const taker = ofThisTest();
-		writeJson(o.dir.owner, taker);
+		// Again, when a beat of that pi came in between and wrote over it.
+		const taking = setInterval(() => o.look().owner?.pid !== process.pid && writeJson(o.dir.owner, taker), 50);
+		t.after(() => clearInterval(taking));
 		await o.shows(`Process ${process.pid} drives this run now.`);
+		clearInterval(taking);
 		go(o);
 		const { seen, run } = await o.until(({ seen }) => seen.length === 3, "the refused note");
 		assert.match(seen[2], /^This is not recorded/);
 		assert.deepEqual(run.notes, []);
 		await closeStep(o.dir.orchestrator, o.mux);
 		assert.deepEqual(readJson(o.dir.owner), taker);
+	});
+
+	it("a session that is reloaded while it starts does not go on beside the new one", async (t) => {
+		const o = await runOrchestrator(t, { says: [HANG], prepare: inBaseline });
+		await o.until(runs, "the lease");
+		await o.mux.send(o.handle, "/reload"); // most often while that pi still waits to see that the lease is its own
+		await o.shows("Reloaded keybindings");
+		go(o);
+		const now = await o.until(({ seen }) => seen.length === 1, "the first question");
+		assert.deepEqual([count(now, "baseline_done"), count(now, "asked_model")], [1, 1]);
 	});
 
 	it("a second session of an orchestrator gets no tools while the first one runs", async (t) => {
@@ -166,6 +248,13 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual(readJson(s.dir.owner), other);
 	});
 
+	it("the session of a run that is gone stays open and makes no folder", async (t) => {
+		const s = makeStep(t, "execute");
+		const run = path.join(path.dirname(s.dir.root), "gone");
+		const ran = await runStep(t, s, ["x"], { role: { role: "orchestrator", run }, until: (now) => now.seen.length === 1 });
+		assert.deepEqual([ran.exit, OWN.filter((name) => ran.tools.includes(name)), fs.existsSync(run)], [null, [], false]);
+	});
+
 	it("an ordinary session gets start_run and nothing else of ours; a step does not get it", async (t) => {
 		const ours = [...OWN, "start_run", "report_step", "ask_run", "run_checks"];
 		const of = (tools: string[]) => tools.filter((name) => ours.includes(name)).sort();
@@ -173,6 +262,17 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual(of(ordinary.tools), ["start_run"]);
 		const step = await runStep(t, makeStep(t, "execute"), [[["report_step", aDraft()]]]);
 		assert.deepEqual(of(step.tools), ["ask_run", "report_step", "run_checks"]);
+	});
+
+	it("empty variables of a dry run count as none", async (t) => {
+		const s = makeStep(t, "execute");
+		const agent_dir = path.join(path.dirname(s.dir.root), "agent"); // of the pi that runStep opens
+		write(s.repo, { "docs/my-feature.md": SPEC });
+		saveState(runDir(runRoot(agent_dir, s.repo, "my-feature")), { ...s.run, spec: "/of/another.md" });
+		const hand = { spec: "docs/my-feature.md", references: [], notes: [], language: "English" };
+		const env = { SPEC_RUNNER_HOME: "", SPEC_RUNNER_FLAGS: "" };
+		const ran = await runStep(t, s, [[["start_run", hand]], "x"], { role: null, env, until: (now) => now.seen.length === 2 });
+		assert.match(ran.seen[1], /is of another spec, \/of\/another\.md/);
 	});
 
 	it("start_run opens a tab whose orchestrator drives the run, with the caller's model and our variables", async (t) => {

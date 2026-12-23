@@ -166,10 +166,11 @@ test("five refused answers bring the fallback in the middle of the turn", async 
 
 test("a call that Pi refused counts", async (t) => {
 	const s = await askedOnce(t);
-	for (let i = 0; i < 5; i++) s.host.refused();
+	const said = Array.from({ length: 5 }, () => s.host.refused());
+	assert.deepEqual(said, [[], [], [], [], ["This decision is settled without you now. End your turn."]]);
 	await until(() => s.host.state.halt !== null, "the fallback");
 	assert.deepEqual([s.host.state.halt?.why, s.count("call_refused")], ["setup", 5]);
-	s.host.refused();
+	assert.deepEqual(s.host.refused(), []);
 	assert.equal(s.count("call_refused"), 5);
 });
 
