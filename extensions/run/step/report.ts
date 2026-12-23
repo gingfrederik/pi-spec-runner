@@ -22,6 +22,9 @@ const NOT_IN_SPEC =
 const MAX_LINES = 20;
 /** What models write into a field that they have nothing for. */
 export const SAYS_NOTHING = /^[^\p{L}\p{N}]*(none|nothing|null|n\/a)?[^\p{L}\p{N}]*$/iu;
+/** What they also write into a list of what they found. As a stop's evidence, "none found" can be what was seen. */
+const FOUND_NOTHING = /^[^\p{L}\p{N}]*(there (are|were) )?(none|nothing|no (gaps?|findings?|issues?|problems?))( (were )?found)?[^\p{L}\p{N}]*$/iu;
+const namesNothing = (text: string) => SAYS_NOTHING.test(text) || FOUND_NOTHING.test(text);
 /** The files with which git remembers what it has begun. A rebase can have the one of a cherry-pick too, so it is first. */
 const UNFINISHED = [
 	["rebase-merge", "rebase"],
@@ -117,13 +120,13 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 		}
 		case "review":
 			need(report.findings !== undefined, "findings: list what you found, [] for nothing.");
-			need(!report.findings?.some((f) => !f.text.trim()), "findings: one has no text. Say what is wrong and where.");
+			need(!report.findings?.some((f) => namesNothing(f.text)), "findings: the text of one names nothing. Say what is wrong and where, or send an empty list, [], when you found nothing.");
 			return problems;
 		case "audit":
 			need(report.audit_file !== undefined, "audit_file: name the file you wrote the audit to.");
 			need(report.gaps !== undefined, "gaps: list the gaps you found, [] for none.");
 			// Each gap starts work, and Pi makes [""] of "" and ["[]"] of "[]".
-			need(!report.gaps?.some((gap) => SAYS_NOTHING.test(gap)), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
+			need(!report.gaps?.some(namesNothing), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
 			return problems;
 		case "fix":
 			return aboutAnswers(report.answers ?? [], at);

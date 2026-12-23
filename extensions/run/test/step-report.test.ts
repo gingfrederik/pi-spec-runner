@@ -36,8 +36,15 @@ test("an audit that found nothing sends no gap", (t) => {
 	const place = at(repo, "audit");
 	const audit = (...gaps: string[]) => aDraft({ audit_file: "audit.md", gaps });
 	// Pi makes a list of a single value: "[]" arrives as ["[]"].
-	for (const none of ["[]", "", " - ", "none", "None.", "N/A", "null"]) refuses(audit("no undo", none), place, /gaps.*\[\]/);
-	for (const gap of ["no undo", "none of the errors is shown", "g", "函式應回傳 null", "缺"]) refuses(audit(gap), place);
+	for (const none of ["[]", "", " - ", "none", "None.", "N/A", "null", "No gaps found.", "no gaps", "None found", "There are no gaps.", "No issues were found"])
+		refuses(audit("no undo", none), place, /gaps.*\[\]/);
+	for (const gap of ["no undo", "none of the errors is shown", "g", "函式應回傳 null", "缺", "No gaps found by the search are shown", "no problem report"]) refuses(audit(gap), place);
+});
+test("a review that found nothing sends no finding", (t) => {
+	const place = at(makeRepo(t), "review");
+	const review = (text: string) => aDraft({ findings: [{ text, category: "correctness", blocking: false }] });
+	for (const none of ["", "none", "No findings.", "No issues found", "Nothing found."]) refuses(review(none), place, /findings.*\[\]/);
+	for (const text of ["no undo", "Nothing is saved"]) refuses(review(text), place);
 });
 test("commits are on this branch, whatever the status", (t) => {
 	const repo = makeRepo(t);
