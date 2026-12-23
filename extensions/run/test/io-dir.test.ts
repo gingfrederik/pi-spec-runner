@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { lastWrite, loadState, logEvent, readJson, runDir, runRoot, saveState, slugOf, writeJson } from "../io/dir.ts";
+import {
+	lastWrite, loadState, logEvent, readIntact, readJson, runDir, runRoot, saveEvent, saveState, slugOf, writeJson,
+} from "../io/dir.ts";
 import { aRun, makeTmp, write } from "./repo.ts";
 
 test("a run's folder lies in the agent dir, apart for each checkout", () => {
@@ -51,6 +53,25 @@ test("an event after a torn line gets a line of its own", (t) => {
 	logEvent(dir, event);
 	const line = JSON.stringify(event);
 	assert.equal(fs.readFileSync(dir.events, "utf8"), `${line}\n{"at":"20\n${line}\n`);
+});
+
+test("an event is in the log only when its state is saved", (t) => {
+	const dir = runDir(makeTmp(t));
+	const event = { at: "2026-01-01T00:00:00Z", type: "report_written" } as const;
+	saveEvent(dir, event, aRun("/r"));
+	const before = fs.readFileSync(dir.events, "utf8");
+	fs.rmSync(dir.state);
+	fs.mkdirSync(dir.state); // a file cannot take its place
+	assert.throws(() => saveEvent(dir, event, aRun("/r")));
+	assert.equal(fs.readFileSync(dir.events, "utf8"), before);
+});
+
+test("readIntact takes a file that is no JSON for a missing one, and no other error", (t) => {
+	const root = makeTmp(t);
+	write(root, { "torn.json": "", "good.json": "{}" });
+	const read = (name: string) => readIntact(path.join(root, name));
+	assert.deepEqual([read("torn.json"), read("gone.json"), read("good.json")], [null, null, {}]);
+	assert.throws(() => read(""), { code: "EISDIR" });
 });
 
 test("lastWrite is the newest change of the files and of what the folders hold", (t) => {

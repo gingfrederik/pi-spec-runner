@@ -92,6 +92,9 @@ export function writeJson(file: string, value: unknown): void {
 	writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+/** The file is there, but its text is no JSON. */
+export class NotJson extends Error {}
+
 /** Null when there is no such file. */
 export function readJson<T>(file: string): T | null {
 	let text: string;
@@ -104,7 +107,17 @@ export function readJson<T>(file: string): T | null {
 	try {
 		return JSON.parse(text) as T;
 	} catch (e) {
-		throw new Error(`${file} is not JSON: ${(e as Error).message}`);
+		throw new NotJson(`${file} is not JSON: ${(e as Error).message}`);
+	}
+}
+
+/** As `readJson`, but a file that is no JSON counts as missing: a power loss can leave one empty. */
+export function readIntact<T>(file: string): T | null {
+	try {
+		return readJson<T>(file);
+	} catch (e) {
+		if (e instanceof NotJson) return null;
+		throw e;
 	}
 }
 
@@ -150,5 +163,19 @@ export function logEvent(dir: RunDir, event: RunEvent): void {
 		fs.writeSync(fd, `${gap}${JSON.stringify(event)}\n`);
 	} finally {
 		fs.closeSync(fd);
+	}
+}
+
+/** Logs the event and saves the state it led to: both, or neither when it throws. */
+export function saveEvent(dir: RunDir, event: RunEvent, state: RunState): void {
+	const size = fs.statSync(dir.events, { throwIfNoEntry: false })?.size;
+	try {
+		logEvent(dir, event);
+		saveState(dir, state);
+	} catch (e) {
+		// Making a file shorter needs no room on the disk.
+		if (size !== undefined) fs.truncateSync(dir.events, size);
+		else fs.rmSync(dir.events, { force: true });
+		throw e;
 	}
 }

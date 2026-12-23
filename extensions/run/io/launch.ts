@@ -4,7 +4,7 @@ import path from "node:path";
 import { defaultRun } from "../../worktree/fill.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { RunInfo, RunState, Setup } from "../core/state.ts";
-import { readJson, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
+import { readIntact, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
 import { isAlive, type Proc } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
 
@@ -114,7 +114,7 @@ export async function launchStep(
 	if (!fs.statSync(launch.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`there is no folder ${launch.cwd}`);
 	const text = launchFile(run, launch, files, { agent_dir, PATH });
 
-	const old = readJson<StepProcess>(files.process);
+	const old = readIntact<StepProcess>(files.process);
 	if (old && isAlive(old) && (await mux.alive(old.handle))) {
 		if (old.session_id === launch.session_id && old.exit_code === null) return old.handle;
 		await mux.close(old.handle);
@@ -128,7 +128,7 @@ export async function launchStep(
 	} catch (e) {
 		// The multiplexer can be late with its answer and open the window all the same.
 		await new Promise((resolve) => setTimeout(resolve, wait_ms));
-		const late = readJson<StepProcess>(files.process);
+		const late = readIntact<StepProcess>(files.process);
 		if (late && isAlive(late)) return late.handle;
 		fs.rmSync(files.launch, { force: true }); // a tab that appears later still runs nothing
 		throw e;
@@ -142,14 +142,14 @@ export function carriedEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
 
 /** Its pi runs in an open window. Null: the launch file has not written its record yet. */
 export async function sessionRuns(files: StepDir, mux: Multiplexer): Promise<boolean | null> {
-	const record = readJson<StepProcess>(files.process);
+	const record = readIntact<StepProcess>(files.process);
 	if (!record) return null;
 	return record.exit_code === null && isAlive(record) && (await mux.alive(record.handle));
 }
 
 /** Closes the step's window and returns when its pi is gone; ends that pi by its id after `wait_ms`. */
 export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
-	const record = readJson<StepProcess>(files.process);
+	const record = readIntact<StepProcess>(files.process);
 	if (!record || !isAlive(record)) return; // a tmux id can be another window by now
 	const children = await childrenOf(record.pid); // asked now: without its shell a process has another parent
 	await mux.close(record.handle);

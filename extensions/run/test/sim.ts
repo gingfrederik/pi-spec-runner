@@ -7,7 +7,7 @@ import { newPlan, stepOf } from "../core/plans.ts";
 import type { Answer, Decision } from "../core/protocol.ts";
 import type { RunState, StepReport } from "../core/state.ts";
 import type { Model, RunHost } from "../host/host.ts";
-import { loadState, readJson, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
+import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
@@ -60,7 +60,7 @@ export class Sim implements Multiplexer {
 		const session_file = path.join(files.root, "session.jsonl");
 		const state: StepState = {
 			ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, start: { head: "", dirty: "" },
-			...readJson<StepState>(files.state), session_id, session_file, at: new Date().toISOString(), busy: true, tools: [],
+			...readIntact<StepState>(files.state), session_id, session_file, at: new Date().toISOString(), busy: true, tools: [],
 		};
 		writeJson(files.state, state);
 		fs.writeFileSync(session_file, "");

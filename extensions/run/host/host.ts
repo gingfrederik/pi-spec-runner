@@ -13,7 +13,9 @@ import type { Action, Launch, RunEvent, Talk, Work } from "../core/protocol.ts";
 import { reportText } from "../core/report.ts";
 import type { RunState, Step, StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
-import { lastWrite, loadState, logEvent, readJson, type RunDir, runDir, saveState, writeAtomic, writeJson } from "../io/dir.ts";
+import {
+	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
+} from "../io/dir.ts";
 import { behind, branchRef, lacks, takePlan } from "../io/git.ts";
 import { closeStep, launchStep, pauseDir, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
@@ -54,6 +56,8 @@ const PI_END_POLLS = 100; // of 100 ms each
 const MORE_STARTS = 5;
 const START_FAILS_FAST_MS = 30_000;
 const PANE_LINES = 20;
+/** Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again. */
+const DECIDED: RunEvent["type"][] = ["intended", "reopening"];
 
 export class RunHost {
 	readonly dir: RunDir;
@@ -63,8 +67,7 @@ export class RunHost {
 	private readonly tick_ms: number;
 	private readonly end = new AbortController();
 
-	private readonly unsaved: RunEvent[] = [];
-	private logged = false; // the first of them is in the log already
+	private unsaved: Unsent[] = [];
 	private readonly under_way = new Map<string, Promise<void>>(); // by workKey
 	private readonly inherited: Set<string>; // what a host before this one had begun
 	private readonly closed_because = new Map<string, string>(); // by step, for the message to go on
@@ -164,6 +167,7 @@ export class RunHost {
 			this.trouble(e); // the next tick tries again
 		} finally {
 			this.looking = false;
+			if (this.again) this.wake(); // it came while a pass failed
 		}
 	}
 
@@ -213,10 +217,7 @@ export class RunHost {
 	private carry(work: Work): void {
 		const key = workKey(work);
 		const job = this.perform(work)
-			.then((event) => {
-				if (event) this.send(event);
-				return event !== null;
-			})
+			.then((event) => event !== null && this.send(event)) // one that is not saved waits for the next tick
 			.catch((e) => {
 				this.trouble(e);
 				return false;
@@ -240,31 +241,30 @@ export class RunHost {
 
 	// Events
 
-	/** Every event goes through here, in order. One that cannot be saved stays first in the line. */
-	private send(event: Unsent): void {
-		this.unsaved.push({ at: new Date(this.now()).toISOString(), ...event } as RunEvent);
-		this.flush();
+	/** Every event goes through here, in order. Says whether it is saved; if not, it stays in the line, or is dropped (`DECIDED`). */
+	private send(event: Unsent): boolean {
+		this.unsaved.push(event);
+		return this.flush();
 	}
 
 	/** Saves the events that wait, and says whether all are saved. A stopped host saves none. */
 	private flush(): boolean {
 		while (!this.dead && this.unsaved.length) {
-			const [event] = this.unsaved;
+			// Its time is that of its saving: a step that waited for room on the disk opens now.
+			const event = { at: new Date(this.now()).toISOString(), ...this.unsaved[0] } as RunEvent;
 			const next = apply(this.state, event);
 			const changed = next !== this.state; // it can have come twice, or too late
 			if (changed) {
 				try {
-					if (!this.logged) logEvent(this.dir, event);
-					this.logged = true;
-					saveState(this.dir, next);
+					saveEvent(this.dir, event, next);
 				} catch (e) {
+					this.unsaved = this.unsaved.filter(({ type }) => !DECIDED.includes(type));
 					this.trouble(e);
 					return false;
 				}
 			}
 			this.state = next;
 			this.unsaved.shift();
-			this.logged = false;
 			if (changed) this.options.recorded?.(event);
 		}
 		return !this.dead;
@@ -303,7 +303,7 @@ export class RunHost {
 	private writeAnswer(id: string): void {
 		const { step, text, asked, answer } = this.state.questions.find((q) => q.id === id)!;
 		const file = this.dir.question(id);
-		writeJson(file, { id, step, text, asked, ...readJson<QuestionFile>(file), answer } satisfies QuestionFile);
+		writeJson(file, { id, step, text, asked, ...readIntact<QuestionFile>(file), answer } satisfies QuestionFile);
 		this.send({ type: "answer_written", question: id });
 	}
 
@@ -377,7 +377,7 @@ export class RunHost {
 	private careFor({ name, session_id, started, opened, reopened }: Step, runs: boolean | null) {
 		const now = this.clock();
 		const { awake_since } = this;
-		const state = readJson<StepState>(this.dir.step(name).state);
+		const state = readIntact<StepState>(this.dir.step(name).state);
 		const subagents = liveSubagents(session_id, { ...process.env, ...this.options.env });
 		return careOf({
 			now,
@@ -428,7 +428,7 @@ export class RunHost {
 			const review = `p${plan.n}-review${work.round}`;
 			writeAtomic(findingsFile(this.dir, review), findingsText(plan, review));
 		}
-		const session_file = readJson<StepState>(this.dir.step(work.step).state)?.session_file;
+		const session_file = readIntact<StepState>(this.dir.step(work.step).state)?.session_file;
 		const launch = stepLaunch(run, this.dir, work, {
 			first: !session_file || !fs.existsSync(session_file),
 			why: this.closed_because.get(work.step) ?? "it had stopped",
@@ -441,23 +441,42 @@ export class RunHost {
 	private async giveUp({ name }: Step, why: string): Promise<void> {
 		const { mux } = this.options;
 		const files = this.dir.step(name);
-		const record = readJson<StepProcess>(files.process);
+		const record = readIntact<StepProcess>(files.process);
 		const pane = record && isAlive(record) ? await mux.tail(record.handle) : ""; // later its handle can be another window
 		this.end.signal.throwIfAborted();
 		await closeStep(files, mux);
 		this.end.signal.throwIfAborted();
 		if (fs.existsSync(files.report)) return; // its last act
-		const stop = readJson<StepState>(files.state)?.refused_stop;
-		writeJson(files.report, {
-			step: name,
+		this.reportFor(name, why, pane.trimEnd().split("\n").slice(-PANE_LINES).join("\n"));
+	}
+
+	/** Stores a report for a step that has none of its own. A stop that was refused is not lost: the model looks at it. */
+	private reportFor(step: string, why: string, notes = ""): StepReport {
+		const files = this.dir.step(step);
+		const stop = readIntact<StepState>(files.state)?.refused_stop;
+		const report: StepReport = {
+			step,
 			status: stop ? "stop" : "failed",
 			summary: `Stored by spec-runner: ${why}`,
 			commits: [],
 			decisions: [],
 			manual_checks: [],
-			notes: pane.trimEnd().split("\n").slice(-PANE_LINES).join("\n"),
+			notes,
 			...(stop && { stop: { ...stop, in_spec: false } }),
-		} satisfies StepReport);
+		};
+		writeJson(files.report, report);
+		return report;
+	}
+
+	private reportOf(step: string): StepReport {
+		const { report } = this.dir.step(step);
+		try {
+			return readJson<StepReport>(report)!;
+		} catch (e) {
+			if (!(e instanceof NotJson)) throw e;
+			fs.copyFileSync(report, `${report}.bad`); // a copy: without a report the step would be opened again
+			return this.reportFor(step, e.message);
+		}
 	}
 
 	private async takeReport({ step, kind, plan }: Launch): Promise<Unsent> {
@@ -468,7 +487,7 @@ export class RunHost {
 			this.warn(`${step} has ended, but ${e.message}`);
 		});
 		this.end.signal.throwIfAborted();
-		const report = readJson<StepReport>(files.report)!;
+		const report = this.reportOf(step);
 		const planned = kind === "plan" && plan !== null && report.status === "done";
 		return { type: "reported", step, report: planned ? this.withPlanTaken(plan, report) : report };
 	}
@@ -476,7 +495,7 @@ export class RunHost {
 	/** Waits a while for the pi of a step that has reported: it closes itself. */
 	private async piEnds(step: string): Promise<boolean> {
 		for (let left = PI_END_POLLS; ; left--) {
-			const record = readJson<StepProcess>(this.dir.step(step).process);
+			const record = readIntact<StepProcess>(this.dir.step(step).process);
 			if (!record || record.exit_code !== null || !isAlive(record)) return true;
 			if (!left) return false;
 			await pause(100, undefined, { signal: this.end.signal });

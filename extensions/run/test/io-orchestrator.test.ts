@@ -245,6 +245,15 @@ test("a tab that does not open keeps the session for the next try", async (t) =>
 	assert.equal(sessionIn(s.files.launch), "s-old");
 });
 
+test("a record that is no JSON does not keep the tab from opening", async (t) => {
+	const s = setUp(t);
+	leftBy(s, deadPid(), deadPid());
+	fs.writeFileSync(s.files.process, "");
+	const { calls, mux } = recording();
+	await openOrchestrator(s.run, s.dir, given, mux);
+	assert.deepEqual(calls, [opened(s)]);
+});
+
 test("a run whose driver has no known window gets no second one", async (t) => {
 	const s = setUp(t);
 	leftBy(s, process.pid, deadPid());

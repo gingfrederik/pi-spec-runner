@@ -173,6 +173,13 @@ test("a reopened session keeps when the model last answered, also from a state f
 	assert.equal(open(s, "s2").state.answered, null);
 	assert.equal(saved(s).answered, null);
 });
+test("a session is reopened also when its state file is no JSON", (t) => {
+	const s = makeStep(t, "execute");
+	open(s).refuse("bad");
+	fs.writeFileSync(s.dir.step(s.name).state, "");
+	const { state } = open(s);
+	assert.deepEqual([state.refusals, state.start.head, saved(s)], [0, s.commit, state]);
+});
 test("a reopened session that only talks still says what was wrong with its last report", (t) => {
 	const s = makeStep(t, "review");
 	open(s).report(aDraft());

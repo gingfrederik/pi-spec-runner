@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { apply } from "../core/apply.ts";
 import { dueDecisions } from "../core/decisions.ts";
 import { newPlan, stepOf } from "../core/plans.ts";
-import type { RunEvent } from "../core/protocol.ts";
+import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { Check, RunState, Setup, StepReport } from "../core/state.ts";
 import { type HostOptions, RunHost } from "../host/host.ts";
 import { loadState, readJson, writeJson } from "../io/dir.ts";
@@ -36,6 +36,14 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 	const file = (step: string, name: "process" | "state" | "report") => s.dir.step(step)[name];
 	return {
 		...s, sim, clock, shown, recorded, host,
+		/** The host sees each minute, or it would take them for a sleep. */
+		async minutes(n: number) {
+			for (let i = 0; i < n; i++) {
+				const { asked } = clock;
+				clock.ahead += MIN;
+				await until(() => clock.asked > asked, "a look at the clock");
+			}
+		},
 		step: (name: string) => stepOf(host.state, name)?.step,
 		pid: (step: string) => readJson<StepProcess>(file(step, "process"))!.pid,
 		report: (step: string) => readJson<StepReport>(file(step, "report")),
@@ -154,12 +162,7 @@ test("a quiet step is closed, and opened only when its pi has ended", async (t) 
 	};
 	s.host.start();
 	await until(() => !!s.step("p1-plan")?.handle, "the window");
-	// The host sees each minute, or it would take them for a sleep.
-	for (let i = 0; i < 31; i++) {
-		const { asked } = s.clock;
-		s.clock.ahead += MIN;
-		await until(() => s.clock.asked > asked, "a look at the clock");
-	}
+	await s.minutes(31);
 	await until(() => s.sim.opened.length === 2, "the second window");
 	assert.deepEqual([lived, s.step("p1-plan")!.reopened], [[false], 1]);
 });
@@ -271,6 +274,129 @@ test("an event that cannot be saved is saved later, and nothing starts before", 
 	await until(() => s.sim.opened.includes("p1-review1"), "the next step");
 	assert.equal(s.log().filter((e) => e.type === "reported" && e.step === "p1-execute").length, 1);
 	assert.deepEqual([s.sim.opened.length, s.recorded.filter((e) => e.type === "reported").length], [3, 2]);
+});
+
+test("a step that waited for room on the disk is as old as its window", { skip }, async (t) => {
+	const s = setUp(t, {}, {
+		recorded: (event) => {
+			if (event.type === "reported" && event.step === "p1-plan") fs.chmodSync(s.dir.root, 0o500);
+		},
+	});
+	atEnd(t, () => fs.chmodSync(s.dir.root, 0o700));
+	s.sim.play = (step) => (step === "p1-execute" ? "silent" : {});
+	s.host.start();
+	await until(() => s.shown.length > 0, "a word about it");
+	await s.minutes(40);
+	assert.deepEqual(s.sim.opened, ["p1-plan"]);
+	fs.chmodSync(s.dir.root, 0o700);
+	await until(() => !!s.step("p1-execute")?.handle, "the step");
+	await ticks(10);
+	assert.deepEqual([s.sim.opened, s.step("p1-execute")!.reopened], [["p1-plan", "p1-execute"], 0]);
+	assert.deepEqual(s.log().reduce(apply, s.run), loadState(s.dir));
+});
+
+test("a reopening that could not be saved is thought over again", { skip }, async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	fs.chmodSync(s.dir.root, 0o500);
+	atEnd(t, () => fs.chmodSync(s.dir.root, 0o700));
+	await s.minutes(31);
+	await until(() => s.shown.length > 0, "a word about it");
+	const { asked } = s.clock;
+	await ticks(10);
+	assert.ok(s.clock.asked - asked < 60, `one try for each tick, not ${s.clock.asked - asked} looks at the clock`);
+	const { state } = s.dir.step("p1-plan");
+	writeJson(state, { ...readJson<StepState>(state), at: new Date(Date.now() + s.clock.ahead).toISOString() }); // it goes on working
+	await ticks(3); // a look that saw it quiet ends
+	fs.chmodSync(s.dir.root, 0o700);
+	await ticks(10);
+	assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened], [["p1-plan"], 0]);
+	assert.deepEqual(s.log().reduce(apply, s.run), loadState(s.dir));
+});
+
+test("a state file that is no JSON counts as missing", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "gone";
+	s.sim.onOpen = (step) => fs.writeFileSync(s.dir.step(step).state, "");
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	assert.deepEqual([s.sim.opened.length, s.report("p1-plan")!.status, s.shown], [3, "failed", []]);
+});
+
+test("a process file that is no JSON counts as no record", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step, time) => (step === "p1-plan" && time === 1 ? "silent" : {});
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	fs.writeFileSync(s.dir.step("p1-plan").process, "");
+	await s.minutes(3);
+	await until(() => s.sim.opened.includes("p1-execute"), "the next step");
+	assert.deepEqual([s.sim.opened.slice(0, 3), s.step("p1-plan")!.reopened, s.shown], [["p1-plan", "p1-plan", "p1-execute"], 1, []]);
+});
+
+for (const refused_stop of [null, { words: "too dear", evidence: "it costs 250" }])
+	test(`a report that is no JSON is a ${refused_stop ? "stop to look at, when one was refused" : "failed one"}`, async (t) => {
+		const s = setUp(t);
+		s.sim.play = () => "silent";
+		s.host.start();
+		await until(() => !!s.step("p1-plan")?.handle, "the window");
+		const files = s.dir.step("p1-plan");
+		writeJson(files.state, { ...readJson<StepState>(files.state), refused_stop });
+		s.say("p1-plan");
+		fs.writeFileSync(files.report, "{ torn");
+		await until(() => s.step("p1-plan")!.report !== null, "the end of the step");
+		const { status, summary, stop } = s.step("p1-plan")!.report!;
+		assert.deepEqual([status, stop], refused_stop ? ["stop", { ...refused_stop, in_spec: false }] : ["failed", undefined]);
+		assert.match(summary, /report\.json is not JSON/);
+		assert.equal(fs.readFileSync(`${files.report}.bad`, "utf8"), "{ torn");
+	});
+
+test("an answer reaches its step also when the question's file is no JSON any more", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	const question: QuestionFile = { id: "p1-plan-q1", step: "p1-plan", text: "A or B?", asked: "2026-01-01T00:00:00Z", answer: null };
+	const file = s.dir.question(question.id);
+	writeJson(file, question);
+	await until(() => s.host.state.questions.length > 0, "the question in the state");
+	fs.writeFileSync(file, "");
+	const answer: Answer = { kind: "answer", text: "B", choices: [] };
+	s.host["send"]({ type: "decided", decision: { kind: "answer", question: question.id }, answer });
+	await until(() => s.host.state.questions[0].delivered, "the answer's delivery");
+	assert.deepEqual(readJson(file), { ...question, asked: s.host.state.questions[0].asked, answer: "B" });
+});
+
+test("a wake that came while a look failed is not lost", { skip }, async (t) => {
+	let looks = 0;
+	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
+	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, {
+		tick_ms: HOUR,
+		other_run_active: async () => {
+			if (!fs.existsSync(s.dir.question("p1-plan-q1"))) return true;
+			if (looks++) fs.chmodSync(s.dir.questions, 0o700);
+			else s.host.wake();
+			await ticks(3);
+			return true;
+		},
+	});
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	await ticks(5); // nothing is under way now
+	atEnd(t, () => fs.chmodSync(s.dir.questions, 0o700));
+	s.host["watchers"].splice(0).forEach((watcher) => watcher.close()); // only the wake counts here
+	writeJson(s.dir.question("p1-plan-q1"), { id: "p1-plan-q1", step: "p1-plan", text: "?", asked: "", answer: null });
+	fs.chmodSync(s.dir.questions, 0o500);
+	s.host["send"]({ type: "asked", id: "p1-plan-q1", step: "p1-plan", text: "?" });
+	s.host["send"]({
+		type: "decided", decision: { kind: "answer", question: "p1-plan-q1" }, answer: { kind: "answer", text: "B", choices: [] },
+	});
+	s.host.wake();
+	await until(() => s.host.state.questions[0].delivered, "a second look", 5000);
+	assert.match(s.shown.join(), /EACCES/);
 });
 
 test("a given-up step with a refused stop is a stop to look at", async (t) => {

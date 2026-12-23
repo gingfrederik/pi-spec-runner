@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { stepOf } from "../core/plans.ts";
 import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
-import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.ts";
+import { loadState, readIntact, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
 import { laneEnv } from "../io/launch.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -41,7 +41,7 @@ export class StepSession {
 		this.dir = runDir(root);
 		this.name = name;
 		const { worktree } = this.place();
-		const old = readJson<StepState>(this.dir.step(name).state);
+		const old = readIntact<StepState>(this.dir.step(name).state);
 		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
 		this.state = {
 			// fresh first: an older state file does not have every field
