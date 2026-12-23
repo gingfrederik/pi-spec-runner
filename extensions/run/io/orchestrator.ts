@@ -84,11 +84,12 @@ export async function openOrchestrator(
 		return { handle: old.handle, how: "shown" };
 	}
 	await closeStep(files, mux); // a tab that waits to start its pi again, or one whose pi hangs
-	// The new tab must not find it: by then a dead shell's pid can belong to another program.
-	fs.rmSync(files.process, { force: true });
 	writeAtomic(files.contract, launch.contract);
 	writeAtomic(files.launch, orchestratorFile(run, dir, { ...launch, session_id: old?.session_id ?? randomUUID() }, at));
 	fs.chmodSync(files.launch, 0o755);
+	// Removed last: it holds the session's id, and a write above can fail. The new tab must not find it:
+	// by then a dead shell's pid can belong to another program.
+	fs.rmSync(files.process, { force: true });
 	try {
 		return { handle: await mux.open(run.mux, run.slug, "orchestrator", run.main_checkout, files.launch), how: "opened" };
 	} catch (e) {

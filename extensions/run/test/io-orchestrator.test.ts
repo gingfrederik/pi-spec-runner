@@ -245,6 +245,18 @@ test("a tab that does not open keeps the session for the next try", async (t) =>
 	assert.equal(sessionIn(s.files.launch), "s-old");
 });
 
+test("a tab whose files cannot be written keeps the session for the next try", async (t) => {
+	const s = setUp(t);
+	leftBy(s, deadPid(), deadPid());
+	fs.mkdirSync(s.files.launch, { recursive: true }); // no file can be renamed onto a folder
+	const { calls, mux } = recording();
+	await assert.rejects(openOrchestrator(s.run, s.dir, given, mux), { code: "EISDIR" });
+	assert.deepEqual(calls, []);
+	fs.rmdirSync(s.files.launch);
+	await openOrchestrator(s.run, s.dir, given, mux);
+	assert.equal(sessionIn(s.files.launch), "s-old");
+});
+
 test("a record that is no JSON does not keep the tab from opening", async (t) => {
 	const s = setUp(t);
 	leftBy(s, deadPid(), deadPid());
