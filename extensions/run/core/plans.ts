@@ -1,5 +1,5 @@
 /** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
-import type { PlanDraft, Work } from "./protocol.ts";
+import type { PlanChange, PlanDraft, Work } from "./protocol.ts";
 import type { Audit, Finding, Halt, Plan, RunState, Step, Time } from "./state.ts";
 
 export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
@@ -26,6 +26,18 @@ export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on
 		merged: null,
 		stop_met: null,
 		revision: "none",
+	};
+}
+
+/** A copy of the plan with the change in it. */
+export function changed(plan: Plan, { carry, scope, depends_on, paths, stop_point }: PlanChange): Plan {
+	return {
+		...plan,
+		scope: scope ?? plan.scope,
+		depends_on: depends_on ?? plan.depends_on,
+		paths: paths ?? plan.paths,
+		stop_point: stop_point === undefined ? plan.stop_point : stop_point,
+		carried_over: [...plan.carried_over, ...carry],
 	};
 }
 

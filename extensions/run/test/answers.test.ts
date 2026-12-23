@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { answerProblems } from "../core/answers.ts";
+import { inSpec } from "../core/stop.ts";
+import { draft, Host } from "./host.ts";
+
+const SPEC = "# Demo\n\n- **Stop and report** when the frame\n  takes longer than 50 ms.\n\n> 若基準測試\n> 失敗,停止並回報。\n";
+const at = (lanes: number) => {
+	const h = new Host({ lanes, plans: [draft("a"), draft("b"), draft("c", { depends_on: [2] })] });
+	h.go();
+	return h;
+};
+
+test("stop words are found across line breaks, list and quote marks, emphasis, punctuation and case", () => {
+	for (const words of ["Stop and report when the frame takes longer than 50 ms", "“stop and report when the frame”", "若基準測試失敗，停止並回報"])
+		assert.equal(inSpec(words, SPEC), true, words);
+	for (const words of ["", " ** ", "Stop when tests are red", "longer than 60 ms"]) assert.equal(inSpec(words, SPEC), false, words);
+});
+
+test("a split is accepted, or answered with what to change", () => {
+	const split = (h: Host, plans: any[]) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans, choices: [] }, SPEC).join("\n");
+	const h = at(1);
+	assert.equal(split(h, [draft("a"), draft("b-2", { depends_on: [1], stop_point: "takes longer than 50 ms" })]), "");
+	const cases: [any[], RegExp][] = [
+		[[], /at least one plan/],
+		[[draft("A b")], /slug/],
+		[[draft("a"), draft("a")], /slug/],
+		[[draft("a", { scope: " " })], /no scope/],
+		[[draft("a", { depends_on: [2] })], /plan 2, which does not exist/],
+		[[draft("a", { depends_on: [1] })], /plans 1 wait for each other/],
+		[[draft("a", { depends_on: [2] }), draft("b", { depends_on: [1] })], /plans 1, 2 wait for each other/],
+		[[draft("a", { stop_point: "when it feels slow" })], /not in the spec/],
+	];
+	for (const [plans, want] of cases) assert.match(split(h, plans), want);
+	assert.match(split(at(2), [draft("a")]), /needs paths/);
+});
+
+test("a revision changes pending plans only, and never makes one wait for a plan that will not merge", () => {
+	const h = at(1);
+	h.report("p1-plan", { status: "blocked" });
+	const revise = (changes: any[]) => answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join("\n");
+	assert.equal(revise([{ n: 3, scope: "less", carry: [] }]), "");
+	assert.match(revise([{ n: 2, carry: [] }]), /plan 2 is running/);
+	assert.match(revise([{ n: 9, carry: [] }]), /plan 9 is unknown/);
+	assert.match(revise([{ n: 3, depends_on: [1], carry: [] }]), /which is blocked and will never merge/);
+	assert.match(revise([{ n: 3, depends_on: [3], carry: [] }]), /wait for each other/);
+});
+
+test("a bad setup is answered with what to change", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const good = h.answerDefault({ kind: "setup" }) as any;
+	const setup = (x: object) => answerProblems(h.state, { kind: "setup" }, { ...good, setup: { ...good.setup, ...x } }, SPEC).join("\n");
+	const [check] = good.setup.checks;
+	assert.equal(setup({}), "");
+	assert.equal(setup({ checks: [] }), "");
+	assert.match(setup({ checks: [check, check] }), /unique/);
+	assert.match(setup({ checks: [{ ...check, command: "" }] }), /no command/);
+	assert.match(setup({ checks: [{ ...check, source: "" }] }), /no source/);
+	assert.match(setup({ checks: [{ ...check, timeout_min: 0 }] }), /timeout/);
+	for (const lane_env of [[], [{ A: "1" }], [{}, {}, {}]]) assert.match(setup({ lane_env }), /lane_env/);
+});
+
+test("the wrong kind of answer and a blank text are refused", () => {
+	const { state } = new Host({ plans: [draft("a")] });
+	assert.match(answerProblems(state, { kind: "setup" }, { kind: "finish", opening: "x" }, SPEC).join(), /open decision is setup/);
+	assert.equal(answerProblems(state, { kind: "finish" }, { kind: "finish", opening: " " }, SPEC).length, 1);
+	assert.equal(answerProblems(state, { kind: "stop_check", plan: 1 }, { kind: "stop_check", met: false, evidence: "" }, SPEC).length, 1);
+	assert.equal(answerProblems(state, { kind: "compare", plan: 1, run: 1, check: "t" }, { kind: "compare", new_reason: true, why: "" }, SPEC).length, 1);
+	assert.equal(answerProblems(state, { kind: "answer", question: "q" }, { kind: "answer", text: "", choices: [] }, SPEC).length, 1);
+});

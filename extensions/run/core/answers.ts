@@ -1,0 +1,95 @@
+/** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
+import { changed, newPlan } from "./plans.ts";
+import type { Answer, Decision, PlanChange, PlanDraft } from "./protocol.ts";
+import type { Plan, RunState, Setup } from "./state.ts";
+import { inSpec } from "./stop.ts";
+
+const blank = (text: string) => !text.trim();
+
+/** One string per problem, each says what to change; [] when the answer can be applied. */
+export function answerProblems(state: RunState, decision: Decision, answer: Answer, spec: string): string[] {
+	if (answer.kind !== decision.kind) return [`The open decision is ${decision.kind}, not ${answer.kind}.`];
+	switch (answer.kind) {
+		case "setup":
+			return setupProblems(answer.setup);
+		case "split":
+			return splitProblems(state, answer.plans, spec);
+		case "revise":
+			return reviseProblems(state, answer.changes, spec);
+		case "answer":
+			return blank(answer.text) ? ["The answer is empty: tell the step what to do."] : [];
+		case "compare":
+			return blank(answer.why) ? ["why is empty: say what the two logs show."] : [];
+		case "stop_check":
+			return blank(answer.evidence) ? ["evidence is empty: say what shows whether the stop point is met."] : [];
+		case "finish":
+			return blank(answer.opening) ? ["opening is empty: write the first lines of the report."] : [];
+	}
+}
+
+function setupProblems({ checks, lane_env }: Setup): string[] {
+	const problems: string[] = [];
+	if (new Set(checks.map((c) => c.name)).size < checks.length) problems.push("Check names must be unique.");
+	for (const { name, source, command, timeout_min } of checks) {
+		if (blank(name)) problems.push("A check has no name.");
+		if (blank(command)) problems.push(`Check ${name} has no command.`);
+		if (blank(source)) problems.push(`Check ${name} has no source: name the file that asks for it, and drop a check no file asks for.`);
+		if (!(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
+	}
+	if (lane_env.length < 1 || lane_env.length > 2 || Object.keys(lane_env[0]).length)
+		problems.push("lane_env needs one object per lane, 1 or 2, and the first must be {}.");
+	return problems;
+}
+
+function splitProblems(state: RunState, drafts: PlanDraft[], spec: string): string[] {
+	if (!drafts.length) return ["The split needs at least one plan."];
+	const plans = drafts.map((draft, i) => newPlan(i + 1, "split", draft));
+	const problems: string[] = [];
+	for (const { n, slug } of plans) {
+		if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug))
+			problems.push(`The slug of plan ${n} becomes a branch name: use lowercase words joined by dashes.`);
+		if (plans.some((p) => p.n < n && p.slug === slug)) problems.push(`Plan ${n} needs its own slug: ${slug} is taken.`);
+	}
+	return [...problems, ...planProblems(state, plans, plans, spec)];
+}
+
+function reviseProblems(state: RunState, changes: PlanChange[], spec: string): string[] {
+	const problems: string[] = [];
+	for (const { n } of changes) {
+		const plan = state.plans.find((p) => p.n === n);
+		if (!plan) problems.push(`plan ${n} is unknown.`);
+		else if (plan.status !== "pending") problems.push(`plan ${n} is ${plan.status}: only a pending plan can change.`);
+	}
+	if (problems.length) return problems;
+	const plans = state.plans.map((plan) => changes.filter((c) => c.n === plan.n).reduce(changed, plan));
+	const touched = plans.filter((p) => changes.some((c) => c.n === p.n));
+	return planProblems(state, touched, plans, spec);
+}
+
+/** What is wrong with `plans`, some or all of the plans in `all`. */
+function planProblems(state: RunState, plans: Plan[], all: Plan[], spec: string): string[] {
+	const problems: string[] = [];
+	for (const { n, scope, depends_on, paths, stop_point } of plans) {
+		if (blank(scope)) problems.push(`Plan ${n} has no scope.`);
+		if (!paths.length && (state.setup?.lane_env.length ?? 1) > 1)
+			problems.push(`Plan ${n} needs paths, because this run has two lanes: name what it writes, "." when unsure.`);
+		if (stop_point !== null && !inSpec(stop_point, spec))
+			problems.push(`The stop point of plan ${n} is not in the spec: quote the spec's words, or use null.`);
+		for (const m of depends_on) {
+			const other = all.find((p) => p.n === m);
+			if (!other) problems.push(`Plan ${n} depends on plan ${m}, which does not exist.`);
+			else if (other.status === "blocked" || other.status === "skipped")
+				problems.push(`Plan ${n} depends on plan ${m}, which is ${other.status} and will never merge.`);
+		}
+	}
+	const circle = all.filter((p) => waitsFor(p, all).has(p.n)).map((p) => p.n);
+	if (circle.length) problems.push(`The plans ${circle.join(", ")} wait for each other: change their depends_on.`);
+	return problems;
+}
+
+/** The numbers of every plan that has to merge before this one can start. */
+function waitsFor(plan: Plan, all: Plan[]): Set<number> {
+	const found = new Set(plan.depends_on);
+	for (const n of found) for (const m of all.find((p) => p.n === n)?.depends_on ?? []) found.add(m);
+	return found;
+}

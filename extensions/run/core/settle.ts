@@ -1,6 +1,6 @@
 /** What the model's answer to a decision means. */
 import { blockWhenRed } from "./checks.ts";
-import { block, haltAt, newPlan, planOf, stopRun } from "./plans.ts";
+import { block, changed, haltAt, newPlan, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import type { RunState, Time } from "./state.ts";
 
@@ -47,14 +47,8 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			return blockWhenRed(s, plan);
 		}
 		case "revise":
-			for (const { n, carry, scope, depends_on, paths, stop_point } of (answer as AnswerTo<"revise">).changes) {
-				const plan = planOf(s, n);
-				plan.scope = scope ?? plan.scope;
-				plan.depends_on = depends_on ?? plan.depends_on;
-				plan.paths = paths ?? plan.paths;
-				if (stop_point !== undefined) plan.stop_point = stop_point;
-				plan.carried_over.push(...carry);
-			}
+			for (const change of (answer as AnswerTo<"revise">).changes)
+				Object.assign(planOf(s, change.n), changed(planOf(s, change.n), change));
 			planOf(s, decision.plan).revision = "done";
 			return;
 		case "finish":
