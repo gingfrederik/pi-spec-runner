@@ -129,6 +129,21 @@ test("a question reaches the state, and its answer reaches the file with its oth
 	assert.deepEqual([s.shown.length, /torn\.json is not JSON/.test(s.shown[0])], [1, true]);
 });
 
+test("a question and a report are found long before the timer", async (t) => {
+	const s = setUp(t, {}, { tick_ms: HOUR });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	await ticks(10); // no look is due any more
+	const id = "p1-plan-q1";
+	const question: QuestionFile = { id, step: "p1-plan", text: "A or B?", asked: "2026-01-01T00:00:00Z", answer: null };
+	writeJson(s.dir.question(id), question);
+	await until(() => s.host.state.questions.length > 0, "the question in the state", 5000);
+	await ticks(10);
+	s.say("p1-plan", { status: "blocked" });
+	await until(() => s.host.state.plans[0].status === "blocked", "the report in the state", 5000);
+});
+
 test("a step whose pi is gone is opened again twice, then it is failed", async (t) => {
 	const s = setUp(t);
 	const launches: string[] = [];
@@ -423,6 +438,22 @@ test("a plan that git was still starting is tried again", async (t) => {
 	s.host.start();
 	await until(() => s.sim.opened.length > 0, "the plan's first step");
 	assert.ok(!s.recorded.some((e) => e.type === "start_failed"));
+});
+
+test("a plan that the host before had begun is tried again at most five times", async (t) => {
+	const start = { do: "start_plan", plan: 1, lane: 0 } as const;
+	const plan = { ...newPlan(1, "split", draft("a")), status: "running" as const, lane: 0 };
+	const s = setUp(t, { plans: [plan], doing: [{ work: start, since: "2026-01-01T00:00:00Z" }] }, { retry_ms: 1 });
+	write(s.repo, { ".worktrees/demo-1-a/a.txt": "" });
+	const workOn = s.host["workOn"].bind(s.host);
+	let tries = 0;
+	s.host["workOn"] = (work) => {
+		if (work.do === "start_plan") tries++;
+		return workOn(work);
+	};
+	s.host.start();
+	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
+	assert.deepEqual([tries, s.host.state.plans[0].status], [6, "blocked"]);
 });
 
 test("a plan that this host starts is not tried again", async (t) => {

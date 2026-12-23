@@ -1,0 +1,260 @@
+/** Whole runs in a real repo with a real check: only the sessions and the model are fakes. */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import { outcome } from "../core/outcome.ts";
+import { isTail, planOf, stepOf } from "../core/plans.ts";
+import type { RunEvent } from "../core/protocol.ts";
+import { FALLBACK_ANSWER } from "../core/settle.ts";
+import type { RunState } from "../core/state.ts";
+import { blockers, draft, stopAt } from "./host.ts";
+import { git, write } from "./repo.ts";
+import { aCheck, isOpen, type Sim, simulate, type Simulated, until } from "./sim.ts";
+
+const STOP = "Stop and report when the price is over 200 dollars.";
+type Ended = Awaited<ReturnType<typeof simulate>>;
+
+const statuses = (run: RunState) => run.plans.map((p) => p.status);
+const steps = (run: RunState, n: number) => planOf(run, n).steps.map((s) => s.name);
+const stages = (run: RunState, n: number) => planOf(run, n).check_runs.map((r) => [r.stage, r.after, r.results.every(({ ok }) => ok)]);
+const merges = (repo: string) => git(repo, "log", "--first-parent", "--merges", "--reverse", "--format=%s", "demo").split("\n");
+const branches = (repo: string) => git(repo, "branch", "--format=%(refname:short)").split("\n").sort();
+const worktrees = (repo: string) => git(repo, "worktree", "list", "--porcelain").match(/^worktree .*/gm)!.length;
+/** The part of the report that the owner sees first. */
+const top = (report: string) => report.split("\n").slice(0, 10).join("\n");
+
+/** What the step leaves in its worktree. Its commit takes it along. */
+const leave = (sim: Sim, step: string, files: Record<string, string>) => write(stepOf(sim.run, step)!.plan!.worktree!, files);
+
+/** Where in `events` something was recorded. */
+function at(events: RunEvent[], is: (e: RunEvent) => boolean): number {
+	const i = events.findIndex(is);
+	assert.notEqual(i, -1);
+	return i;
+}
+const launched = (events: RunEvent[], step: string) => at(events, (e) => e.type === "launched" && e.step === step);
+const reported = (events: RunEvent[], step: string) => at(events, (e) => e.type === "reported" && e.step === step);
+const mergedAt = (events: RunEvent[], n: number) => at(events, (e) => e.type === "merged" && e.plan === n);
+
+function assertKept({ run, repo }: Ended, n: number): void {
+	const { branch, worktree } = planOf(run, n);
+	assert.ok(branches(repo).includes(branch!), `branch ${branch}`);
+	assert.ok(fs.existsSync(`${worktree}/a.txt`), `worktree ${worktree}`);
+}
+
+test("one lane, two plans, one finding, and a later plan that is revised", async (t) => {
+	const { run, repo, sim, report, events } = await simulate(t, {
+		plans: [draft("a"), draft("b", { depends_on: [1] })],
+		play: (step) => (step === "p1-review1" ? blockers(0, 1) : {}),
+		answer: (d) => {
+			const changes = [{ n: 2, carry: ["mind a"], scope: "b and more" }];
+			return d.kind === "revise" ? { kind: "revise", changes, choices: [] } : undefined;
+		},
+	});
+	assert.deepEqual(sim.opened, [
+		"p1-plan", "p1-execute", "p1-review1", "p1-fix1", "p2-plan", "p2-execute", "p2-review1", "audit1",
+	]);
+	assert.deepEqual(merges(repo), ["Merge plan 1: a", "Merge plan 2: b"]);
+	assert.equal(git(repo, "rev-parse", "main"), run.base_commit);
+	assert.deepEqual([branches(repo), worktrees(repo), git(repo, "status", "--porcelain")], [["demo", "main"], 2, ""]);
+	assert.deepEqual([planOf(run, 2).scope, planOf(run, 2).carried_over], ["b and more", ["mind a"]]);
+	assert.ok(mergedAt(events, 1) < at(events, (e) => e.type === "decided" && e.decision.kind === "revise"));
+	assert.deepEqual(stages(run, 1), [["start", null, true], ["merge", "p1-fix1", true]]);
+	assert.deepEqual(outcome(run), { result: "complete", items: [] });
+	assert.match(report, /^# demo: complete\n/);
+});
+
+test("two lanes, three plans", async (t) => {
+	const { run, repo, events } = await simulate(t, {
+		lanes: 2,
+		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"], depends_on: [1, 2] })],
+		play: async (step, _, sim) => {
+			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan"), "a step in the other lane");
+			return {};
+		},
+	});
+	assert.deepEqual([run.plans[0].lane, run.plans[1].lane], [0, 1]);
+	assert.ok(launched(events, "p2-plan") < reported(events, "p1-plan"));
+
+	const tail = (n: number) => [
+		at(events, (e) => e.type === "intended" && isTail(e.work) && "plan" in e.work && e.work.plan === n), mergedAt(events, n),
+	];
+	const [first, second] = [1, 2].sort((a, b) => mergedAt(events, a) - mergedAt(events, b));
+	assert.ok(tail(first)[1] < tail(second)[0], `${tail(first)} and ${tail(second)}`);
+	assert.deepEqual([first, second, 3].map((n) => steps(run, n).includes(`p${n}-sync`)), [false, true, false]);
+	assert.ok(tail(second)[1] < at(events, (e) => e.type === "intended" && e.work.do === "start_plan" && e.work.plan === 3));
+	assert.deepEqual(merges(repo), [first, second, 3].map((n) => `Merge plan ${n}: ${planOf(run, n).slug}`));
+	assert.deepEqual([outcome(run).result, branches(repo), worktrees(repo)], ["complete", ["demo", "main"], 2]);
+});
+
+test("a step in the only lane meets a stop point", async (t) => {
+	const ended = await simulate(t, { plans: [draft("a"), draft("b")], play: (step) => (step === "p1-execute" ? stopAt(STOP) : {}) });
+	const { run, sim, report } = ended;
+	assert.deepEqual(sim.opened, ["p1-plan", "p1-execute"]);
+	assert.deepEqual([outcome(run).result, statuses(run), run.audits], ["halted", ["blocked", "skipped"], []]);
+	assertKept(ended, 1);
+	assert.match(top(report), new RegExp(`${STOP}: seen`));
+});
+
+for (const [stops, goes_on] of [[1, 2], [2, 1]])
+	test(`of two lanes, a step in lane ${stops} meets a stop point`, async (t) => {
+		const ended = await simulate(t, {
+			lanes: 2,
+			plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"] })],
+			play: async (step, _, sim) => {
+				if (step === `p${goes_on}-execute`) await until(() => sim.run.halt !== null, "the halt");
+				if (step !== `p${stops}-execute`) return {};
+				await until(() => isOpen(sim, `p${goes_on}-execute`), "a step in the other lane");
+				return stopAt(STOP);
+			},
+		});
+		const { run, sim, report, events } = ended;
+		assert.equal(outcome(run).result, "halted");
+		assert.deepEqual(sim.opened.toSorted(), ["p1-execute", "p1-plan", "p2-execute", "p2-plan"]);
+		assert.ok(reported(events, `p${stops}-execute`) < reported(events, `p${goes_on}-execute`));
+		assert.equal(stepOf(run, `p${goes_on}-execute`)!.step.report!.status, "done");
+		assert.deepEqual([stops, goes_on, 3].map((n) => [planOf(run, n).status, planOf(run, n).why!.by]), [
+			["blocked", "stop"], ["blocked", "halt"], ["skipped", "halt"],
+		]);
+		assert.deepEqual(run.audits, []);
+		assertKept(ended, stops);
+		assertKept(ended, goes_on);
+		assert.match(top(report), new RegExp(`${STOP}: seen`));
+	});
+
+test("a stop point after a merge is met", async (t) => {
+	const { run, repo, sim, report } = await simulate(t, {
+		plans: [draft("a", { stop_point: STOP }), draft("b")],
+		answer: (d) => (d.kind === "stop_check" ? { kind: "stop_check", met: true, evidence: "it costs 250" } : undefined),
+	});
+	assert.deepEqual([outcome(run).result, statuses(run), merges(repo)], ["halted", ["merged", "skipped"], ["Merge plan 1: a"]]);
+	assert.deepEqual([sim.opened.at(-1), run.audits, run.halt!.why], ["p1-review1", [], "stop_point"]);
+	assert.match(top(report), /it costs 250/);
+});
+
+test("a stop for words that are not in the spec, and nothing is met", async (t) => {
+	const ended = await simulate(t, {
+		plans: [draft("a"), draft("b")],
+		play: (step) => (step === "p1-execute" ? stopAt("it feels too dear", false) : {}),
+	});
+	const { run, repo } = ended;
+	assert.deepEqual([statuses(run), run.halt, merges(repo)], [["blocked", "merged"], null, ["Merge plan 2: b"]]);
+	assert.match(planOf(run, 1).why!.reason, /it feels too dear: seen\. No stop point of the spec: it is not/);
+	assert.equal(outcome(run).result, "complete with open items");
+	assertKept(ended, 1);
+});
+
+for (const status of ["blocked", "failed"] as const)
+	test(`a ${status} step`, async (t) => {
+		const ended = await simulate(t, {
+			plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c")],
+			play: (step) => (step === "p1-execute" ? { status, summary: "no licence" } : {}),
+		});
+		const { run, repo, report } = ended;
+		assert.deepEqual([statuses(run), merges(repo)], [["blocked", "skipped", "merged"], ["Merge plan 3: c"]]);
+		assert.equal(planOf(run, 1).why!.reason, `p1-execute ${status}: no licence`);
+		assertKept(ended, 1);
+		assert.deepEqual([outcome(run).result, run.audits.length], ["complete with open items", 1]);
+		assert.match(report, /no licence/);
+	});
+
+const redAfterExecute = (redfix: Record<string, string>): Simulated => ({
+	plans: [draft("a")],
+	play: (step, _, sim) => {
+		if (step === "p1-execute") leave(sim, step, { "health.txt": "bad\n" });
+		if (step === "p1-redfix") leave(sim, step, redfix);
+		return {};
+	},
+});
+
+test("a check that stays red after redfix", async (t) => {
+	const ended = await simulate(t, redAfterExecute({ "try.txt": "" }));
+	const { run, repo } = ended;
+	assert.deepEqual(steps(run, 1), ["p1-plan", "p1-execute", "p1-review1", "p1-redfix"]);
+	assert.deepEqual(stages(run, 1), [["start", null, true], ["merge", "p1-review1", false], ["merge", "p1-redfix", false]]);
+	assert.deepEqual([statuses(run), merges(repo)], [["blocked"], [""]]);
+	assert.equal(planOf(run, 1).why!.reason, "still red after redfix: health");
+	assertKept(ended, 1);
+});
+
+test("a check that redfix repairs", async (t) => {
+	const { run, repo, dir } = await simulate(t, redAfterExecute({ "health.txt": "good\n" }));
+	assert.deepEqual(stages(run, 1), [["start", null, true], ["merge", "p1-review1", false], ["merge", "p1-redfix", true]]);
+	assert.deepEqual([outcome(run).result, git(repo, "show", "demo:health.txt")], ["complete", "good"]);
+	assert.match(fs.readFileSync(dir.step("p1-redfix").launch, "utf8"), /Verification fails: sh check\.sh[\s\S]*bad/);
+});
+
+for (const [name, files] of [["the old", {}], ["a new", { "reason.txt": "worse\n" }]] as const)
+	test(`red in the baseline and red now, for ${name} reason`, async (t) => {
+		const { run } = await simulate(t, {
+			plans: [draft("a")],
+			checks: [aCheck({ command: "echo old; cat reason.txt 2> /dev/null; exit 1" })],
+			play: (step, _, sim) => {
+				if (step === "p1-execute") leave(sim, step, files);
+				return {};
+			},
+			answer: (d, state) => {
+				if (d.kind !== "compare") return undefined;
+				const logs = [state.baseline!.results, state.plans[0].check_runs[d.run - 1].results].map(([{ log }]) => fs.readFileSync(log, "utf8"));
+				return { kind: "compare", new_reason: logs[0] !== logs[1], why: "I read both logs" };
+			},
+		});
+		const compared = planOf(run, 1).check_runs.map((r) => r.compared[0].new_reason);
+		if (name === "the old") {
+			assert.deepEqual([statuses(run), compared, steps(run, 1).length], [["merged"], [false, false], 3]);
+			assert.deepEqual(outcome(run), { result: "complete with open items", items: [{ kind: "check", plan: 1, text: "health" }] });
+		} else {
+			assert.deepEqual([statuses(run), compared, steps(run, 1).at(-1)], [["blocked"], [false, true, true], "p1-redfix"]);
+		}
+	});
+
+test("a blocking finding in every round", async (t) => {
+	const { run, sim, report } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step) => {
+			const round = /^p1-(review|fix)(\d+)$/.exec(step);
+			if (!round) return {};
+			return round[1] === "review" ? blockers(1) : { answers: [{ id: `F${round[2]}`, result: "rejected", detail: "it is fine" }] };
+		},
+	});
+	assert.deepEqual(sim.opened, [
+		"p1-plan", "p1-execute", "p1-review1", "p1-fix1", "p1-review2", "p1-fix2", "p1-review3", "p1-fix3", "audit1",
+	]);
+	assert.deepEqual([statuses(run), planOf(run, 1).unresolved_blocking], [["merged"], ["F3"]]);
+	assert.deepEqual(outcome(run), { result: "complete with open items", items: [{ kind: "finding", plan: 1, text: "f0" }] });
+	assert.match(report, /it is fine/);
+});
+
+test("gaps in every audit", async (t) => {
+	const { run, sim } = await simulate(t, { plans: [draft("a")], play: (step) => (step.startsWith("audit") ? { gaps: ["no docs"] } : {}) });
+	assert.deepEqual(sim.opened.filter((step) => step.startsWith("audit")), ["audit1", "audit2", "audit3"]);
+	assert.deepEqual(run.plans.map((p) => [p.kind, p.status]), [["split", "merged"], ["gap", "merged"], ["gap", "merged"]]);
+	assert.deepEqual(outcome(run), { result: "complete with open items", items: [{ kind: "gap", plan: null, text: "no docs" }] });
+});
+
+test("an audit that fails twice", async (t) => {
+	const { run, sim, report } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step) => (step.startsWith("audit") ? { status: "failed", summary: "lost" } : {}),
+	});
+	assert.deepEqual(sim.opened.slice(-2), ["audit1", "audit1-2"]);
+	assert.equal(outcome(run).result, "complete with open items");
+	assert.match(top(report), /the audit did not finish/);
+});
+
+test("the model answers nothing at all", async (t) => {
+	const { run, sim, model, report } = await simulate(t, { plans: [draft("a")], answer: () => "none" });
+	assert.deepEqual([outcome(run).result, run.halt!.why, sim.opened], ["halted", "setup", []]);
+	assert.equal(model.asked.length, 6); // `setup` and `finish`, each with two reminders
+	assert.match(report, /^# demo: halted\n/);
+});
+
+test("a question that the model does not answer", async (t) => {
+	const { run } = await simulate(t, {
+		plans: [draft("a")],
+		play: async (step, _, sim) => (step === "p1-execute" ? { notes: await sim.ask(step, "A or B?") } : {}),
+		answer: (d) => (d.kind === "answer" ? "none" : undefined),
+	});
+	assert.equal(stepOf(run, "p1-execute")!.step.report!.notes, FALLBACK_ANSWER);
+	assert.deepEqual([outcome(run).result, run.questions.length], ["complete", 1]);
+});
