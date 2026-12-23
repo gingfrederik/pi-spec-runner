@@ -17,7 +17,8 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 	if (step.givenUp) return; // the owner has opened it, to see what happened: nobody waits for its report
 	const checks = new Checks(step);
 	let judged = false; // the running report_step call was looked at, and counted when it was refused
-	let sent: unknown; // its arguments, as the model wrote them
+	let unread = new Map<string, string>(); // by call: what the model wrote, when that was no JSON and Pi made {} of it
+	let sent: unknown; // the arguments of the running report_step call, as the model wrote them
 
 	// "model-only": `terminate` has no effect in a codemode script.
 	pi.registerTool({
@@ -65,7 +66,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		if (step.reported) return { block: true, terminate: true, reason: "This step has reported and is over. Do nothing more." };
 	});
 	pi.on("tool_execution_start", ({ toolCallId: id, toolName: name, args }) => {
-		if (name === "report_step") sent = args;
+		if (name === "report_step") sent = unread.get(id) ?? args;
 		step.seen({ tools: [...step.state.tools, { id, name, since: new Date().toISOString() }] });
 	});
 	pi.on("tool_execution_update", () => step.seen({}, true));
@@ -84,7 +85,9 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 
 	pi.on("message_update", () => step.seen({}, true));
 	pi.on("message_end", ({ message }) => {
-		if (message.role === "assistant") step.seen({ error: message.errorMessage ?? null });
+		if (message.role !== "assistant") return;
+		unread = new Map(message.content.flatMap((part) => (part.type === "toolCall" && part.argumentsError ? [[part.id, part.argumentsError]] : [])));
+		step.seen({ error: message.errorMessage ?? null });
 	});
 	pi.on("agent_start", () => step.seen({ busy: true }));
 	pi.on("agent_before_settle", (event, ctx) => {

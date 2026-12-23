@@ -79,6 +79,20 @@ test("a stop in a call that nothing could check goes to the orchestrator", (t) =
 		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", kept], JSON.stringify(stop));
 	}
 });
+test("a stop in a call that Pi could not read goes to the orchestrator with the whole text", (t) => {
+	for (const text of ['{"status": "stop", "stop": {"evidence": "it says "250""}}', '"{\\"status\\":\\"stop\\"}"', "{'status': 'stop'}", '{status:"stop"']) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no JSON", text);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", { words: "", evidence: text, in_spec: false }], text);
+	}
+	for (const text of ['{"status": "failed", "summary": "no "stop" here"}', '{"summary": "the status: stopped "now""}', "{"]) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no JSON", text);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined], text);
+	}
+});
 test("a call that nothing could check and that says no stop with evidence ends as failed", (t) => {
 	for (const sent of [undefined, null, "stop", {}, { status: "stop" }, { status: "stop", stop: { words: "x", evidence: " " } },
 		{ status: "stop", stop: { words: "x", evidence: null } }, { status: "stop", stop: " " }, { status: "stop", stop: "null" }, { status: "stop", stop: '{"words":"x"}' },

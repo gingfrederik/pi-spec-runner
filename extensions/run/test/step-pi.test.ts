@@ -56,6 +56,18 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		const ran = await runStep(t, makeStep(t, "execute"), Array(7).fill([["report_step", sent]]));
 		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop, ran.state?.refusals], [0, "stop", { ...stop, in_spec: true }, 5]);
 	});
+	it("a stop in a call that is no JSON is kept", async (t) => {
+		const sent = JSON.stringify(aDraft({ status: "stop", stop: { ...stop, evidence: "the page says 'it costs 250'" } })).replaceAll("'", '"');
+		const ran = await runStep(t, makeStep(t, "execute"), Array(7).fill([["report_step", sent]]));
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop?.words, ran.report?.stop?.in_spec, ran.state?.refusals], [0, "stop", "", false, 5]);
+		assert.match(ran.report!.stop!.evidence, /the page says "it costs 250"/);
+	});
+	it("a stop that the output limit cut off is kept", async (t) => {
+		const sent = JSON.stringify(aDraft({ status: "stop", stop })).slice(0, -5);
+		const ran = await runStep(t, makeStep(t, "execute"), [{ cut: [["report_step", sent]] }, "a", "b", "c", "d"]);
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop?.in_spec], [0, "stop", false]);
+		assert.match(ran.report!.stop!.evidence, /it costs/);
+	});
 	it("a stop in a report that cannot be checked is kept", async (t) => {
 		const s = makeStep(t, "execute");
 		fs.rmSync(s.dir.spec);

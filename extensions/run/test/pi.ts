@@ -13,8 +13,10 @@ import { type Role, roleEnv } from "../role.ts";
 import type { StepState } from "../step/session.ts";
 import { type makeStep, ownTmux, type T } from "./repo.ts";
 
-/** A text, a failed response, or tool calls. */
-export type Say = string | { error: string } | [tool: string, args: Record<string, unknown>][];
+/** The arguments as an object, or as the text that the model wrote. */
+type Calls = [tool: string, args: Record<string, unknown> | string][];
+/** A text, a failed response, tool calls, or tool calls in a response that hit the output limit. */
+export type Say = string | { error: string } | Calls | { cut: Calls };
 /** seen: the text of the last message of each request. */
 export type Ran = { exit: number | null; report: StepReport | null; state: StepState | null; seen: string[] };
 

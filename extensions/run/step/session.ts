@@ -83,7 +83,7 @@ export class StepSession {
 		return null;
 	}
 
-	/** sent: what the model sent, which can be anything when it broke the schema. */
+	/** sent: what the model sent. It can be anything when it broke the schema, and is a text when it was no JSON. */
 	refuse(why: string, sent?: unknown): string | null {
 		// Whatever the step does next, the orchestrator has to hear of a stop.
 		this.seen({ refusals: this.state.refusals + 1, problems: why, refused_stop: stopIn(sent) ?? this.state.refused_stop });
@@ -139,11 +139,15 @@ export class StepSession {
 	}
 }
 
+/** In a text that is no JSON, whatever the quotes are and however they are escaped. */
+const SAYS_STOP = /\bstatus["'\\]*\s*:\s*["'\\]*stop\b/;
+
 /**
  * The stop in what the model sent, when it says what it saw. Models also write the object as a string,
  * or a field in another shape. What cannot be read as one is all evidence: the orchestrator looks at it.
  */
 function stopIn(sent: unknown): StepState["refused_stop"] {
+	if (typeof sent === "string") return SAYS_STOP.test(sent) ? { words: "", evidence: sent } : null;
 	const { status, stop } = (sent ?? {}) as { status?: unknown; stop?: unknown };
 	if (status !== "stop") return null;
 	const said = typeof stop === "string" ? parsed(stop) : stop;

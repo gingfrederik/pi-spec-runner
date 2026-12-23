@@ -1,6 +1,6 @@
 /** The scripted model `faux/m`. Pi loads this file; it answers from FAUX_ANSWERS and keeps what it was asked next to it. */
 import fs from "node:fs";
-import { contentText, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type JsonObject, type TranscriptContext } from "@earendil-works/pi-ai";
+import { contentText, fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall, type JsonObject, parseToolCallArguments, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Say } from "./pi.ts";
 
@@ -15,7 +15,11 @@ export default function (pi: ExtensionAPI) {
 		const say = says.shift() ?? "nothing left";
 		if (typeof say === "string") return fauxAssistantMessage(fauxText(say));
 		if ("error" in say) return fauxAssistantMessage([], { stopReason: "error", errorMessage: say.error });
-		return fauxAssistantMessage(say.map(([tool, args]) => fauxToolCall(tool, args as JsonObject)), { stopReason: "toolUse" });
+		const calls = ("cut" in say ? say.cut : say).map(([tool, args]) => {
+			const read = typeof args === "string" ? parseToolCallArguments(args) : { arguments: args as JsonObject };
+			return { ...fauxToolCall(tool, {}), ...read };
+		});
+		return fauxAssistantMessage(calls, { stopReason: "cut" in say ? "length" : "toolUse" });
 	};
 	const faux = fauxProvider({ provider: "faux", models: [{ id: "m" }] });
 	faux.setResponses(Array(MAX_REQUESTS).fill(answer));
