@@ -50,9 +50,21 @@ export function excludeWorktrees(main_checkout: string): void {
 	throw new Error(`a .gitignore in ${main_checkout} takes ${folder} out of the ignored files; remove that line`);
 }
 
+/**
+ * Removes the branch's worktree when git died while it made it. git writes the index at the end of a
+ * checkout, so without one nobody has worked there. The branch stays.
+ */
+function dropHalfMade(main_checkout: string, branch: string): void {
+	const made = listWorktrees(main_checkout).find((wt) => wt.branch === branch);
+	if (!made || !fs.existsSync(made.path)) return;
+	if (fs.existsSync(git(made.path, "rev-parse", "--path-format=absolute", "--git-path", "index"))) return;
+	git(main_checkout, "worktree", "remove", "-f", "-f", made.path); // twice "f": git still has it locked
+}
+
 /** The integration branch and its worktree. A branch that exists is used as it is. */
 export function openIntegration(main_checkout: string, slug: string, main_branch: string): Pick<RunInfo, "integration_worktree" | "base_commit"> {
 	excludeWorktrees(main_checkout);
+	dropHalfMade(main_checkout, slug);
 	const { root, baseSha } = ensureWorktree(main_checkout, slug, branchRef(main_branch));
 	return { integration_worktree: root, base_commit: baseSha };
 }
@@ -72,6 +84,7 @@ export function openPlan(run: RunInfo, plan: PlanId): { branch: string; worktree
 		const count = Number(git(main_checkout, "rev-list", "--count", `${base}..${branchRef(branch)}`));
 		if (count) return { leftover: `branch ${branch} has ${count} commit${count > 1 ? "s" : ""} of an earlier attempt` };
 	}
+	dropHalfMade(main_checkout, branch);
 	const { root } = ensureWorktree(main_checkout, branch, base);
 	git(main_checkout, "branch", `--set-upstream-to=${base}`, branch); // `@{upstream}...HEAD` is the plan's own diff
 	return { branch, worktree: root };
@@ -131,17 +144,16 @@ export async function mergePlan(
 		if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
 	} else if (!isIn(at, branchRef(branch), "HEAD")) {
 		const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
-		const command = ["git", "merge", "--no-ff", branchRef(branch), "-m", subject].map(shellQuote).join(" ");
+		// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
+		const command = ["git", "merge", "--no-ff", "--no-autostash", branchRef(branch), "-m", subject].map(shellQuote).join(" ");
 		const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
-		const put_back = treeOf(at) !== null;
+		// `git merge --abort` would not do: while the pre-merge-commit hook runs, git has staged the merge and knows of none.
+		const put_back = treeOf(at) !== null || (!staged && "staged");
 		const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, signal }).then(
 			({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
 			(e: Error) => e.message,
 		);
 		if (!isIn(at, branchRef(branch), "HEAD")) {
-			// Nothing is left of it in a clean worktree. In another one git knows of no merge to abort while
-			// the pre-merge-commit hook runs, but has staged its changes.
-			if (!gitSays(at, "merge", "--abort") && !staged) gitSays(at, "reset", "--merge");
 			signal?.throwIfAborted();
 			return { reason: `${branch} does not merge into ${run.slug}: ${said}` };
 		}

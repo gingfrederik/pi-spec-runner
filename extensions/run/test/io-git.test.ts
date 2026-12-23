@@ -168,9 +168,13 @@ test("a conflict is undone, also one that a crash left behind", async (t) => {
 	const head = commit(demo, { "a.txt": "integration" });
 	commit(worktrees[0], { "a.txt": "plan" });
 	commit(worktrees[1], { "b.txt": "b" });
-	const result = await merge(run.plans[0]);
-	assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
-	assert.deepEqual([git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")], [head, ""]);
+	for (const [draft, status] of [[{}, ""], [{ "draft.md": "not committed" }, "?? draft.md"]] as [Record<string, string>, string][]) {
+		write(demo, draft);
+		const result = await merge(run.plans[0]);
+		assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
+		assert.deepEqual([git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")], [head, status]);
+		assert.throws(() => git(demo, "rev-parse", "--verify", "MERGE_HEAD"));
+	}
 	assert.throws(() => git(demo, "merge", "demo-1-a"));
 	assert.ok(git(demo, "rev-parse", "MERGE_HEAD"));
 	assert.ok("commit" in (await merge(run.plans[1])));

@@ -208,28 +208,36 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 
 const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
 
-test("a host that died during a merge: that merge ends, and the plan is merged once", async (t) => {
-	const { repo, demo, at, go, plan, warnings } = setUp(t, { install_command: null });
-	await go(start);
-	commit(plan().worktree!, { "a.txt": "plan 1", "b.txt": "b" });
-	const pid = path.join(makeTmp(t), "pid");
-	write(repo, { ".git/hooks/pre-merge-commit": `#!/bin/bash\n[ -e ${pid} ] && exit 0\necho $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; exec sleep 60\n` });
-	fs.chmodSync(path.join(repo, ".git/hooks/pre-merge-commit"), 0o755);
-	await crash(merge, at, pid);
-	const hook = Number(fs.readFileSync(pid, "utf8"));
-	assert.ok(hook > 1);
-	const end = () => process.kill(hook, "SIGKILL");
-	t.after(() => {
-		try {
-			end();
-		} catch {} // it has ended, as it should
-	});
+for (const [name, theirs] of [
+	["a clean worktree", {}], ["one with someone's changes", { "draft.md": "not committed", "c.txt": "edited" }],
+] as [string, Record<string, string>][])
+	test(`a host that died during a merge into ${name}: that merge ends, and the plan is merged once`, async (t) => {
+		const { repo, demo, at, go, plan, warnings } = setUp(t, { install_command: null });
+		commit(demo, { "c.txt": "c" });
+		await go(start);
+		commit(plan().worktree!, { "a.txt": "plan 1", "b.txt": "b" });
+		git(repo, "config", "merge.autoStash", "true"); // someone's changes stay where they are, all the same
+		write(demo, theirs);
+		const before = git(demo, "status", "--porcelain");
+		const pid = path.join(makeTmp(t), "pid");
+		write(repo, { ".git/hooks/pre-merge-commit": `#!/bin/bash\n[ -e ${pid} ] && exit 0\necho $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; exec sleep 60\n` });
+		fs.chmodSync(path.join(repo, ".git/hooks/pre-merge-commit"), 0o755);
+		await crash(merge, at, pid);
+		const hook = Number(fs.readFileSync(pid, "utf8"));
+		assert.ok(hook > 1);
+		const end = () => process.kill(hook, "SIGKILL");
+		t.after(() => {
+			try {
+				end();
+			} catch {} // it has ended, as it should
+		});
 
-	assert.deepEqual(await go(merge), { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
-	assert.throws(end, { code: "ESRCH" });
-	assert.deepEqual([git(repo, "rev-list", "--count", "--merges", "demo"), git(demo, "status", "--porcelain"), warnings], ["1", "", []]);
-	assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
-});
+		assert.deepEqual(await go(merge), merged(repo));
+		assert.throws(end, { code: "ESRCH" });
+		assert.deepEqual([git(repo, "rev-list", "--count", "--merges", "demo"), git(demo, "status", "--porcelain"), warnings], ["1", before, []]);
+		for (const [file, text] of Object.entries(theirs)) assert.equal(fs.readFileSync(path.join(demo, file), "utf8"), text);
+		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+	});
 
 test("a host that died together with git, which was writing a merge's files: the plan is merged", async (t) => {
 	const { repo, demo, at, go, plan } = setUp(t, { install_command: null });

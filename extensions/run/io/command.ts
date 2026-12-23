@@ -6,7 +6,7 @@ import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
 import type { Time } from "../core/state.ts";
 import { readJson, writeJson } from "./dir.ts";
 import { bootId, isAlive, isThisBoot, type Proc } from "./lease.ts";
-import { putBack } from "./tree.ts";
+import { type PutBack, putBack } from "./tree.ts";
 
 export type Jobs = Pick<JobTable, "start" | "wait" | "stop">;
 export type CommandRun = {
@@ -21,7 +21,7 @@ export type CommandRun = {
  * `running-…/running.json`, there from before a command starts until what it changed is put back. Its
  * process is the host that runs the command. Next to it, `group` holds the command's process group.
  */
-export type Running = Proc & { started: Time; worktree: string; put_back: boolean };
+export type Running = Proc & { started: Time; worktree: string; put_back: PutBack };
 
 const [RUNNING, GROUP] = ["running.json", "group"];
 const PIECE_MS = 30_000;
@@ -37,7 +37,7 @@ export async function runCommand(
 		env: Record<string, string>; // over this process's own
 		log: string;
 		limit_min: number;
-		put_back?: boolean; // `cwd` is a clean worktree, and what the command changes in it is undone
+		put_back?: PutBack; // in the worktree `cwd`
 		signal?: AbortSignal;
 		jobs?: Jobs; // for tests
 	},
@@ -74,7 +74,7 @@ export async function runCommand(
 		};
 	} finally {
 		try {
-			if (put_back) putBack(cwd); // before the folder goes: after a crash it is what tells `endLeftovers`
+			if (put_back) putBack(cwd, put_back); // before the folder goes: after a crash it is what tells `endLeftovers`
 		} finally {
 			fs.rmSync(folder, { recursive: true, force: true }); // also when that failed: from now on someone may be editing
 		}
@@ -83,7 +83,7 @@ export async function runCommand(
 
 /**
  * Cleans up after hosts that died while a command ran in this worktree: ends the command, and puts
- * back what it changed in a clean worktree. Other changes stay, because they are someone's work.
+ * back what its record says. Other changes stay, because they are someone's work.
  * `folder`: where the logs go. `put_back`: false where someone may be editing. Then the command only
  * ends, and nobody puts it back later. To be called before a worktree is used again.
  */
@@ -99,8 +99,10 @@ export async function endLeftovers(folder: string, worktree: string, put_back: b
 		const group = fs.existsSync(path.join(own, GROUP)) ? Number(fs.readFileSync(path.join(own, GROUP), "utf8")) : 0;
 		if (group > 1 && isStillOurs(group, left)) await endGroup(group); // 0 and 1 are not a group but many processes
 	}
+	const recorded = leftovers.map(({ left }) => left.put_back);
+	const what = recorded.includes(true) || (recorded.includes("staged") && "staged");
 	try {
-		if (put_back && leftovers.some(({ left }) => left.put_back)) putBack(worktree);
+		if (put_back && what) putBack(worktree, what);
 	} finally {
 		for (const { own } of leftovers) fs.rmSync(own, { recursive: true, force: true });
 	}
