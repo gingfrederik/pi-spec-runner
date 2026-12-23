@@ -25,7 +25,7 @@ const RUNNING_TAIL_LINES = 5;
 const TAIL_READ_BYTES = 64 * 1024;
 const GROUP_POLL_MS = 50;
 
-function tailOf(log: string, lineCount: number): string {
+export function tailOf(log: string, lineCount: number): string {
 	let text: string;
 	let cutMidLine = false;
 	try {

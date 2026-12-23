@@ -1,0 +1,206 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { test } from "node:test";
+import type { StepReport } from "../core/state.ts";
+import { readJson } from "../io/dir.ts";
+import { StepSession, type StepState } from "../step/session.ts";
+import { aDraft, commit, git, makeStep, makeTmp } from "./repo.ts";
+
+const who = (session_id = "s1") => ({ session_id, session_file: `/x/${session_id}.jsonl` });
+const open = (s: ReturnType<typeof makeStep>, id?: string) => new StepSession(s.dir.root, s.name, who(id));
+const stored = (s: ReturnType<typeof makeStep>) => readJson<StepReport>(s.dir.step(s.name).report);
+const saved = (s: ReturnType<typeof makeStep>) => readJson<StepState>(s.dir.step(s.name).state)!;
+const wrongStop = aDraft({ status: "stop", stop: { words: "the moon is full tonight", evidence: "seen" } });
+
+test("a good report is stored under the step's name", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	assert.deepEqual([step.reported, step.report(aDraft({ commits: [s.commit] })), step.reported], [false, null, true]);
+	assert.deepEqual(stored(s), { step: "p1-execute", ...aDraft({ commits: [s.commit] }) });
+});
+test("a report names the step that wrote it, also when the model names another one", (t) => {
+	const s = makeStep(t, "execute");
+	const sent = { ...aDraft(), step: "p1" };
+	assert.equal(open(s).report(sent), null);
+	assert.equal(stored(s)?.step, "p1-execute");
+});
+test("what says nothing does not get into the lists of a report", (t) => {
+	for (const x of [{}, { status: "stop", stop: { words: "the price is over 200 dollars", evidence: "250" } }] as const) {
+		const s = makeStep(t, "execute");
+		// Pi makes a list of a single value: "[]" arrives as ["[]"].
+		const sent = aDraft({ ...x, commits: ["[]"], decisions: ["None", "Kept the old name, none of the callers changes."], manual_checks: ["[]", ""] });
+		assert.equal(open(s).report(sent), null);
+		assert.deepEqual([stored(s)?.commits, stored(s)?.decisions, stored(s)?.manual_checks], [[], ["Kept the old name, none of the callers changes."], []]);
+	}
+});
+test("a stop of the spec is marked as one", (t) => {
+	const s = makeStep(t, "execute");
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	assert.equal(open(s).report(aDraft({ status: "stop", stop })), null);
+	assert.deepEqual(stored(s)?.stop, { ...stop, in_spec: true });
+});
+test("the fifth bad report is stored as failed", (t) => {
+	const s = makeStep(t, "review");
+	const step = open(s);
+	for (const n of [1, 2, 3, 4]) assert.match(step.report(aDraft())!, new RegExp(`^Refused \\(${n} of 5\\)[\\s\\S]*findings`));
+	assert.equal(stored(s), null);
+	assert.equal(step.report(aDraft()), null);
+	assert.equal(stored(s)?.status, "failed");
+	assert.match(stored(s)!.summary, /^Stored by spec-runner: [\s\S]*findings/);
+});
+test("three reminders, then a failed report", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	for (const n of [1, 2, 3]) assert.match(step.remind()!, new RegExp(`report_step[\\s\\S]*${n} of 3`));
+	assert.equal(step.remind(), null);
+	assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined]);
+});
+for (const [name, rest] of [
+	["refused five times", (s: StepSession) => { for (let i = 0; i < 4; i++) s.report(wrongStop); }],
+	["then calls that break the schema", (s: StepSession) => { for (let i = 0; i < 4; i++) s.refuse("no summary"); }],
+	["then silence", (s: StepSession) => { for (let i = 0; i < 4; i++) s.remind(); }],
+] as const) test(`a refused stop goes to the orchestrator: ${name}`, (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	assert.match(step.report(wrongStop)!, /not in the spec/);
+	rest(step);
+	assert.equal(stored(s)?.status, "stop");
+	assert.deepEqual(stored(s)?.stop, { ...wrongStop.stop, in_spec: false });
+});
+test("a stop in a call that nothing could check goes to the orchestrator", (t) => {
+	for (const [stop, kept] of [
+		[{ words: "the moon is full tonight", evidence: "seen" }, { words: "the moon is full tonight", evidence: "seen", in_spec: false }],
+		[{ words: "the price is over 200 dollars", evidence: "250" }, { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
+		[{ evidence: "250" }, { words: "", evidence: "250", in_spec: false }],
+		// Models write a nested object as a string, or its fields in another shape.
+		['{"words":"the price is over 200 dollars","evidence":"250"}', { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
+		['{"words":"the price is over 200 dollars","evid', { words: "", evidence: '{"words":"the price is over 200 dollars","evid', in_spec: false }],
+		["it costs 250", { words: "", evidence: "it costs 250", in_spec: false }],
+		["250", { words: "", evidence: "250", in_spec: false }],
+		[{ words: "the price is over 200 dollars", evidence: 250 }, { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
+		[{ words: "the price is over 200 dollars", evidence: ["a", "b"] }, { words: "the price is over 200 dollars", evidence: '["a","b"]', in_spec: true }],
+		[[{ words: "x", evidence: "250" }], { words: "", evidence: '[{"words":"x","evidence":"250"}]', in_spec: false }],
+	] as const) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no commits", { status: "stop", stop });
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", kept], JSON.stringify(stop));
+	}
+});
+test("a stop of the spec that the step may have dropped goes to the orchestrator", (t) => {
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const sent = { status: "stop", stop };
+	for (const [name, in_spec, rest] of [
+		["then silence", false, (s: StepSession) => { for (let i = 0; i < 4; i++) s.remind(); }],
+		["then other reports", false, (s: StepSession) => { for (let i = 0; i < 4; i++) s.refuse("no commits", { status: "done" }); }],
+		["then a stop without evidence", false, (s: StepSession) => { for (let i = 0; i < 4; i++) s.refuse("no commits", { status: "stop" }); }],
+		["and again after another report", true, (s: StepSession) => { for (const x of [{ status: "done" }, sent, { status: "done" }, sent]) s.refuse("no commits", x); }],
+	] as const) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		step.refuse("no commits", sent);
+		rest(step);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", { ...stop, in_spec }], name);
+	}
+});
+test("a stop in a call that Pi could not read goes to the orchestrator with the whole text", (t) => {
+	for (const text of ['{"status": "stop", "stop": {"evidence": "it says "250""}}', '"{\\"status\\":\\"stop\\"}"', "{'status': 'stop'}", '{status:"stop"']) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no JSON", text);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", { words: "", evidence: text, in_spec: false }], text);
+	}
+	for (const text of ['{"status": "failed", "summary": "no "stop" here"}', '{"summary": "the status: stopped "now""}', "{"]) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no JSON", text);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined], text);
+	}
+});
+test("a call that nothing could check and that says no stop with evidence ends as failed", (t) => {
+	for (const sent of [undefined, null, "stop", {}, { status: "stop" }, { status: "stop", stop: { words: "x", evidence: " " } },
+		{ status: "stop", stop: { words: "x", evidence: null } }, { status: "stop", stop: " " }, { status: "stop", stop: "null" }, { status: "stop", stop: '{"words":"x"}' },
+		{ status: "failed", stop: { words: "x", evidence: "250" } }]) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no commits", sent);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined], JSON.stringify(sent));
+	}
+});
+test("a stop is stored also when the spec cannot be read", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	fs.rmSync(s.dir.spec);
+	for (let i = 0; i < 5; i++) step.refuse("no spec", wrongStop);
+	assert.deepEqual(stored(s)?.stop, { ...wrongStop.stop, in_spec: false });
+});
+test("a stop without evidence is no stop", (t) => {
+	for (const evidence of ["", "null", "N/A"]) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.report(aDraft({ status: "stop", stop: { words: "the price is over 200 dollars", evidence } }));
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined], evidence);
+	}
+});
+test("after a refused stop the step can still finish", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	step.report(wrongStop);
+	assert.equal(step.report(aDraft()), null);
+	assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["done", undefined]);
+});
+test("a reopened session goes on with its counts, another one starts anew", (t) => {
+	const s = makeStep(t, "review");
+	const first = open(s);
+	first.report(aDraft());
+	first.remind();
+	first.seen({ busy: true, tools: [{ id: "1", name: "bash", since: "x" }] });
+	const { start } = first.state;
+	commit(s.repo, { "by-review.txt": "x" });
+	const again = open(s).state;
+	assert.deepEqual([again.refusals, again.reminders, again.busy, again.tools, again.start], [1, 1, false, [], start]);
+	const other = open(s, "s2").state;
+	assert.deepEqual([other.refusals, other.reminders, other.session_file, other.start], [0, 0, "/x/s2.jsonl", start]);
+});
+test("a reopened session that only talks still says what was wrong with its last report", (t) => {
+	const s = makeStep(t, "review");
+	open(s).report(aDraft());
+	const again = open(s);
+	for (let i = 0; i < 4; i++) again.remind();
+	assert.match(stored(s)!.summary, /^Stored by spec-runner: the session stopped[\s\S]*findings: list what you found/);
+	const other = open(s, "s2");
+	for (let i = 0; i < 4; i++) other.remind();
+	assert.doesNotMatch(stored(s)!.summary, /findings/);
+});
+test("the state file has the last event, and streaming does not write it each time", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	step.seen({ busy: true });
+	assert.equal(saved(s).busy, true);
+	step.seen({ error: "x" }, true);
+	assert.equal(saved(s).error, null);
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 11_000 });
+	step.seen({}, true);
+	assert.deepEqual([saved(s).error, saved(s).at], ["x", new Date().toISOString()]);
+});
+test("a step works in its plan's worktree and lane, an audit in the integration worktree", (t) => {
+	const s = makeStep(t, "execute", { lane: 1, setup: { env: { A: "1" }, lane_env: [{}, { B: "2" }] } });
+	const { worktree, branch, env, base } = open(s).place();
+	assert.deepEqual([worktree, branch, env, base], [s.repo, "demo-1-a", { A: "1", B: "2" }, "refs/heads/demo"]);
+	const a = makeStep(t, "audit");
+	const audit = open(a).place();
+	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, a.run.base_commit]);
+});
+for (const [kind, branch] of [["execute", "demo-1-a"], ["audit", "demo"]] as const) test(`a report is refused off the branch of the step: ${kind}`, (t) => {
+	const s = makeStep(t, kind);
+	const step = open(s);
+	git(s.repo, "switch", "-q", "-c", "feature/x");
+	assert.match(step.report(aDraft({ status: "blocked" }))!, new RegExp(`on feature/x, not on ${branch}`));
+	git(s.repo, "switch", "-q", branch);
+	assert.equal(step.report(aDraft({ status: "blocked" })), null);
+});
+test("a run or a step that is not there", (t) => {
+	const s = makeStep(t, "execute");
+	assert.throws(() => new StepSession(s.dir.root, "p9-plan", who()), /p9-plan/);
+	assert.throws(() => new StepSession(makeTmp(t), "p1-plan", who()), /p1-plan/);
+});

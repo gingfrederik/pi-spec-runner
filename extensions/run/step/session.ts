@@ -1,0 +1,177 @@
+/** A step's session as files: its refusals and reminders, its report, and a state that the engine reads. */
+import fs from "node:fs";
+import { stepOf } from "../core/plans.ts";
+import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
+import { inSpec } from "../core/stop.ts";
+import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.ts";
+import { branchRef } from "../io/git.ts";
+import { laneEnv } from "../io/launch.ts";
+import { liveSubagents } from "../io/subagents.ts";
+import { checkReport, type Draft, SAYS_NOTHING, type Snapshot, snapshot } from "./report.ts";
+
+export const MAX_REFUSALS = 5;
+export const MAX_REMINDERS = 3;
+const MINOR_MS = 10_000;
+
+/** `steps/<step>/state.json`: written by the step's session, read by the engine. */
+export type StepState = {
+	session_id: string;
+	session_file: string | null;
+	at: Time; // of the last event
+	busy: boolean; // from the start of a turn until the session settles
+	tools: { id: string; name: string; since: Time }[]; // running now
+	ending: "completed" | "aborted" | "error" | null; // of the last turn; null before the first ended
+	error: string | null; // the last response's error message
+	refusals: number;
+	problems: string | null; // why the last refused report was refused
+	reminders: number;
+	refused_stop: { words: string; evidence: string } | null; // the last one that said what it saw
+	start: Snapshot; // the worktree when the step first began
+};
+
+export class StepSession {
+	readonly dir: RunDir;
+	readonly name: string;
+	state: StepState;
+	private saved = 0; // when the state file was written
+
+	/** Throws when the run or the step is not there. */
+	constructor(root: string, name: string, who: Pick<StepState, "session_id" | "session_file">) {
+		this.dir = runDir(root);
+		this.name = name;
+		const { worktree } = this.place();
+		const old = readJson<StepState>(this.dir.step(name).state);
+		const fresh = { ending: null, error: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
+		this.state = {
+			...(old?.session_id === who.session_id ? old : { ...fresh, start: old?.start ?? snapshot(worktree) }),
+			...who, at: "", busy: false, tools: [],
+		};
+		this.seen();
+	}
+
+	/** Read anew each time. base: what the engine's checks compare with. */
+	place(): { run: RunState; step: Step; plan: Plan | null; worktree: string; branch: string; env: Record<string, string>; base: string } {
+		const run = loadState(this.dir);
+		const found = run && stepOf(run, this.name);
+		if (!found) throw new Error(`there is no step ${this.name} in ${this.dir.state}`);
+		const { step, plan } = found;
+		const { worktree, branch } = plan ?? { worktree: run.integration_worktree, branch: run.slug };
+		if (!worktree || !branch) throw new Error(`the plan of ${this.name} has no worktree`);
+		return { run, step, plan, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base: plan ? branchRef(run.slug) : run.base_commit };
+	}
+
+	/** `report.json` is there: the step is over. */
+	get reported(): boolean {
+		return fs.existsSync(this.dir.step(this.name).report);
+	}
+
+	/** The engine ended the step itself, for example after it had reopened it twice. */
+	get givenUp(): boolean {
+		return !this.reported && this.place().step.ended !== null;
+	}
+
+	/** Null: stored, the step is over. Otherwise the text for the model. The same holds for `refuse` and `remind`. */
+	report(draft: Draft): string | null {
+		const { step, plan, worktree, branch } = this.place();
+		const open = plan?.findings.filter((f) => !f.answer) ?? [];
+		const spec = fs.readFileSync(this.dir.spec, "utf8");
+		const subagents = liveSubagents(this.state.session_id);
+		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, subagents, spec });
+		if (problems.length) return this.refuse(problems.join("\n"), draft);
+		const { stop, ...rest } = report;
+		this.store(rest.status === "stop" && stop ? { ...rest, stop: { ...stop, in_spec: true } } : rest);
+		return null;
+	}
+
+	/** sent: what the model sent. It can be anything when it broke the schema, and is a text when it was no JSON. */
+	refuse(why: string, sent?: unknown): string | null {
+		const stop = stopIn(sent);
+		// Whatever the step does next, the orchestrator has to hear of a stop.
+		this.seen({ refusals: this.state.refusals + 1, problems: why, refused_stop: stop ?? this.state.refused_stop });
+		const { refusals } = this.state;
+		if (refusals < MAX_REFUSALS) return `Refused (${refusals} of ${MAX_REFUSALS}). Fix this and call report_step again:\n${why}`;
+		return this.giveUp(`${refusals} reports were refused.`, stop !== null);
+	}
+
+	remind(): string | null {
+		if (this.state.reminders >= MAX_REMINDERS) return this.giveUp(`the session stopped without a report, also after ${MAX_REMINDERS} reminders.`);
+		this.seen({ reminders: this.state.reminders + 1 });
+		return (
+			"You stopped without a report. Finish the step, then call `report_step`. If you cannot finish it, report `blocked` or `failed` " +
+			`and say why. (Reminder ${this.state.reminders} of ${MAX_REMINDERS})`
+		);
+	}
+
+	/** Something happened. `minor`: saved at most every 10 s. */
+	seen(change: Partial<StepState> = {}, minor = false): void {
+		const now = Date.now();
+		Object.assign(this.state, change, { at: new Date(now).toISOString() });
+		if (minor && now - this.saved < MINOR_MS) return;
+		this.saved = now;
+		writeJson(this.dir.step(this.name).state, this.state);
+	}
+
+	/**
+	 * Only `failed`, or the stop that the model reported: any other status would say something that code
+	 * cannot know. stands: the stop is the last thing that the model said. One that it may have dropped
+	 * does not halt the run by itself, also with words of the spec: the orchestrator looks at it.
+	 */
+	private giveUp(why: string, stands = false): null {
+		const { refused_stop: stop, problems } = this.state;
+		this.store({
+			status: stop ? "stop" : "failed",
+			summary: `Stored by spec-runner: ${why}${problems ? ` What was wrong with the last one it sent:\n${problems}` : ""}`,
+			commits: [],
+			decisions: [],
+			manual_checks: [],
+			notes: "",
+			...(stop && { stop: { ...stop, in_spec: stands && this.hasWords(stop.words) } }),
+		});
+		return null;
+	}
+
+	/** Of a call that broke the schema nobody has looked at the words. Unknown counts as no: then the orchestrator looks. */
+	private hasWords(words: string): boolean {
+		try {
+			return inSpec(words, fs.readFileSync(this.dir.spec, "utf8"));
+		} catch {
+			return false;
+		}
+	}
+
+	private store(report: Omit<StepReport, "step">): void {
+		writeJson(this.dir.step(this.name).report, { ...report, step: this.name } satisfies StepReport); // last: the model can send a `step` too
+	}
+}
+
+/** In a text that is no JSON, whatever the quotes are and however they are escaped. */
+const SAYS_STOP = /\bstatus["'\\]*\s*:\s*["'\\]*stop\b/;
+
+/**
+ * The stop in what the model sent, when it says what it saw. Models also write the object as a string,
+ * or a field in another shape. What cannot be read as one is all evidence: the orchestrator looks at it.
+ */
+function stopIn(sent: unknown): StepState["refused_stop"] {
+	if (typeof sent === "string") return SAYS_STOP.test(sent) ? { words: "", evidence: sent } : null;
+	const { status, stop } = (sent ?? {}) as { status?: unknown; stop?: unknown };
+	if (status !== "stop") return null;
+	const said = typeof stop === "string" ? parsed(stop) : stop;
+	const isObject = typeof said === "object" && said !== null && !Array.isArray(said);
+	const { words, evidence } = (isObject ? said : { evidence: said }) as { words?: unknown; evidence?: unknown };
+	const saw = asText(evidence);
+	return SAYS_NOTHING.test(saw) ? null : { words: asText(words), evidence: saw };
+}
+
+/** The text itself when it is no JSON. */
+function parsed(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return text;
+	}
+}
+
+function asText(value: unknown): string {
+	if (typeof value === "string") return value;
+	return value === undefined || value === null ? "" : JSON.stringify(value);
+}
