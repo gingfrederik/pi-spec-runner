@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { defaultRun } from "../../worktree/fill.ts";
+import type { RunState, Setup } from "../core/state.ts";
+import { readJson, runDir, writeJson } from "../io/dir.ts";
+import { contractText, launchStep, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { bootId } from "../io/lease.ts";
+import { type Multiplexer, multiplexer } from "../io/mux.ts";
+import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
+
+const template = "Step `{{STEP}}`. {{ROLE}}\nAsk {{ORCHESTRATOR}}, {{ORCHESTRATOR}}.\n";
+const values = { STEP: "p1-plan", ROLE: "a/b & c \\1 $& $x `y` {{STEP}} 's' \"q\"", ORCHESTRATOR: "demo-orchestrator" };
+
+/** A step to launch, with stubs for the programs its launch file runs and a multiplexer that only records. */
+function setUp(t: T, run: Partial<RunState> = {}, setup: Partial<Setup> = {}) {
+	const tmp = makeTmp(t);
+	const bin = path.join(tmp, "a bin");
+	const seen = path.join(tmp, "pi.json");
+	const record = `{ args: process.argv.slice(2), env: process.env, cwd: process.cwd() }`;
+	write(bin, {
+		pi: `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify(${record}));\nprocess.exit(3);\n`,
+		tmux: `#!/bin/bash\n[ "$*" = 'display-message -p -t %1 #{window_id}' ] && echo @7\n`,
+		sleep: "#!/bin/bash\n",
+	});
+	for (const name of fs.readdirSync(bin)) fs.chmodSync(path.join(bin, name), 0o755);
+	const cwd = path.join(tmp, "work tree");
+	fs.mkdirSync(cwd);
+
+	const base = aRun("/r", run);
+	const dir = runDir(path.join(tmp, "run dir"));
+	const files = dir.step("p1-plan");
+	const launch: StepLaunch = { step: "p1-plan", session_id: "s-1", cwd, lane: 0, contract: "the contract", prompt: "go", env: {} };
+	const calls: string[][] = [];
+	const gone: string[] = []; // the windows that are closed
+	const mux = {
+		open: async (...args: string[]) => (calls.push(["open", ...args]), "@7"),
+		close: async (handle: string) => void calls.push(["close", handle]),
+		alive: async (handle: string) => !gone.includes(handle),
+	} as unknown as Multiplexer;
+	return {
+		bin, seen, dir, files, launch, calls, gone,
+		run: { ...base, setup: { ...base.setup!, ...setup } },
+		tools: { mux, agent_dir: "/agent", PATH: `${bin}:/usr/bin:/bin`, wait_ms: 1 },
+		start: () => spawnSync("/bin/bash", [files.launch], {
+			env: { PATH: "/usr/bin:/bin", OSC7577_TOKEN: "secret", TMUX_PANE: "%1", REX_BLOCK: "block:b" },
+		}).stdout.toString(),
+		pi: () => readJson<{ args: string[]; env: Record<string, string>; cwd: string }>(seen),
+	};
+}
+
+test("the contract takes its values literally, and lists the references", () => {
+	const filled = `Step \`p1-plan\`. ${values.ROLE}\nAsk demo-orchestrator, demo-orchestrator.\n`;
+	assert.equal(contractText(template, values, []), filled);
+	const text = contractText(template, values, [{ path: "/r/references/a.png", about: "the home page" }]);
+	assert.ok(text.startsWith(filled) && text.includes("\n- `/r/references/a.png`: the home page\n"));
+	assert.throws(() => contractText(template, { STEP: "x", ROLE: "y" }, []), /ORCHESTRATOR/);
+});
+
+test("a step's session gets its arguments and environment byte for byte", async (t) => {
+	const prompt = "it's \"$HOME\" `x`\na b";
+	const s = setUp(t, {}, { env: { A: "1", B: "1", C: "1" }, lane_env: [{}, { B: "two words", C: "2" }], pi_flags: ["-e", "/x y"] });
+	const handle = await launchStep(s.run, s.dir, { ...s.launch, prompt, lane: 1, env: { C: "3" } }, s.tools);
+	assert.equal(handle, "@7");
+	assert.deepEqual(s.calls, [["open", "tmux", "demo", "p1-plan", s.launch.cwd, s.files.launch]]);
+	assert.equal(fs.readFileSync(s.files.contract, "utf8"), "the contract");
+	assert.match(s.start(), /\[pi exited\]/);
+	const { args, env, cwd } = s.pi()!;
+	assert.deepEqual(args, [
+		"--session-id", "s-1", "--model", "a/b", "--thinking", "high", "--approve", "-e", "/x y",
+		"--append-system-prompt", s.files.contract, "-n", "demo p1-plan", prompt,
+	]);
+	assert.equal(cwd, s.launch.cwd);
+	const expected = {
+		PATH: s.tools.PATH, PI_INTERCOM_ASK_TIMEOUT_MS: "1800000", PI_HIDE_STATUS: "1", PI_PROGRAM_STATUS: "0",
+		PI_AUTO_RESUME_PAUSE_DIR: "/agent/state/spec-runner-paused", A: "1", B: "two words", C: "3", OSC7577_TOKEN: undefined,
+	};
+	assert.deepEqual(Object.fromEntries(Object.keys(expected).map((key) => [key, env[key]])), expected);
+});
+
+test("the session is trusted only when the owner's was, and the repo can replace PATH", async (t) => {
+	const s = setUp(t, { trust: false });
+	const PATH = `${s.tools.PATH}:/own`;
+	s.run.setup.env = { PATH };
+	await launchStep(s.run, s.dir, s.launch, s.tools);
+	s.start();
+	const { args, env } = s.pi()!;
+	assert.deepEqual([args.includes("--no-approve"), args.includes("--approve"), env.PATH], [true, false, PATH]);
+});
+
+for (const [mux, handle] of [["tmux", "@7"], ["rex", "block:b"]] as const)
+	test(`${mux}: the launch file records its window and how pi ended`, async (t) => {
+		const s = setUp(t, { mux });
+		await launchStep(s.run, s.dir, s.launch, s.tools);
+		s.start();
+		const { pid, ...rest } = readJson<StepProcess>(s.files.process)!;
+		assert.ok(pid > 0);
+		assert.deepEqual(rest, { boot_id: bootId(), session_id: "s-1", handle, exit_code: 3 });
+	});
+
+test("a worktree that vanished: pi does not run elsewhere, and the window stays open", async (t) => {
+	const s = setUp(t);
+	await launchStep(s.run, s.dir, s.launch, s.tools);
+	fs.rmSync(s.launch.cwd, { recursive: true });
+	assert.match(s.start(), /\[pi exited\]/);
+	assert.equal(s.pi(), null);
+	assert.equal(readJson<StepProcess>(s.files.process)!.exit_code, 1);
+});
+
+test("a launch file runs once: a tab that is restored starts no second session", async (t) => {
+	const s = setUp(t);
+	await launchStep(s.run, s.dir, s.launch, s.tools);
+	s.start();
+	fs.rmSync(s.seen);
+	assert.equal(s.start(), "");
+	assert.equal(s.pi(), null);
+});
+
+test("nothing opens without the worktree or for a lane the run does not have", async (t) => {
+	const s = setUp(t);
+	await assert.rejects(launchStep(s.run, s.dir, { ...s.launch, cwd: "/no/such" }, s.tools), /\/no\/such/);
+	await assert.rejects(launchStep(s.run, s.dir, { ...s.launch, lane: 1 }, s.tools), /lane 1/);
+	assert.deepEqual([s.calls, fs.existsSync(s.files.launch)], [[], false]);
+});
+
+const open3 = (): StepProcess => ({ pid: process.pid, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
+
+for (const [name, change, does, handle, gone] of [
+	["the same session runs already", {}, [], "@3"],
+	["its window was closed, and the shell in it still lives for a moment", {}, ["open"], "@7", "@3"],
+	["its pi has exited", { exit_code: 1 }, ["close @3", "open"], "@7"],
+	["another session of the step is open", { session_id: "s-0" }, ["close @3", "open"], "@7"],
+	["the window is from an earlier boot", { boot_id: "earlier" }, ["open"], "@7"],
+] as [string, Partial<StepProcess>, string[], string, string?][])
+	test(`launching again: ${name}`, async (t) => {
+		const s = setUp(t);
+		if (gone) s.gone.push(gone);
+		writeJson(s.files.process, { ...open3(), ...change });
+		assert.equal(await launchStep(s.run, s.dir, s.launch, s.tools), handle);
+		assert.deepEqual(s.calls.map(([what, arg]) => (what === "close" ? `close ${arg}` : what)), does);
+	});
+
+test("an open that fails although the window runs is no failure; otherwise nothing can start later", async (t) => {
+	const s = setUp(t);
+	const late = async () => {
+		writeJson(s.files.process, open3());
+		throw new Error("timeout");
+	};
+	assert.equal(await launchStep(s.run, s.dir, s.launch, { ...s.tools, mux: { ...s.tools.mux, open: late } }), "@3");
+	const never = async () => {
+		throw new Error("timeout");
+	};
+	const second = launchStep(s.run, s.dir, { ...s.launch, session_id: "s-2" }, { ...s.tools, mux: { ...s.tools.mux, open: never } });
+	await assert.rejects(second, /timeout/);
+	assert.equal(fs.existsSync(s.files.launch), false);
+});
+
+const noTmux = spawnSync("tmux", ["-V"]).status !== 0 && "no tmux";
+test("real tmux: the recorded window is the one that was opened", { skip: noTmux }, async (t) => {
+	const s = setUp(t);
+	for (const name of ["tmux", "sleep"]) fs.rmSync(path.join(s.bin, name));
+	const own = ownTmux(t);
+	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
+	const handle = await launchStep(s.run, s.dir, s.launch, { ...s.tools, mux, PATH: `${s.bin}:${process.env.PATH}` });
+	let text = "";
+	for (let i = 0; i < 50 && !text.includes("[pi exited]"); i++) {
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		text = await mux.tail(handle);
+	}
+	assert.match(text, /\[pi exited\]/);
+	const { exit_code, handle: recorded } = readJson<StepProcess>(s.files.process)!;
+	assert.deepEqual([exit_code, recorded], [3, handle]);
+});

@@ -1,0 +1,284 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { type FillLine, NO_PARENT } from "../../worktree/fill.ts";
+import { apply } from "../core/apply.ts";
+import { newPlan } from "../core/plans.ts";
+import type { Check, Setup } from "../core/state.ts";
+import { runDir } from "../io/dir.ts";
+import { openIntegration } from "../io/git.ts";
+import { doWork, isWarm, type RepoWork, type WorkContext, type WorkEvent } from "../io/work.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+
+const cloned = (entry: string): FillLine => ({ entry, status: "cloned", detail: "from /r" });
+
+for (const [name, command, lines, warm] of [
+	["npm ci with its folder cloned", "npm ci --no-audit", [cloned("node_modules")], true],
+	["another entry has no parent folder here", "npm ci", [cloned("node_modules"), { entry: "x/y", status: "skipped", detail: NO_PARENT }], true],
+	["another entry was not cloned", "npm ci", [cloned("node_modules"), { entry: "x", status: "unfilled", detail: "aborted" }], false],
+	["the folder was there already", "npm ci", [{ entry: "node_modules", status: "kept", detail: "already present" }], false],
+	["only another folder was cloned", "npm ci", [cloned("app/node_modules")], false],
+	["a command that does more", "npm ci && npm run build", [cloned("node_modules")], false],
+	["a flag that names another folder", "npm ci --prefix=app", [cloned("node_modules")], false],
+	["another tool", "bundle install", [cloned("node_modules")], false],
+	["nothing was cloned", "npm ci", [], false],
+] as [string, string, FillLine[], boolean][])
+	test(`warm: ${name}`, () => assert.equal(isWarm({ includeFile: null, lines }, command), warm));
+
+/** A run with one plan, `core`, in a repository of its own. Its commands note where and with what they ran. */
+function setUp(t: T, setup: Partial<Setup> = {}) {
+	const repo = makeRepo(t);
+	const tmp = makeTmp(t);
+	const notes = path.join(tmp, "notes");
+	const say = (what: string) => `echo "${what} $(basename "$PWD") [$LANE]" >> ${notes}`;
+	const check: Check = { name: "test", source: "AGENTS.md", command: say("test"), paths: [], fresh: false, timeout_min: 1 };
+	const run = aRun(repo, {
+		...openIntegration(repo, "demo", "main"),
+		plans: [newPlan(1, "split", { slug: "core", scope: "core", depends_on: [], paths: [], stop_point: null })],
+		setup: { install_command: say("install"), checks: [check], env: { LANE: "0" }, lane_env: [{}, { LANE: "1" }], pi_flags: [], ...setup },
+	});
+	const warnings: string[] = [];
+	const at: WorkContext = { run, dir: runDir(path.join(tmp, "run")), warn: (text) => warnings.push(text) };
+	return {
+		repo, at, warnings,
+		demo: run.integration_worktree,
+		plan: () => at.run.plans[0],
+		list: () => (fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim().split("\n") : []),
+		/** As the host will: the work is recorded, done, and its result applied. */
+		async go(work: RepoWork): Promise<WorkEvent> {
+			at.run = apply(at.run, { at: "2026-01-01T00:00:00Z", type: "intended", work, session_id: null });
+			const event = await doWork(work, at);
+			at.run = apply(at.run, { at: "2026-01-01T00:00:00Z", ...event });
+			return event;
+		},
+	};
+}
+
+const oks = (event: WorkEvent) => ("results" in event ? event.results.map((r) => [r.check, r.ok]) : event);
+const reason = (event: WorkEvent) => ("reason" in event ? event.reason : "");
+const start: RepoWork = { do: "start_plan", plan: 1, lane: 0 };
+const merge: RepoWork = { do: "merge", plan: 1 };
+
+test("a plan goes from the baseline to its merge, and the same content is checked once", async (t) => {
+	const { repo, at, go, list, warnings, plan } = setUp(t);
+	assert.deepEqual(oks(await go({ do: "baseline" })), [["test", true]]);
+	assert.deepEqual(await go(start), {
+		type: "plan_started", plan: 1, branch: "demo-1-core", worktree: path.join(repo, ".worktrees/demo-1-core"),
+	});
+	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "start" })), [["test", true]]);
+	assert.deepEqual(list(), ["install demo [0]", "test demo [0]", "install demo-1-core [0]"]);
+	commit(plan().worktree!, { "b.txt": "b" });
+	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
+	const merged = await go(merge);
+	assert.deepEqual(merged, { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+	assert.deepEqual([plan().status, list().slice(3), warnings], ["merged", ["test demo-1-core [0]"], []]);
+	assert.equal(fs.existsSync(path.join(repo, ".worktrees/demo-1-core")), false);
+	assert.deepEqual(oks(await doWork({ do: "baseline" }, at)), [["test", true]]); // the merge has the plan's content
+	assert.equal(list().filter((line) => line.startsWith("test")).length, 2);
+});
+
+test("the second lane's variables reach its install command and its checks", async (t) => {
+	const { go, list } = setUp(t);
+	await go({ ...start, lane: 1 });
+	await go({ do: "verify", plan: 1, stage: "start" });
+	assert.deepEqual(list(), ["install demo-1-core [1]", "test demo-1-core [1]"]);
+});
+
+test("an install command that fails ends the baseline, or the start of a plan", async (t) => {
+	const { go } = setUp(t, { install_command: "echo no network; exit 7" });
+	const baseline = await go({ do: "baseline" });
+	assert.equal(baseline.type, "baseline_failed");
+	assert.match(reason(baseline), /exit 7.*no network/s);
+	const started = await go(start);
+	assert.deepEqual([started.type, "leftover" in started && started.leftover], ["start_failed", false]);
+	assert.match(reason(started), /exit 7/);
+});
+
+test("a branch with commits of an earlier attempt is reported as such", async (t) => {
+	const { repo, go } = setUp(t);
+	git(repo, "switch", "-q", "-c", "demo-1-core", "demo");
+	commit(repo, { "b.txt": "b" });
+	git(repo, "switch", "-q", "main");
+	const started = await go(start);
+	assert.deepEqual([started.type, "leftover" in started && started.leftover], ["start_failed", true]);
+});
+
+for (const [file, again] of [
+	["package-lock.json", true], ["patches/x.patch", true], ["app/yarn.lock", true], ["src/patches.ts", false],
+] as const)
+	test(`after a merge of ${file} the integration worktree is ${again ? "" : "not "}installed again`, async (t) => {
+		const { go, list, plan } = setUp(t);
+		await go(start);
+		commit(plan().worktree!, { [file]: "x" });
+		assert.equal((await go(merge)).type, "merged");
+		assert.equal(list().includes("install demo [0]"), again);
+	});
+
+test("an install command that rewrites a tracked file does not stand in the way of a merge", async (t) => {
+	const { demo, go, plan } = setUp(t, { install_command: "echo rewritten > a.txt" });
+	await go({ do: "baseline" });
+	await go(start);
+	assert.equal(git(plan().worktree!, "status", "--porcelain"), "");
+	commit(plan().worktree!, { "a.txt": "plan 1" });
+	assert.equal((await go(merge)).type, "merged");
+	assert.equal(fs.readFileSync(path.join(demo, "a.txt"), "utf8"), "plan 1");
+});
+
+test("a merge stays a merge when what follows it fails", async (t) => {
+	const { repo, at, go, plan, warnings } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "package-lock.json": "{}" });
+	git(repo, "worktree", "lock", plan().worktree!);
+	at.run.setup!.install_command = "exit 7";
+	assert.equal((await go(merge)).type, "merged");
+	assert.equal(warnings.length, 2);
+	assert.match(warnings.join("\n"), /plan 1 is still there.*exit 7/s);
+});
+
+test("checks that cannot be done at all are red, not left out", async (t) => {
+	const { at, go } = setUp(t);
+	await go(start);
+	at.run.plans[0].lane = 5;
+	const checked = await go({ do: "verify", plan: 1, stage: "merge" });
+	assert.deepEqual(oks(checked), [["test", false]]);
+	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), /lane 5/);
+});
+
+test("an aborted work reports nothing", async (t) => {
+	const { at, go } = setUp(t);
+	at.signal = AbortSignal.abort();
+	for (const work of [{ do: "baseline" }, start] as RepoWork[]) await assert.rejects(go(work), { name: "AbortError" });
+});
+
+/** Does the work in a process of its own, as a host does, and kills that process once `file` is there. */
+async function crash(work: RepoWork, { run, dir }: WorkContext, file: string): Promise<void> {
+	const url = (name: string) => JSON.stringify(new URL(`../io/${name}.ts`, import.meta.url).href);
+	const script = `
+		import { runDir } from ${url("dir")};
+		import { doWork } from ${url("work")};
+		const { work, run, root } = JSON.parse(process.argv[1]);
+		await doWork(work, { run, dir: runDir(root), warn() {} });
+	`;
+	const args = ["--input-type=module", "-e", script, JSON.stringify({ work, run, root: dir.root })];
+	const host = spawn(process.execPath, args, { stdio: ["ignore", "inherit", "inherit"] });
+	while (!fs.existsSync(file)) {
+		assert.equal(host.exitCode, null, "the work ended before it reached the command");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	host.kill("SIGKILL");
+	await once(host, "exit");
+}
+
+for (const [name, work, which, at_work, event] of [
+	["a baseline's check", { do: "baseline" }, "check", "demo", "baseline_done"],
+	["a plan's install", start, "install", "demo-1-core", "plan_started"],
+	["a plan's check", { do: "verify", plan: 1, stage: "merge" }, "check", "demo-1-core", "checked"],
+	["the install after a merge", merge, "install", "demo", "merged"],
+] as [string, RepoWork, "check" | "install", string, WorkEvent["type"]][])
+	test(`a host that died during ${name}: the command ends, its changes go, and the work is done again`, async (t) => {
+		const { repo, at, go, plan } = setUp(t, { install_command: null });
+		if (work.do === "verify" || work.do === "merge") {
+			await go(start);
+			commit(plan().worktree!, { "package-lock.json": "{}" });
+		}
+		const tmp = makeTmp(t);
+		const [pid, seen] = [path.join(tmp, "pid"), path.join(tmp, "seen")];
+		// The first time it does not end. The second time it says whether the first one still runs, and what that left.
+		const command = `if [ -e ${pid} ]; then (kill -0 $(cat ${pid}) 2> /dev/null && echo runs; git status --porcelain) > ${seen}; exit 0; fi
+echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; sleep 60`;
+		const setup = at.run.setup!;
+		if (which === "install") setup.install_command = command;
+		else setup.checks[0].command = command;
+		await crash(work, at, pid);
+		t.after(() => {
+			try {
+				process.kill(-Number(fs.readFileSync(pid, "utf8")), "SIGKILL");
+			} catch {} // it has ended, as it should
+		});
+
+		const done = await doWork(work, at);
+		assert.deepEqual([done.type, "results" in done ? oks(done) : []], [event, which === "check" ? [["test", true]] : []]);
+		assert.equal(fs.readFileSync(seen, "utf8"), "");
+		assert.equal(git(path.join(repo, ".worktrees", at_work), "status", "--porcelain"), "");
+		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+	});
+
+const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+
+for (const [name, theirs] of [
+	["a clean worktree", {}], ["one with someone's changes", { "draft.md": "not committed", "c.txt": "edited" }],
+] as [string, Record<string, string>][])
+	test(`a host that died during a merge into ${name}: that merge ends, and the plan is merged once`, async (t) => {
+		const { repo, demo, at, go, plan, warnings } = setUp(t, { install_command: null });
+		commit(demo, { "c.txt": "c" });
+		await go(start);
+		commit(plan().worktree!, { "a.txt": "plan 1", "b.txt": "b" });
+		git(repo, "config", "merge.autoStash", "true"); // someone's changes stay where they are, all the same
+		write(demo, theirs);
+		const before = git(demo, "status", "--porcelain");
+		const pid = path.join(makeTmp(t), "pid");
+		write(repo, { ".git/hooks/pre-merge-commit": `#!/bin/bash\n[ -e ${pid} ] && exit 0\necho $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; exec sleep 60\n` });
+		fs.chmodSync(path.join(repo, ".git/hooks/pre-merge-commit"), 0o755);
+		await crash(merge, at, pid);
+		const hook = Number(fs.readFileSync(pid, "utf8"));
+		assert.ok(hook > 1);
+		const end = () => process.kill(hook, "SIGKILL");
+		t.after(() => {
+			try {
+				end();
+			} catch {} // it has ended, as it should
+		});
+
+		assert.deepEqual(await go(merge), merged(repo));
+		assert.throws(end, { code: "ESRCH" });
+		assert.deepEqual([git(repo, "rev-list", "--count", "--merges", "demo"), git(demo, "status", "--porcelain"), warnings], ["1", before, []]);
+		for (const [file, text] of Object.entries(theirs)) assert.equal(fs.readFileSync(path.join(demo, file), "utf8"), text);
+		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+	});
+
+test("a host that died together with git, which was writing a merge's files: the plan is merged", async (t) => {
+	const { repo, demo, at, go, plan } = setUp(t, { install_command: null });
+	await go(start);
+	commit(plan().worktree!, { "a.txt": "plan 1", "b.txt": "b" });
+	const began = path.join(makeTmp(t), "began");
+	// git runs this for every file it writes, and waits for it.
+	git(repo, "config", "filter.slow.smudge", `if [ -e ${began} ]; then cat; else touch ${began}; sleep 60; fi`);
+	write(repo, { ".git/info/attributes": "b.txt filter=slow\n" });
+	await crash(merge, at, began);
+	const [running] = fs.readdirSync(at.dir.verify).filter((file) => file.startsWith("running-"));
+	const group = Number(fs.readFileSync(path.join(at.dir.verify, running, "group"), "utf8"));
+	assert.ok(group > 1);
+	process.kill(-group, "SIGKILL"); // git cannot clean up
+	assert.ok(fs.existsSync(path.join(repo, ".git/worktrees/demo/index.lock")));
+	assert.notEqual(git(demo, "status", "--porcelain"), "");
+
+	assert.deepEqual(await go(merge), merged(repo));
+	assert.equal(git(demo, "status", "--porcelain"), "");
+});
+
+test("what someone changed in the integration worktree before the run stays", async (t) => {
+	const { demo, go } = setUp(t, { install_command: "echo x > a.txt" });
+	write(demo, { "draft.md": "not committed" });
+	assert.equal((await go({ do: "baseline" })).type, "baseline_done");
+	assert.equal(fs.readFileSync(path.join(demo, "draft.md"), "utf8"), "not committed");
+});
+
+test("a worktree cloned from another one is not installed again", async (t) => {
+	const { repo, demo, go, plan } = setUp(t, { install_command: "npm ci" });
+	const bin = makeTmp(t);
+	const calls = path.join(bin, "calls");
+	write(bin, { npm: `#!/bin/bash\nif [ "$2" = --dry-run ]; then echo 'up to date in 1s'; else echo "$*" >> ${calls}; fi\n` });
+	fs.chmodSync(path.join(bin, "npm"), 0o755);
+	const { PATH } = process.env;
+	t.after(() => void (process.env.PATH = PATH));
+	process.env.PATH = `${bin}:${PATH}`;
+	commit(repo, { "package-lock.json": "{}", ".worktreeinclude": "node_modules\n", ".gitignore": "node_modules/\n" });
+	write(repo, { "node_modules/x/index.js": "x" });
+	git(demo, "merge", "-q", "main");
+	assert.equal((await go(start)).type, "plan_started");
+	assert.ok(fs.existsSync(path.join(plan().worktree!, "node_modules/x/index.js")));
+	assert.equal(fs.existsSync(calls), false);
+});

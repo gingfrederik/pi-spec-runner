@@ -147,7 +147,7 @@ export function generateName(): string {
 	return `wt-${date}-${rand}`;
 }
 
-function branchExists(mainRoot: string, name: string): boolean {
+export function branchExists(mainRoot: string, name: string): boolean {
 	try {
 		runGit(["-C", mainRoot, "show-ref", "--verify", "--quiet", `refs/heads/${name}`]);
 		return true;

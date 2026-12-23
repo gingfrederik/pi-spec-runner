@@ -1,0 +1,275 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { newPlan } from "../core/plans.ts";
+import type { Plan, RunState } from "../core/state.ts";
+import { runDir } from "../io/dir.ts";
+import {
+	behind, branchOf, excludeWorktrees, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
+} from "../io/git.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+
+type Open = { branch: string; worktree: string };
+type WithPlans = { repo: string; run: RunState; worktrees: string[]; merge(plan: Pick<Plan, "n" | "slug">, signal?: AbortSignal): ReturnType<typeof mergePlan> };
+
+/** A run in a repository of its own, with an open worktree for the integration branch and for each plan. */
+function withPlans(t: T, ...slugs: string[]): WithPlans {
+	const repo = makeRepo(t);
+	const run = aRun(repo);
+	Object.assign(run, openIntegration(repo, run.slug, run.main_branch));
+	run.plans = slugs.map((slug, i) => {
+		const plan = newPlan(i + 1, "split", { slug, scope: slug, depends_on: [], paths: [], stop_point: null });
+		return { ...plan, status: "running", ...(openPlan(run, plan) as Open) };
+	});
+	const dir = runDir(makeTmp(t));
+	return { repo, run, worktrees: run.plans.map((p) => p.worktree!), merge: (plan, signal) => mergePlan(run, plan, { dir, signal }) };
+}
+
+test("the main branch is origin's, else main, else master", (t) => {
+	const repo = makeRepo(t);
+	assert.equal(mainBranch(repo), "main");
+	git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk");
+	assert.equal(mainBranch(repo), "trunk");
+	git(repo, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+	git(repo, "branch", "-m", "main", "master");
+	assert.equal(mainBranch(repo), "master");
+});
+
+test("worktrees are ignored without a commit on the main branch", (t) => {
+	const repo = makeRepo(t);
+	const head = git(repo, "rev-parse", "HEAD");
+	const exclude = path.join(repo, ".git/info/exclude");
+	write(repo, { ".git/info/exclude": "*.log" });
+	assert.deepEqual(openIntegration(repo, "demo", "main"), { integration_worktree: path.join(repo, ".worktrees/demo"), base_commit: head });
+	excludeWorktrees(repo);
+	assert.equal(fs.readFileSync(exclude, "utf8"), "*.log\n.worktrees/\n");
+	assert.deepEqual([git(repo, "rev-parse", "HEAD"), git(repo, "status", "--porcelain")], [head, ""]);
+});
+
+test("a repo that takes .worktrees/ out of its ignored files is refused before anything is made", (t) => {
+	const repo = makeRepo(t);
+	commit(repo, { ".gitignore": "!.worktrees/\n" });
+	assert.throws(() => openIntegration(repo, "demo", "main"), /\.gitignore/);
+	assert.equal(git(repo, "branch", "--list", "demo"), "");
+});
+
+test("an integration branch that exists is reused as it is", (t) => {
+	const { repo, run } = withPlans(t);
+	const head = commit(run.integration_worktree, { "b.txt": "b" });
+	commit(repo, { "c.txt": "c" });
+	assert.deepEqual(openIntegration(repo, "demo", "main"), { integration_worktree: run.integration_worktree, base_commit: head });
+});
+
+test("a plan's worktree starts at the integration branch, which is its upstream", (t) => {
+	const { repo, run } = withPlans(t);
+	commit(run.integration_worktree, { "i.txt": "i" });
+	const worktree = path.join(repo, ".worktrees/demo-1-core");
+	assert.deepEqual(openPlan(run, { n: 1, slug: "core" }), { branch: "demo-1-core", worktree });
+	commit(worktree, { "b.txt": "b" });
+	assert.equal(git(worktree, "diff", "--name-only", "@{upstream}...HEAD"), "b.txt");
+	assert.equal(git(worktree, "rev-parse", "--abbrev-ref", "@{upstream}"), "demo");
+});
+
+test("a start that is repeated finds its worktree; commits of an earlier attempt are left alone", (t) => {
+	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	write(worktree, { "draft.md": "not committed" });
+	assert.deepEqual(openPlan(run, run.plans[0]), { branch: "demo-1-core", worktree });
+	assert.equal(git(worktree, "status", "--porcelain"), "?? draft.md");
+	const head = commit(worktree, { "b.txt": "b" });
+	const again = openPlan(run, run.plans[0]);
+	assert.match("leftover" in again ? again.leftover : "", /demo-1-core has 1 commit/);
+	assert.equal(git(repo, "rev-parse", "demo-1-core"), head);
+});
+
+/** Kills git, and the git that started that one, the first time that git runs this. Then `began` exists. */
+const killOnce = (began: string) =>
+	`if [ ! -e ${began} ]; then touch ${began}; p=$PPID; all=; while ps -o comm= -p $p | grep -q 'git$'; do all="$p $all"; p=$(ps -o ppid= -p $p); done; kill -9 $all; fi`;
+
+test("a worktree that git was killed in while it made it is made again", (t) => {
+	const repo = makeRepo(t);
+	const run = aRun(repo);
+	const began = path.join(makeTmp(t), "began");
+	git(repo, "config", "filter.once.smudge", `${killOnce(began)}; cat`); // for every file that git writes
+	write(repo, { ".git/info/attributes": "* filter=once\n" });
+	for (const [name, open] of [
+		["demo", () => openIntegration(repo, "demo", "main")], ["demo-1-core", () => openPlan(run, { n: 1, slug: "core" })],
+	] as [string, () => unknown][]) {
+		const worktree = path.join(repo, ".worktrees", name);
+		assert.throws(open);
+		assert.ok(fs.existsSync(path.join(repo, ".git/worktrees", name, "index.lock")));
+		assert.equal(fs.existsSync(path.join(worktree, "a.txt")), false);
+		open();
+		assert.deepEqual([git(worktree, "status", "--porcelain"), git(worktree, "branch", "--show-current")], ["", name]);
+		assert.doesNotMatch(git(repo, "worktree", "list", "--porcelain"), /^locked/m);
+		fs.rmSync(began);
+	}
+});
+
+test("a worktree that git was killed in when all its files were there is kept, and can be removed", (t) => {
+	const { repo, run } = withPlans(t);
+	const plan = { n: 1, slug: "core" };
+	const hook = path.join(repo, ".git/hooks/post-index-change");
+	write(repo, { ".git/hooks/post-index-change": `#!/bin/bash\n${killOnce(path.join(makeTmp(t), "began"))}\n` });
+	fs.chmodSync(hook, 0o755);
+	assert.throws(() => openPlan(run, plan));
+	const worktree = path.join(repo, ".worktrees/demo-1-core");
+	assert.match(git(repo, "worktree", "list", "--porcelain"), /^locked initializing$/m);
+	write(worktree, { "draft.md": "not committed" });
+	assert.deepEqual(openPlan(run, plan), { branch: "demo-1-core", worktree });
+	assert.equal(git(worktree, "status", "--porcelain"), "?? draft.md");
+	assert.equal(removePlan(run, plan), null);
+});
+
+test("a worktree that someone locked, or made without its files, stays as it is", (t) => {
+	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	git(repo, "worktree", "lock", "--reason", "on a USB disk", worktree);
+	openPlan(run, run.plans[0]);
+	assert.match(git(repo, "worktree", "list", "--porcelain"), /^locked on a USB disk$/m);
+	const bare = path.join(repo, ".worktrees/other");
+	git(repo, "worktree", "add", "-q", "--no-checkout", "-b", "other", bare);
+	write(bare, { "draft.md": "not committed" });
+	openIntegration(repo, "other", "main");
+	assert.ok(fs.existsSync(path.join(bare, "draft.md")));
+});
+
+test("a branch name is cut to what a worktree accepts, and keeps the plan's number", () => {
+	assert.equal(branchOf("demo", { n: 2, slug: "run-io" }), "demo-2-run-io");
+	const long = "s".repeat(48);
+	assert.equal(branchOf(long, { n: 12, slug: "a-long-plan-name" }), `${long}-12-a-long-plan`);
+});
+
+test("a running plan is behind once the integration branch moved", (t) => {
+	const { run, worktrees } = withPlans(t, "a", "b", "c");
+	assert.deepEqual(behind(run), []);
+	commit(run.integration_worktree, { "b.txt": "b" });
+	run.plans[2].status = "blocked";
+	assert.deepEqual(behind(run), [1, 2]);
+	git(worktrees[0], "merge", "-q", "demo");
+	assert.deepEqual(behind(run), [2]);
+});
+
+test("the plan file moves out of the worktree, and moving it again changes nothing", (t) => {
+	const { worktrees: [worktree] } = withPlans(t, "core");
+	const dir = runDir(makeTmp(t));
+	const file = path.join(worktree, "docs/superpowers/plans/a.md");
+	write(worktree, { "docs/superpowers/plans/a.md": "the plan" });
+	for (let i = 0; i < 2; i++) {
+		assert.equal(takePlan(dir, 1, file), dir.plan(1));
+		assert.equal(fs.readFileSync(dir.plan(1), "utf8"), "the plan");
+		assert.equal(git(worktree, "status", "--porcelain"), "");
+	}
+	assert.equal(takePlan(dir, 1, dir.plan(1)), dir.plan(1)); // the kept copy itself is not deleted
+	assert.ok(fs.existsSync(dir.plan(1)));
+	commit(worktree, { "docs/superpowers/plans/a.md": "committed" });
+	takePlan(dir, 2, file);
+	assert.deepEqual([fs.readFileSync(dir.plan(2), "utf8"), git(worktree, "status", "--porcelain")], ["committed", ""]);
+	assert.throws(() => takePlan(dir, 3, path.join(worktree, "none.md")), /none\.md/);
+});
+
+const PLAN_FILE = "docs/superpowers/plans/p.md";
+
+test("a merge is a commit of its own and names what it brought", async (t) => {
+	const { run, worktrees: [worktree], merge } = withPlans(t, "core");
+	const old = git(run.integration_worktree, "rev-parse", "HEAD");
+	const tip = commit(worktree, { "b.txt": "b", [PLAN_FILE]: "p" });
+	const merged = await merge(run.plans[0]);
+	assert.deepEqual(merged, {
+		commit: git(run.main_checkout, "rev-parse", "demo"), changed: ["b.txt", PLAN_FILE], leaked_plan_files: [PLAN_FILE],
+	});
+	assert.equal(git(run.integration_worktree, "log", "-1", "--format=%s|%P"), `Merge plan 1: core|${old} ${tip}`);
+});
+
+test("a merge that is repeated gives the same result, before and after the clean-up", async (t) => {
+	const { repo, run, worktrees: [worktree], merge } = withPlans(t, "core");
+	const [plan] = run.plans;
+	commit(worktree, { "b.txt": "b" });
+	write(worktree, { "left.txt": "not committed" });
+	const first = await merge(plan);
+	assert.ok("commit" in first);
+	assert.deepEqual(await merge(plan), first);
+	assert.equal(removePlan(run, plan), null);
+	assert.deepEqual([fs.existsSync(worktree), git(repo, "branch", "--list", "demo-1-core")], [false, ""]);
+	assert.equal(removePlan(run, plan), null);
+	assert.deepEqual(await merge(plan), first);
+	assert.equal(git(repo, "rev-list", "--count", "--merges", "demo"), "1");
+});
+
+test("a merge is recognised although a hook of the repo edits its message", async (t) => {
+	const { repo, run, worktrees: [worktree], merge } = withPlans(t, "core");
+	const [plan] = run.plans;
+	const hook = path.join(repo, ".git/hooks/prepare-commit-msg");
+	write(repo, { ".git/hooks/prepare-commit-msg": `#!/bin/bash\nprintf 'DEMO-7\\n\\n[demo] %s\\n' "$(cat "$1")" > "$1"\n` });
+	fs.chmodSync(hook, 0o755);
+	commit(worktree, { "b.txt": "b", [PLAN_FILE]: "p" });
+	const first = await merge(plan);
+	assert.equal(git(repo, "log", "-1", "--format=%s|%b", "demo"), "DEMO-7|[demo] Merge plan 1: core");
+	assert.deepEqual(first, { commit: git(repo, "rev-parse", "demo"), changed: ["b.txt", PLAN_FILE], leaked_plan_files: [PLAN_FILE] });
+	assert.equal(removePlan(run, plan), null);
+	assert.deepEqual(await merge(plan), first);
+});
+
+test("a plan without commits merges nothing", async (t) => {
+	const { run, merge } = withPlans(t, "core");
+	const head = git(run.integration_worktree, "rev-parse", "HEAD");
+	assert.deepEqual(await merge(run.plans[0]), { commit: head, changed: [], leaked_plan_files: [] });
+});
+
+test("a conflict is undone, also one that a crash left behind", async (t) => {
+	const { run, worktrees, merge } = withPlans(t, "a", "b");
+	const { integration_worktree: demo } = run;
+	const head = commit(demo, { "a.txt": "integration" });
+	commit(worktrees[0], { "a.txt": "plan" });
+	commit(worktrees[1], { "b.txt": "b" });
+	for (const [draft, status] of [[{}, ""], [{ "draft.md": "not committed" }, "?? draft.md"]] as [Record<string, string>, string][]) {
+		write(demo, draft);
+		const result = await merge(run.plans[0]);
+		assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
+		assert.deepEqual([git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")], [head, status]);
+		assert.throws(() => git(demo, "rev-parse", "--verify", "MERGE_HEAD"));
+	}
+	assert.throws(() => git(demo, "merge", "demo-1-a"));
+	assert.ok(git(demo, "rev-parse", "MERGE_HEAD"));
+	assert.ok("commit" in (await merge(run.plans[1])));
+});
+
+for (const [name, draft] of [["a clean worktree", {}], ["one with someone's file", { "draft.md": "not committed" }]] as [string, Record<string, string>][])
+	test(`a merge that is aborted while a hook runs leaves nothing of it in ${name}, and is done again`, async (t) => {
+		const { repo, run, worktrees, merge } = withPlans(t, "a", "b");
+		const { integration_worktree: demo } = run;
+		const began = path.join(repo, ".git/began");
+		write(repo, { ".git/hooks/pre-merge-commit": `#!/bin/bash\n[ -e ${began} ] && exit 0\ntouch ${began}\nsleep 60\n` });
+		fs.chmodSync(path.join(repo, ".git/hooks/pre-merge-commit"), 0o755);
+		commit(worktrees[0], { "a.txt": "plan", "new.txt": "n" });
+		commit(worktrees[1], { "b.txt": "b" });
+		write(demo, draft);
+		const before = [git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")];
+
+		const stop = new AbortController();
+		const merging = merge(run.plans[0], stop.signal);
+		while (!fs.existsSync(began)) await new Promise((resolve) => setTimeout(resolve, 10));
+		stop.abort();
+		await assert.rejects(merging, { name: "AbortError" });
+		assert.deepEqual([git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")], before);
+		for (const plan of run.plans) assert.ok("commit" in (await merge(plan)));
+		assert.equal(git(demo, "status", "--porcelain"), before[1]);
+	});
+
+test("what someone staged in the integration worktree stays, although nothing can merge then", async (t) => {
+	const { run, worktrees: [worktree], merge } = withPlans(t, "core");
+	const { integration_worktree: demo } = run;
+	commit(worktree, { "b.txt": "b" });
+	write(demo, { "a.txt": "staged" });
+	git(demo, "add", "a.txt");
+	assert.ok("reason" in (await merge(run.plans[0])));
+	assert.deepEqual([git(demo, "status", "--porcelain"), fs.readFileSync(path.join(demo, "a.txt"), "utf8")], ["M  a.txt", "staged"]);
+});
+
+test("a merge goes only into the integration branch, and only from a branch that exists", async (t) => {
+	const { run, merge } = withPlans(t, "core");
+	const gone = await merge({ n: 2, slug: "gone" });
+	assert.match("reason" in gone ? gone.reason : "", /demo-2-gone is gone/);
+	git(run.integration_worktree, "switch", "-q", "-c", "elsewhere");
+	const elsewhere = await merge(run.plans[0]);
+	assert.match("reason" in elsewhere ? elsewhere.reason : "", /elsewhere/);
+});

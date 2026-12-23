@@ -68,6 +68,16 @@ function groupIsAlive(pid: number | undefined): boolean {
 	}
 }
 
+/** Ends a process group, also one whose leader has ended: SIGTERM, then SIGKILL for what outlives the grace period. */
+export async function endGroup(pid: number, graceMs = 2000): Promise<void> {
+	for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+		signalGroup(pid, signal);
+		const deadline = Date.now() + graceMs;
+		while (groupIsAlive(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, GROUP_POLL_MS));
+		if (!groupIsAlive(pid)) return;
+	}
+}
+
 export class JobTable {
 	private readonly logDir: string;
 	private readonly graceMs: number;
@@ -78,7 +88,7 @@ export class JobTable {
 		this.graceMs = options.graceMs ?? 2000;
 	}
 
-	start(command: string, cwd: string, env?: NodeJS.ProcessEnv): { id: string; log: string } {
+	start(command: string, cwd: string, env?: NodeJS.ProcessEnv): { id: string; log: string; pid: number | undefined } {
 		const id = `job-${this.jobs.size + 1}`;
 		const log = path.join(this.logDir, `${id}.log`);
 		const job: Job = { log, pid: undefined, ended: undefined, endedPromise: undefined as never };
@@ -107,7 +117,7 @@ export class JobTable {
 			}
 		});
 		this.jobs.set(id, job);
-		return { id, log };
+		return { id, log, pid: job.pid };
 	}
 
 	async wait(id: string, maxMs: number, signal?: AbortSignal): Promise<JobResult> {
@@ -134,21 +144,7 @@ export class JobTable {
 
 	async stop(id: string): Promise<JobResult> {
 		const job = this.lookup(id);
-		if (job.ended) return job.ended;
-		signalGroup(job.pid, "SIGTERM");
-		let graceTimer: NodeJS.Timeout | undefined;
-		const graceOver = new Promise<void>((resolve) => {
-			graceTimer = setTimeout(resolve, this.graceMs);
-		});
-		const graceDeadline = Date.now() + this.graceMs;
-		await Promise.race([job.endedPromise, graceOver]);
-		clearTimeout(graceTimer);
-		// Members may outlive the leader: give them the rest of the grace period.
-		while (job.ended && groupIsAlive(job.pid) && Date.now() < graceDeadline) {
-			await new Promise((resolve) => setTimeout(resolve, GROUP_POLL_MS));
-		}
-		// SIGKILL a leader that ignored SIGTERM, and members that ignored it too.
-		if (!job.ended || groupIsAlive(job.pid)) signalGroup(job.pid, "SIGKILL");
+		if (!job.ended && job.pid !== undefined) await endGroup(job.pid, this.graceMs);
 		return job.endedPromise;
 	}
 
