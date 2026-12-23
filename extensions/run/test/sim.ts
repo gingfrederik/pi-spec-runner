@@ -138,21 +138,18 @@ export class Sim implements Multiplexer {
 	async end(): Promise<void> {}
 }
 
-/** What a turn tells the host. */
-type Turns = { answer(answer: Answer): string[]; turnStarted(): void; turnEnded(how: "completed" | "other"): void };
-
 /** Each text it gets is one turn, in which it answers the open decision or says nothing. */
 export class SimModel implements Model {
 	asked: string[] = [];
 	answer: (d: Decision, state: RunState) => Answer | "none" = usualAnswer;
-	private host: (RunHost & Turns) | null = null;
+	private host: RunHost | null = null;
 	private turn: NodeJS.Timeout | undefined;
 
 	/** The turns go to this host from now on. One that runs ends without a word, as when its session is closed. */
 	use(host: RunHost): void {
 		clearTimeout(this.turn);
 		this.turn = undefined;
-		this.host = host as RunHost & Turns;
+		this.host = host;
 	}
 
 	ask(text: string): void {
@@ -172,6 +169,7 @@ export class SimModel implements Model {
 		if (!this.turn) return;
 		clearTimeout(this.turn);
 		this.turn = setTimeout(() => {
+			this.host!.turnStarted(); // Pi says so too when it is aborted before its start
 			this.turn = undefined;
 			this.host!.turnEnded("other");
 		}, 1);

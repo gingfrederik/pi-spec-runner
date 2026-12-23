@@ -4,14 +4,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { runGit } from "../../worktree/git.ts";
+import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
+import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
 import { outcome } from "../core/outcome.ts";
 import { isDoing, planOf, stepOf, workKey } from "../core/plans.ts";
-import type { Action, Launch, RunEvent, Talk, Work } from "../core/protocol.ts";
+import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { reportText } from "../core/report.ts";
-import type { RunState, Step, StepReport } from "../core/state.ts";
+import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
@@ -24,6 +26,7 @@ import { liveSubagents } from "../io/subagents.ts";
 import { doWork, type RepoWork, type WithoutTime } from "../io/work.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
+import { askText } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
 import { careOf } from "./watch.ts";
 
@@ -50,14 +53,18 @@ export type HostOptions = {
 };
 type Unsent = WithoutTime<RunEvent>;
 
-const SLEPT_MS = 2 * 60_000; // a tick that is later than this: the computer slept
-const STARTING_MS = 60_000; // a new window may need this long until its launch file has written its record
+const MIN_MS = 60_000;
+const SLEPT_MS = 2 * MIN_MS; // a tick that is later than this: the computer slept
+const STARTING_MS = MIN_MS; // a new window may need this long until its launch file has written its record
+const IDLE_MS = MIN_MS; // a turn that was asked for and does not run for this long has ended, or never began
+const OWNER_STAYS_MS = 30 * MIN_MS; // after the last sign that the owner is there
 const PI_END_POLLS = 100; // of 100 ms each
 const MORE_STARTS = 5;
 const START_FAILS_FAST_MS = 30_000;
 const PANE_LINES = 20;
 /** Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again. */
-const DECIDED: RunEvent["type"][] = ["intended", "reopening"];
+const DECIDED: RunEvent["type"][] = ["intended", "reopening", "asked_model", "fell_back"];
+const SETTLED = "This decision is settled without you now. End your turn.";
 
 export class RunHost {
 	readonly dir: RunDir;
@@ -72,6 +79,14 @@ export class RunHost {
 	private readonly inherited: Set<string>; // what a host before this one had begun
 	private readonly closed_because = new Map<string, string>(); // by step, for the message to go on
 	private readonly told = new Set<string>();
+
+	private turn: { decision: Decision; started: boolean; answered: boolean } | null = null; // the one that this host asked for
+	private aborted = false; // the running turn, whoever started it
+	private ran_at: number; // the last time that a turn was seen running
+	private quiet_from: number; // the last event of a turn, or the last time that the model was idle
+	private owner_spoke = false; // since the last turn ended
+	private owner_at = -Infinity; // the last sign that the owner is there
+	private draft = "";
 
 	private looking = false;
 	private again = false;
@@ -91,11 +106,14 @@ export class RunHost {
 		this.now = options.now ?? Date.now;
 		this.tick_ms = options.tick_ms ?? 30_000;
 		this.inherited = new Set(state.doing.map(({ work }) => workKey(work)));
-		this.ticked = this.awake_since = this.now();
+		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
 	}
 
 	start(): void {
-		this.ticked = this.awake_since = this.now();
+		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
+		this.draft = this.options.draft?.() ?? "";
+		const { decision } = this.state;
+		if (decision?.turn) this.send({ type: "turn_ended", decision: decision.decision, ending: "restart" }); // of the host before
 		this.timer = setInterval(() => {
 			this.clock();
 			this.wake();
@@ -178,9 +196,9 @@ export class RunHost {
 		for (const { work } of this.state.doing) if (!this.under_way.has(workKey(work))) this.carry(work);
 
 		const other_run_active = this.couldRunTwo() && (await this.otherRunActive());
+		this.lookAtTurn();
 		if (!this.flush()) return; // events can have come meanwhile
-		const now = new Date(this.clock()).toISOString();
-		const facts = { now, other_run_active, behind: behind(this.state), turn_quiet_min: null, owner_present: false };
+		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state) };
 		const action = decide(this.state, facts).find((a) => this.can(a)); // one, because it changes what is next
 		const before = this.state;
 		if (action) this.act(action);
@@ -202,13 +220,19 @@ export class RunHost {
 		}
 	}
 
-	private can(action: Action): action is Exclude<Action, Talk> {
-		return action.do !== "ask_model" && action.do !== "abort_turn" && action.do !== "fall_back";
+	private can(action: Action): boolean {
+		if (action.do === "ask_model") return this.turn === null && !this.options.model.busy();
+		return action.do !== "abort_turn" || !this.aborted;
 	}
 
 	/** Of a work only `intended` is recorded here. The next pass carries it. */
-	private act(action: Exclude<Action, Talk>): void {
-		if (action.do === "write_answer") return this.writeAnswer(action.question);
+	private act(action: Action): void {
+		switch (action.do) {
+			case "write_answer": return this.writeAnswer(action.question);
+			case "ask_model": return this.askModel(action);
+			case "abort_turn": return this.abortTurn();
+			case "fall_back": return void this.send({ type: "fell_back", decision: action.decision });
+		}
 		const session_id = action.do === "launch" ? (stepOf(this.state, action.step)?.step.session_id ?? randomUUID()) : null;
 		this.send({ type: "intended", work: action, session_id });
 	}
@@ -283,6 +307,124 @@ export class RunHost {
 		if (this.dead || this.state.warnings.includes(text)) return;
 		this.send({ type: "warned", text });
 		this.options.show(text);
+	}
+
+	// The model's turns
+
+	/** The model's answer to the open decision. [] when it is applied; otherwise what to change, and it counts as refused. */
+	answer(answer: Answer): string[] {
+		const open = this.dead ? null : this.coming.decision;
+		if (!open) return ["No decision is open now."];
+		const problems = answerProblems(this.coming, open.decision, answer, this.spec());
+		if (problems.length) return this.refuse(open.decision) ? [...problems, SETTLED] : problems;
+		if (this.turn) this.turn.answered = true;
+		this.send({ type: "decided", decision: open.decision, answer });
+		this.wake();
+		return [];
+	}
+
+	/** Pi refused a call of a decision's tool before it came here. */
+	refused(): void {
+		const open = this.dead ? null : this.coming.decision;
+		if (open) this.refuse(open.decision);
+	}
+
+	/** What the owner decided in a message. [] when it is recorded. */
+	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[] }): string[] {
+		if (this.dead || this.state.ended) return ["This is not recorded: the run has ended, or another process drives it."];
+		const problems = noteProblems(this.coming, note, this.spec());
+		if (problems.length) return problems;
+		this.send({ type: "noted", ...note });
+		this.wake();
+		return [];
+	}
+
+	turnStarted(): void {
+		this.turnEvent();
+		if (this.turn) this.turn.started = true;
+	}
+
+	/** Anything that shows the turn is alive. */
+	turnEvent(): void {
+		this.ran_at = this.quiet_from = this.clock();
+	}
+
+	/** Can come for any turn, also for one from before the host's question, which has not started then. */
+	turnEnded(how: "completed" | "outage" | "other"): void {
+		const { owner_spoke } = this;
+		this.owner_spoke = this.aborted = false;
+		if (this.turn?.started) this.endTurn(how !== "completed" ? how : owner_spoke ? "restart" : "no_call");
+		this.wake();
+	}
+
+	ownerSpoke(): void {
+		this.owner_spoke = true;
+		this.owner_at = this.clock();
+	}
+
+	/** The state once the events that wait are saved: what the model is told has to be true then too. */
+	private get coming(): RunState {
+		const at = new Date(this.now()).toISOString();
+		return this.unsaved.reduce((state, event) => apply(state, { at, ...event } as RunEvent), this.state);
+	}
+
+	private spec(): string {
+		return fs.readFileSync(this.dir.spec, "utf8");
+	}
+
+	/** Says whether that was the last try: the next look applies the fallback. */
+	private refuse(decision: Decision): boolean {
+		this.send({ type: "call_refused", decision });
+		this.wake();
+		return (this.coming.decision?.refused ?? 0) >= MAX_REFUSED;
+	}
+
+	private askModel({ decision, reminder }: Extract<Talk, { do: "ask_model" }>): void {
+		const text = askText(this.state, this.dir, decision, reminder);
+		if (!this.send({ type: "asked_model", decision })) return;
+		this.turn = { decision, started: false, answered: false };
+		this.turnEvent();
+		this.options.model.ask(text);
+	}
+
+	/** Without effect when its decision is settled or went away. */
+	private endTurn(ending: TurnEnding): void {
+		const { decision } = this.turn!;
+		this.turn = null;
+		this.send({ type: "turn_ended", decision, ending });
+	}
+
+	private abortTurn(): void {
+		this.aborted = true;
+		this.wake(); // the works that are next do not wait for its end
+		this.options.model.abort();
+	}
+
+	/** Finds what no event tells: a turn that does not run any more, and one that nobody needs or that is stuck. */
+	private lookAtTurn(): void {
+		const now = this.clock();
+		const draft = this.options.draft?.() ?? "";
+		if (draft !== this.draft) this.owner_at = now;
+		this.draft = draft;
+
+		const busy = this.options.model.busy();
+		if (busy) this.ran_at = now;
+		else [this.quiet_from, this.aborted] = [now, false];
+		if (this.turn && now - Math.max(this.ran_at, this.awake_since) >= IDLE_MS) this.endTurn("other");
+		if (!busy || this.aborted || this.state.decision?.turn) return; // for an open decision `talk` says when
+		const { turn_quiet_min, owner_present } = this.turnFacts();
+		const unneeded = this.turn !== null && !this.turn.answered; // its decision went away
+		if (!owner_present && (unneeded || turn_quiet_min! >= QUIET_MIN)) this.abortTurn();
+	}
+
+	private turnFacts(): Pick<Facts, "now" | "turn_quiet_min" | "owner_present"> {
+		const now = this.clock();
+		const quiet_ms = now - Math.max(this.quiet_from, this.awake_since);
+		return {
+			now: new Date(now).toISOString(),
+			turn_quiet_min: this.options.model.busy() ? quiet_ms / MIN_MS : null,
+			owner_present: now - this.owner_at < OWNER_STAYS_MS,
+		};
 	}
 
 	// Questions
