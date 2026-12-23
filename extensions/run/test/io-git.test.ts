@@ -140,6 +140,20 @@ test("a merge that is repeated gives the same result, before and after the clean
 	assert.equal(git(repo, "rev-list", "--count", "--merges", "demo"), "1");
 });
 
+test("a merge is recognised although a hook of the repo edits its message", async (t) => {
+	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	const [plan] = run.plans;
+	const hook = path.join(repo, ".git/hooks/prepare-commit-msg");
+	write(repo, { ".git/hooks/prepare-commit-msg": `#!/bin/bash\nprintf 'DEMO-7\\n\\n[demo] %s\\n' "$(cat "$1")" > "$1"\n` });
+	fs.chmodSync(hook, 0o755);
+	commit(worktree, { "b.txt": "b", [PLAN_FILE]: "p" });
+	const first = await mergePlan(run, plan);
+	assert.equal(git(repo, "log", "-1", "--format=%s|%b", "demo"), "DEMO-7|[demo] Merge plan 1: core");
+	assert.deepEqual(first, { commit: git(repo, "rev-parse", "demo"), changed: ["b.txt", PLAN_FILE], leaked_plan_files: [PLAN_FILE] });
+	assert.equal(removePlan(run, plan), null);
+	assert.deepEqual(await mergePlan(run, plan), first);
+});
+
 test("a plan without commits merges nothing", async (t) => {
 	const { run } = withPlans(t, "core");
 	const head = git(run.integration_worktree, "rev-parse", "HEAD");

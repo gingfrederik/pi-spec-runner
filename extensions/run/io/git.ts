@@ -111,9 +111,13 @@ export async function mergePlan(run: RunInfo, plan: PlanId, signal?: AbortSignal
 	if (on !== run.slug) return { reason: `the integration worktree ${at} is on ${on || "no branch"}, not on ${run.slug}` };
 	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
 
+	/** HEAD is this plan's merge. A hook of the repo can edit the message, so the branch tells, while it is there. */
 	const isMerged = () => {
-		const [parents, title] = git(at, "log", "-1", "--no-show-signature", "--format=%P%n%s").split("\n");
-		return parents.includes(" ") && title === subject;
+		const [parents, ...message] = git(at, "log", "-1", "--no-show-signature", "--format=%P%n%B").split("\n");
+		const second = parents.split(" ")[1];
+		if (!second) return false;
+		if (branchExists(run.main_checkout, branch)) return second === git(at, "rev-parse", branchRef(branch));
+		return message.join("\n").includes(subject);
 	};
 	if (!branchExists(run.main_checkout, branch)) {
 		if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
