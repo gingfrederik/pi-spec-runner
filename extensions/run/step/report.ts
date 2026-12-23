@@ -26,6 +26,7 @@ const UNFINISHED = [
 	["MERGE_HEAD", "merge"],
 	["CHERRY_PICK_HEAD", "cherry-pick"],
 	["REVERT_HEAD", "revert"],
+	["sequencer", "cherry-pick or revert"], // of several commits, when the step committed the conflict itself
 ];
 
 export function snapshot(worktree: string): Snapshot {

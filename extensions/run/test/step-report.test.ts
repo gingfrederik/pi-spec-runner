@@ -98,6 +98,23 @@ test("a done report leaves nothing half done in git, also when the status is cle
 	begin("revert", "HEAD~1");
 	refuses(aDraft(), place, /revert is not finished/);
 	git(repo, "revert", "--abort");
+
+	// After a commit of one's own, git remembers the rest of several only in its folder `sequencer`.
+	const goOn = (...args: string[]) => {
+		assert.throws(() => git(repo, ...args));
+		commit(repo, { "a.txt": `settled ${args[0]}\n` });
+	};
+	git(repo, "switch", "-q", "other");
+	commit(repo, { "second.txt": "x" });
+	git(repo, "switch", "-q", "main");
+	goOn("cherry-pick", "main..other");
+	refuses(aDraft(), place, /cherry-pick or revert is not finished/);
+	git(repo, "cherry-pick", "--continue");
+	refuses(aDraft(), place);
+	goOn("revert", "--no-edit", "HEAD~2", "HEAD");
+	refuses(aDraft(), place, /cherry-pick or revert is not finished/);
+	git(repo, "revert", "--abort");
+	refuses(aDraft(), place);
 	begin("rebase", "other");
 	refuses(aDraft(), place, /on no branch/, /rebase is not finished/);
 	git(repo, "rebase", "--abort");
