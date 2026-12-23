@@ -1,0 +1,197 @@
+/** What an event means for the state. The only place that changes it. */
+import { blockWhenRed } from "./checks.ts";
+import { isDue, retryAt, sameDecision } from "./decisions.ts";
+import { block, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
+import type { Launch, RunEvent, Work } from "./protocol.ts";
+import { takeReport } from "./reports.ts";
+import { settle } from "./settle.ts";
+import type { Audit, RunState, Time } from "./state.ts";
+
+/** Returns `state` itself when the event changes nothing, for example because it came twice. */
+export function apply(state: RunState, event: RunEvent): RunState {
+	if (state.ended) return state;
+	const s = structuredClone(state);
+	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
+	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
+	endPlansOfHalt(s);
+	if (s.decision && !isDue(s, s.decision.decision)) {
+		s.decision = null;
+		// Nobody tries to reach the model any more. After a fallback the outage still counts for the next decision.
+		if (event.type !== "fell_back") s.outage = null;
+	}
+	return s;
+}
+
+/** Changes `s`, or returns false. A result counts only while its work is in `doing`. */
+function change(s: RunState, e: RunEvent): boolean {
+	switch (e.type) {
+		case "intended":
+			return intend(s, e.work, e.session_id, e.at);
+
+		case "baseline_done":
+			if (!finished(s, "baseline")) return false;
+			s.baseline = { results: e.results, at: e.at };
+			for (const { check: name, limit_min } of e.results) {
+				const check = s.setup?.checks.find((c) => c.name === name);
+				if (check && limit_min !== null) check.timeout_min = limit_min;
+			}
+			return true;
+
+		case "baseline_failed":
+			if (!finished(s, "baseline")) return false;
+			haltAt(s, { why: "baseline", plan: null, words: null, evidence: e.reason, at: e.at });
+			return true;
+
+		case "plan_started":
+			if (!finished(s, `start_plan ${e.plan}`)) return false;
+			Object.assign(planOf(s, e.plan), { branch: e.branch, worktree: e.worktree });
+			return true;
+
+		case "start_failed":
+			if (!finished(s, `start_plan ${e.plan}`)) return false;
+			block(s, planOf(s, e.plan), "start", e.reason);
+			if (e.leftover) haltAt(s, { why: "leftover_branch", plan: e.plan, words: null, evidence: e.reason, at: e.at });
+			return true;
+
+		case "checked": {
+			const work = s.doing.map((d) => d.work).find((w) => w.do === "verify" && w.plan === e.plan);
+			if (work?.do !== "verify" || !finished(s, workKey(work))) return false;
+			const plan = planOf(s, e.plan);
+			plan.check_runs.push({ stage: work.stage, results: e.results, compared: [], after: plan.steps.at(-1)?.name ?? null });
+			blockWhenRed(s, plan);
+			return true;
+		}
+
+		case "launched": {
+			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
+			if (!step || step.handle === e.handle) return false;
+			step.handle = e.handle;
+			return true;
+		}
+
+		case "launch_failed": {
+			const step = stepOf(s, e.step)?.step;
+			if (!step || !finished(s, e.step)) return false;
+			step.launch_failures++;
+			if (step.launch_failures > 1)
+				takeReport(s, e.step, {
+					step: e.step, status: "failed", summary: e.reason, commits: [], decisions: [], manual_checks: [], notes: "",
+				}, e.at);
+			return true;
+		}
+
+		case "reported":
+			if (!finished(s, e.step)) return false;
+			takeReport(s, e.step, e.report, e.at);
+			// Steps use the same model, so it is back. Code reports `failed` for a step whose model said nothing.
+			if (e.report.status !== "failed") s.outage = null;
+			return true;
+
+		case "merged":
+			if (!finished(s, `merge ${e.plan}`)) return false;
+			Object.assign(planOf(s, e.plan), {
+				status: "merged",
+				merged: { commit: e.commit, at: e.at, leaked_plan_files: e.leaked_plan_files },
+				revision: s.plans.some((p) => p.status === "pending") ? "due" : "none",
+			});
+			s.head = e.commit;
+			s.integrating = null;
+			return true;
+
+		case "merge_failed":
+			if (!finished(s, `merge ${e.plan}`)) return false;
+			block(s, planOf(s, e.plan), "merge", e.reason);
+			return true;
+
+		case "report_written":
+			if (!finished(s, "write_report")) return false;
+			s.ended = e.at;
+			return true;
+
+		case "asked": {
+			const { id, step, text } = e;
+			if (!isDoing(s, step) || s.questions.some((q) => q.id === id)) return false;
+			s.questions.push({ id, step, text, asked: e.at, answer: null, delivered: false });
+			s.outage = null; // the step's model answers, and it is the same one
+			return true;
+		}
+
+		case "answer_written": {
+			const question = s.questions.find((q) => q.id === e.question);
+			if (!question || question.answer === null || question.delivered) return false;
+			question.delivered = true;
+			return true;
+		}
+
+		case "asked_model": {
+			const due = s.decision ? sameDecision(s.decision.decision, e.decision) : isDue(s, e.decision);
+			if (!due || s.decision?.turn) return false;
+			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
+			s.decision.turn = true;
+			return true;
+		}
+
+		case "turn_ended": {
+			const open = s.decision;
+			if (!open?.turn || !sameDecision(open.decision, e.decision)) return false;
+			open.turn = false;
+			if (e.ending === "outage") s.outage = { since: s.outage?.since ?? e.at, retry_at: retryAt(e.at) };
+			if (e.ending === "no_call" || e.ending === "other") {
+				open.missed++;
+				s.outage = null;
+			}
+			return true;
+		}
+
+		case "call_refused":
+			if (!s.decision || !sameDecision(s.decision.decision, e.decision)) return false;
+			s.decision.refused++;
+			s.outage = null; // the model answers
+			return true;
+
+		case "decided":
+			if (!isDue(s, e.decision)) return false;
+			settle(s, e.decision, e.answer, e.at);
+			s.outage = null;
+			return true;
+
+		case "fell_back":
+			if (!isDue(s, e.decision)) return false;
+			settle(s, e.decision, null, e.at);
+			return true;
+	}
+}
+
+/** Takes work out of `doing`; false when it is not there. */
+function finished(s: RunState, key: string): boolean {
+	const at = s.doing.findIndex((d) => workKey(d.work) === key);
+	if (at < 0) return false;
+	s.doing.splice(at, 1);
+	return true;
+}
+
+function intend(s: RunState, work: Work, session_id: string | null, at: Time): boolean {
+	if (isDoing(s, workKey(work))) return false;
+	s.doing.push({ work, since: at });
+	if (work.do === "start_plan") Object.assign(planOf(s, work.plan), { status: "running", lane: work.lane });
+	if (work.do === "launch") openStep(s, work, session_id ?? "", at);
+	if (isTail(work) && "plan" in work) s.integrating = work.plan;
+	return true;
+}
+
+/** Adds the step's record, or renews it when the step is launched again. */
+function openStep(s: RunState, { step: name, kind, plan, round }: Launch, session_id: string, started: Time): void {
+	const old = stepOf(s, name)?.step;
+	if (old) return void Object.assign(old, { session_id, started, handle: null });
+	const { steps } = plan === null ? auditOf(s, round ?? 1) : planOf(s, plan);
+	steps.push({ name, kind, round, session_id, handle: null, started, ended: null, launch_failures: 0, report: null });
+}
+
+/** The record of audit `g`, added when it is new. */
+function auditOf(s: RunState, g: number): Audit {
+	const old = s.audits.find((a) => a.g === g);
+	if (old) return old;
+	const audit: Audit = { g, commit: s.head, steps: [], file: null, gaps: null, gap_plan: null, incomplete: false };
+	s.audits.push(audit);
+	return audit;
+}

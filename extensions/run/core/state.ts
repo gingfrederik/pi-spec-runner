@@ -1,0 +1,198 @@
+/**
+ * The state of a run: `run.json`, version 2. Plain JSON, changed only by `apply`.
+ *
+ * Four additions come later and need no change to these fields:
+ * - A recheck in review rounds 2 and 3 reads `Finding.id`, `by` and `answer`.
+ * - Any step can file a finding: `Finding.by` can name every step, not only a review.
+ * - A check can be a skill: `Check` becomes a union with a `prompt` kind. Results refer to a check
+ *   by its name only.
+ * - After the report, a ruling on a stop reopens the plans whose `why.by` is `stop` or `halt`, and
+ *   the owner's feedback becomes a plan of the new `Plan.kind` `feedback`.
+ */
+import type { Decision, Work } from "./protocol.ts";
+
+/** ISO 8601 UTC. */
+export type Time = string;
+export type Executor = "subagent-driven-development" | "executing-plans";
+
+export type Check = {
+	name: string;
+	source: string; // the file that asks for it
+	command: string;
+	paths: string[]; // run only when the diff touches one of them; [] = always
+	fresh: boolean; // its result must not be reused
+	timeout_min: number;
+};
+export type CheckResult = {
+	check: string; // Check.name
+	ok: boolean; // false after a timeout too
+	timed_out: boolean;
+	log: string; // path of its output
+	limit_min: number | null; // only in the baseline: the longer limit the command turned out to need
+};
+export type Setup = {
+	install_command: string | null;
+	checks: Check[];
+	env: Record<string, string>; // for every session and check
+	lane_env: Record<string, string>[]; // added per lane; one object per lane, 1 or 2; the first is {}
+	pi_flags: string[]; // extra flags for every step session
+};
+
+export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "audit";
+export type StepReport = {
+	step: string;
+	status: "done" | "blocked" | "failed" | "stop";
+	summary: string;
+	commits: string[];
+	decisions: string[];
+	manual_checks: string[]; // left to the owner
+	notes: string;
+	stop?: { words: string; evidence: string; in_spec: boolean }; // status stop; words: the stop point as the spec puts it
+	plan_path?: string; // plan
+	recommended_executor?: Executor; // plan
+	recommended_executor_reason?: string; // plan
+	findings?: { text: string; category: string; blocking: boolean }[]; // review; [] when it found nothing
+	answers?: ({ id: string } & FindingAnswer)[]; // fix; id: Finding.id
+	audit_file?: string; // audit
+	gaps?: string[]; // audit
+};
+export type Step = {
+	name: string;
+	kind: StepKind;
+	round: number | null; // of a review, a fix or an audit
+	session_id: string;
+	handle: string | null; // its tmux window or Rex tab; null until it is open
+	started: Time;
+	ended: Time | null;
+	launch_failures: number;
+	report: StepReport | null;
+};
+export type FindingAnswer = {
+	result: "fixed" | "rejected" | "deferred";
+	detail: string; // the commit or the reason
+};
+export type Finding = {
+	id: string; // F1, F2, ... within the plan
+	by: string; // the step that filed it
+	text: string;
+	category: string;
+	blocking: boolean;
+	answer: FindingAnswer | null;
+};
+export type CheckRun = {
+	stage: "start" | "merge"; // before the plan's first step, or before its merge
+	results: CheckResult[];
+	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
+	after: string | null; // the plan's last step when the checks ran
+};
+export type Plan = {
+	n: number;
+	slug: string;
+	kind: "split" | "gap";
+	scope: string;
+	depends_on: number[];
+	paths: string[]; // what it will write; [] = unknown
+	stop_point: string | null; // the spec's words for the stop point that ends this plan
+	carried_over: string[]; // left over from earlier plans
+	status: "pending" | "running" | "merged" | "blocked" | "skipped";
+	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string } | null; // blocked or skipped
+	lane: number | null;
+	branch: string | null;
+	worktree: string | null;
+	plan_path: string | null;
+	executor: Executor | null;
+	steps: Step[];
+	findings: Finding[];
+	unresolved_blocking: string[]; // ids: blocking and not fixed after the last fix
+	check_runs: CheckRun[];
+	merged: { commit: string; at: Time; leaked_plan_files: string[] } | null;
+	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none
+	revision: "none" | "due" | "done"; // of the later plans, after this one merged
+};
+export type Audit = {
+	g: number;
+	commit: string; // the integration branch when it started
+	steps: Step[]; // 1, or 2 when it was repeated
+	file: string | null;
+	gaps: string[] | null; // null until it finished
+	gap_plan: number | null; // the plan that closes the gaps
+	incomplete: boolean; // it did not finish, also not when repeated
+};
+export type Question = {
+	id: string;
+	step: string;
+	text: string;
+	asked: Time;
+	answer: string | null;
+	delivered: boolean; // the step can read the answer
+};
+export type Choice = { choice: string; reason: string; alternatives: string[] };
+export type Halt = {
+	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
+	plan: number | null; // null for a stop point too, when an audit met it
+	words: string | null; // the stop point's; also null when a step stopped without naming it
+	evidence: string;
+	at: Time;
+};
+export type OpenDecision = {
+	decision: Decision;
+	turn: boolean; // the model is working on it now
+	missed: number; // turns that ended without an answer
+	refused: number; // answers that could not be applied
+};
+
+export type RunInfo = {
+	slug: string; // also the integration branch
+	spec: string;
+	references: { path: string; about: string }[];
+	notes: string[]; // decided in the owner's conversation and not in the spec
+	language: string; // of the report
+	owner_session: string | null; // the session file of the owner's conversation
+	trust: boolean; // open sessions with the project trusted
+	main_checkout: string;
+	main_branch: string;
+	integration_worktree: string;
+	base_commit: string; // the integration branch when the run started
+	mux: "tmux" | "rex";
+	model: string;
+	thinking: string;
+	started: Time;
+};
+export type RunState = RunInfo & {
+	version: 2;
+	setup: Setup | null;
+	baseline: { results: CheckResult[]; at: Time } | null;
+	head: string; // the integration branch after the last merge
+	plans: Plan[];
+	integrating: number | null; // the plan that holds the steps from sync to merge
+	audits: Audit[];
+	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
+	decision: OpenDecision | null; // the one the model was asked for
+	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
+	questions: Question[];
+	choices: Choice[]; // made for the owner
+	halt: Halt | null;
+	opening: { text: string | null } | null; // the report's first lines; text null: the model wrote none
+	ended: Time | null;
+};
+
+export function newRun(info: RunInfo): RunState {
+	return {
+		...info,
+		version: 2,
+		setup: null,
+		baseline: null,
+		head: info.base_commit,
+		plans: [],
+		integrating: null,
+		audits: [],
+		doing: [],
+		decision: null,
+		outage: null,
+		questions: [],
+		choices: [],
+		halt: null,
+		opening: null,
+		ended: null,
+	};
+}

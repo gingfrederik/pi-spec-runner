@@ -1,0 +1,72 @@
+/** What `decide` takes and returns, and what `apply` takes. Types only. */
+import type { CheckResult, Choice, Plan, Setup, StepKind, StepReport, Time } from "./state.ts";
+
+/** What the host looks up before it calls `decide`. */
+export type Facts = {
+	now: Time;
+	other_run_active: boolean;
+	behind: number[]; // running plans whose branch lacks the integration branch's head
+	turn_quiet_min: number | null; // minutes without an event in the running decision turn
+	owner_present: boolean; // the owner is typing or talking to the orchestrator
+};
+
+export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null };
+/** Work with an effect. The host records it with `intended`, does it, and sends the result. */
+export type Work =
+	| { do: "baseline" }
+	| { do: "start_plan"; plan: number; lane: number } // worktree, upstream, install unless warm
+	| { do: "verify"; plan: number; stage: "start" | "merge" }
+	| Launch
+	| { do: "merge"; plan: number }
+	| { do: "write_report" };
+
+/** A judgement the model makes. */
+export type Decision =
+	| { kind: "setup" }
+	| { kind: "split" }
+	| { kind: "answer"; question: string } // question: its id
+	| { kind: "stop_check"; plan: number }
+	| { kind: "compare"; plan: number; run: number; check: string } // run: length of check_runs
+	| { kind: "revise"; plan: number } // plan: the one that merged
+	| { kind: "finish" };
+export type Talk =
+	| { do: "ask_model"; decision: Decision; reminder: number } // reminder: 0 the first time
+	| { do: "abort_turn"; decision: Decision }
+	| { do: "fall_back"; decision: Decision };
+export type Action = Work | Talk | { do: "write_answer"; question: string };
+
+export type PlanDraft = Pick<Plan, "slug" | "scope" | "depends_on" | "paths" | "stop_point">;
+/** Replaces the given fields of plan n and adds `carry` to its `carried_over`. */
+export type PlanChange = { n: number; carry: string[] } & Partial<Omit<PlanDraft, "slug">>;
+export type Answer =
+	| { kind: "setup"; setup: Setup; choices: Choice[] }
+	| { kind: "split"; plans: PlanDraft[]; choices: Choice[] } // numbered from 1 in this order
+	| { kind: "revise"; changes: PlanChange[]; choices: Choice[] }
+	| { kind: "answer"; text: string; choices: Choice[] }
+	| { kind: "compare"; new_reason: boolean; why: string }
+	| { kind: "stop_check"; met: boolean; evidence: string }
+	| { kind: "finish"; opening: string };
+
+/** How a turn ended that brought no answer. */
+export type TurnEnding = "no_call" | "outage" | "other" | "restart";
+export type RunEvent = { at: Time } & (
+	| { type: "intended"; work: Work; session_id: string | null } // session_id: for a launch
+	| { type: "baseline_done"; results: CheckResult[] }
+	| { type: "baseline_failed"; reason: string }
+	| { type: "plan_started"; plan: number; branch: string; worktree: string }
+	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
+	| { type: "checked"; plan: number; results: CheckResult[] } // of every check that applies, a reused green result too; none of a check whose paths the diff does not touch
+	| { type: "launched"; step: string; handle: string }
+	| { type: "launch_failed"; step: string; reason: string }
+	| { type: "reported"; step: string; report: StepReport }
+	| { type: "merged"; plan: number; commit: string; leaked_plan_files: string[] }
+	| { type: "merge_failed"; plan: number; reason: string }
+	| { type: "asked"; id: string; step: string; text: string }
+	| { type: "answer_written"; question: string }
+	| { type: "asked_model"; decision: Decision }
+	| { type: "turn_ended"; decision: Decision; ending: TurnEnding }
+	| { type: "call_refused"; decision: Decision }
+	| { type: "decided"; decision: Decision; answer: Answer }
+	| { type: "fell_back"; decision: Decision }
+	| { type: "report_written" }
+);

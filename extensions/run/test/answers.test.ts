@@ -1,0 +1,161 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { answerProblems } from "../core/answers.ts";
+import { inSpec } from "../core/stop.ts";
+import { draft, Host } from "./host.ts";
+
+const SPEC = "# Demo\n\n- **Stop and report** when the frame\n  takes longer than 50 ms.\n\n> 若基準測試\n> 失敗,停止並回報。\n";
+const at = (lanes: number) => {
+	const h = new Host({ lanes, plans: [draft("a"), draft("b"), draft("c", { depends_on: [2] })] });
+	h.go();
+	return h;
+};
+
+test("stop words are found across line breaks, list and quote marks, emphasis, punctuation and case", () => {
+	for (const words of ["Stop and report when the frame takes longer than 50 ms", "“stop and report when the frame”", "若基準測試失敗，停止並回報"])
+		assert.equal(inSpec(words, SPEC), true, words);
+	for (const words of ["", " ** ", "Stop when tests are red", "longer than 60 ms"]) assert.equal(inSpec(words, SPEC), false, words);
+});
+
+test("a number and a comparison are part of the stop words, and a few letters are not enough", () => {
+	const spec = "- Stop when the scroll test shows fps\n  < 30 after 5.0 s, or 1,000 frames.\n\n> Stop when it takes\n> 5-10 s.\n\n失敗則停止,啟動時間 ≧ 50 ms 也停止。\n";
+	const found = ["scroll test shows fps < 30 after 5.0 s", "shows **fps <30** after 5.0 s, or 1,000 frames", "stop when it takes 5-10 s", "失敗則停止", "啟動時間≧50 ms"];
+	for (const words of found) assert.equal(inSpec(words, spec), true, words);
+	const other = ["scroll test shows fps > 30 after 5.0 s", "scroll test shows fps 30", "shows fps < 30 after 50 s", "stop when it takes 510 s", "啟動時間 50 ms"];
+	for (const words of other) assert.equal(inSpec(words, spec), false, words);
+	for (const words of ["stop", "top", "5", "fps < 30", "停止"]) assert.equal(inSpec(words, spec), false, words);
+});
+
+test("a number that is cut off, or loses its minus sign, is not the spec's number", () => {
+	const spec = "1. Stop when fps < 30\n2. Stop at a latency over 200.5 ms, or 1,000 errors.\n3. Stop below -5 degrees, or in phase-2.\n\n溫度低於-5度就停止並回報。\n";
+	const found = [
+		"Stop when fps < 30", "Stop when fps < 30. 2. Stop at a latency", "2. Stop at a latency over 200.5", "200.5 ms, or 1,000 errors",
+		"Stop below -5 degrees", "stop below **−5** degrees", "-5 degrees, or in phase 2", "or 1,000 errors. 3. Stop below", "溫度低於 -5 度就停止",
+	];
+	for (const words of found) assert.equal(inSpec(words, spec), true, words);
+	const other = [
+		"Stop when fps < 3", "Stop at a latency over 200", "Stop at a latency over 20", "5 ms, or 1,000 errors", "000 errors. 3. Stop below",
+		"200.5 ms, or 1", "Stop below 5 degrees", "5 degrees, or in phase-2", "溫度低於5度就停止",
+	];
+	for (const words of other) assert.equal(inSpec(words, spec), false, words);
+	assert.equal(inSpec("Stop when fps < 3", `${spec}Stop when fps < 3.`), true);
+});
+
+test("an unequal sign is not an equal sign", () => {
+	const spec = "Stop when the count != 10 rows. Stop when the exit code !== 0 twice. Stop when the total ≠ 5 files.\n";
+	const found = ["when the count != 10 rows", "when the count ≠ 10 rows", "when the exit code !== 0 twice", "when the total != 5 files"];
+	for (const words of found) assert.equal(inSpec(words, spec), true, words);
+	const other = ["when the count = 10 rows", "when the count 10 rows", "when the exit code == 0 twice", "when the total = 5 files"];
+	for (const words of other) assert.equal(inSpec(words, spec), false, words);
+	assert.equal(inSpec("when the count != 10 rows", "Stop when the count = 10 rows"), false);
+});
+
+test("a line that starts with `>` is quoted, unless a sentence goes on there with \"greater than\"", () => {
+	const spec = [
+		"# Demo", "", "Stop when the p95 latency is", "> 200 ms after the change.", "",
+		"- Stop when the bundle is", "  > the budget of 5 MB.", "",
+		"> Stop when the first start", "> takes 5 s or more.", "",
+		"## Memory", "> Stop when it needs", "> 300 MB.",
+	];
+	const found = [
+		"Stop when the p95 latency is > 200 ms after the change", "p95 latency is\n> 200 ms after", "when the bundle is > the budget",
+		"stop when the first start takes 5 s", "> Stop when the first start\n> takes 5 s", "the first start\n> takes 5 s or more",
+		"Memory: stop when it needs 300 MB",
+	];
+	const other = ["the p95 latency is 200 ms after the change", "the p95 latency is < 200 ms", "the bundle is the budget of 5 MB", "stop when it needs > 300 MB"];
+	for (const end of ["\n", "\r\n"]) {
+		for (const words of found) assert.equal(inSpec(words, spec.join(end)), true, words);
+		for (const words of other) assert.equal(inSpec(words, spec.join(end)), false, words);
+	}
+});
+
+test("a revision may quote a stop point from the middle of a quote", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { stop_point: "若基準測試失敗,停止並回報" }), draft("c")] });
+	h.go();
+	const changes = [{ n: 2, stop_point: null, carry: [] }, { n: 3, stop_point: "若基準測試\n> 失敗,停止並回報", carry: [] }];
+	assert.deepEqual(answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC), []);
+});
+
+test("a split is accepted, or answered with what to change", () => {
+	const split = (h: Host, plans: any[]) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans, choices: [] }, SPEC).join("\n");
+	const h = at(1);
+	assert.equal(split(h, [draft("a"), draft("b-2", { depends_on: [1], stop_point: "takes longer than 50 ms" })]), "");
+	const cases: [any[], RegExp][] = [
+		[[], /at least one plan/],
+		[[draft("A b")], /slug/],
+		[[draft("a"), draft("a")], /slug/],
+		[[draft("a", { scope: " " })], /no scope/],
+		[[draft("a", { depends_on: [2] })], /plan 2, which does not exist/],
+		[[draft("a", { depends_on: [1] })], /plans 1 wait for each other/],
+		[[draft("a", { depends_on: [2] }), draft("b", { depends_on: [1] })], /plans 1, 2 wait for each other/],
+		[[draft("a", { stop_point: "when it feels slow" })], /not in the spec/],
+	];
+	for (const [plans, want] of cases) assert.match(split(h, plans), want);
+	assert.match(split(at(2), [draft("a")]), /needs paths/);
+});
+
+test("a stop point too short to tell is accepted with the words next to it, and the answer says so", () => {
+	const { state } = at(1);
+	const split = (stop_point: string) =>
+		answerProblems(state, { kind: "split" }, { kind: "split", plans: [draft("a", { stop_point })], choices: [] }, "# Stop\n\nThen the tests. **Stop on red.** Go on when green.\n").join("\n");
+	assert.match(split("Stop on red"), /too short to tell.*add the words next to it/);
+	assert.match(split("Stop"), /too short to tell/);
+	assert.equal(split("Stop on red. Go on when green."), "");
+});
+
+test("with two lanes a path that would overlap nothing is refused, in a split and in a revision", () => {
+	const h = at(2);
+	const split = (path: string) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["docs", path] })], choices: [] }, SPEC).join("\n");
+	for (const path of ["src/**", "src/*.ts", "src/{a,b}", "/r/src", "src//a", "../a", "src/../a", "src/./a", " src"]) assert.match(split(path), /cannot be compared/, path);
+	for (const path of [".", "./src/a", "src/a/", "app/[id]", ".github", "src/a..b", "src/.env"]) assert.equal(split(path), "", path);
+	const changes = [{ n: 3, paths: ["src/**"], carry: [] }];
+	assert.match(answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join(), /"src\/\*\*" of plan 3 cannot be compared/);
+	assert.deepEqual(answerProblems(at(1).state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["src/**"] })], choices: [] }, SPEC), []);
+});
+
+test("a revision changes pending plans only, and never makes one wait for a plan that will not merge", () => {
+	const h = at(1);
+	h.report("p1-plan", { status: "blocked" });
+	const revise = (changes: any[]) => answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join("\n");
+	assert.equal(revise([{ n: 3, scope: "less", carry: [] }]), "");
+	assert.match(revise([{ n: 2, carry: [] }]), /plan 2 is running/);
+	assert.match(revise([{ n: 9, carry: [] }]), /plan 9 is unknown/);
+	assert.match(revise([{ n: 3, depends_on: [1], carry: [] }]), /which is blocked and will never merge/);
+	assert.match(revise([{ n: 3, depends_on: [3], carry: [] }]), /wait for each other/);
+});
+
+test("a revision may move a stop point to another pending plan, but not drop it", () => {
+	const stop_point = "Stop and report when the frame takes longer than 50 ms";
+	const h = new Host({ plans: [draft("a"), draft("b", { stop_point }), draft("c")] });
+	h.go();
+	const revise = (changes: any[]) => answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join("\n");
+	const lost = /stop point of plan 2 would be lost/;
+	assert.match(revise([{ n: 2, stop_point: null, carry: [] }]), lost);
+	assert.match(revise([{ n: 2, stop_point: "若基準測試失敗,停止並回報", carry: [] }]), lost);
+	assert.match(revise([{ n: 2, stop_point: null, carry: [] }, { n: 3, stop_point: "takes longer than 50 ms", carry: [] }]), lost);
+	assert.equal(revise([{ n: 2, stop_point: null, carry: [] }, { n: 3, stop_point: `**${stop_point}.**`, carry: [] }]), "");
+	assert.equal(revise([{ n: 2, scope: "less", carry: [] }, { n: 3, scope: "more", carry: [] }]), "");
+});
+
+test("a bad setup is answered with what to change", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const good = h.answerDefault({ kind: "setup" }) as any;
+	const setup = (x: object) => answerProblems(h.state, { kind: "setup" }, { ...good, setup: { ...good.setup, ...x } }, SPEC).join("\n");
+	const [check] = good.setup.checks;
+	assert.equal(setup({}), "");
+	assert.equal(setup({ checks: [] }), "");
+	assert.match(setup({ checks: [check, check] }), /unique/);
+	assert.match(setup({ checks: [{ ...check, command: "" }] }), /no command/);
+	assert.match(setup({ checks: [{ ...check, source: "" }] }), /no source/);
+	assert.match(setup({ checks: [{ ...check, timeout_min: 0 }] }), /timeout/);
+	for (const lane_env of [[], [{ A: "1" }], [{}, {}, {}]]) assert.match(setup({ lane_env }), /lane_env/);
+});
+
+test("the wrong kind of answer and a blank text are refused", () => {
+	const { state } = new Host({ plans: [draft("a")] });
+	assert.match(answerProblems(state, { kind: "setup" }, { kind: "finish", opening: "x" }, SPEC).join(), /open decision is setup/);
+	assert.equal(answerProblems(state, { kind: "finish" }, { kind: "finish", opening: " " }, SPEC).length, 1);
+	assert.equal(answerProblems(state, { kind: "stop_check", plan: 1 }, { kind: "stop_check", met: false, evidence: "" }, SPEC).length, 1);
+	assert.equal(answerProblems(state, { kind: "compare", plan: 1, run: 1, check: "t" }, { kind: "compare", new_reason: true, why: "" }, SPEC).length, 1);
+	assert.equal(answerProblems(state, { kind: "answer", question: "q" }, { kind: "answer", text: "", choices: [] }, SPEC).length, 1);
+});

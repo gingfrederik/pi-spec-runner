@@ -1,0 +1,150 @@
+/** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
+import type { PlanChange, PlanDraft, Work } from "./protocol.ts";
+import type { Audit, Finding, Halt, Plan, RunState, Step, Time } from "./state.ts";
+
+export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
+	return {
+		n,
+		slug,
+		kind,
+		scope,
+		depends_on,
+		paths,
+		stop_point,
+		carried_over: [],
+		status: "pending",
+		why: null,
+		lane: null,
+		branch: null,
+		worktree: null,
+		plan_path: null,
+		executor: null,
+		steps: [],
+		findings: [],
+		unresolved_blocking: [],
+		check_runs: [],
+		merged: null,
+		stop_met: null,
+		revision: "none",
+	};
+}
+
+/** A copy of the plan with the change in it. */
+export function changed(plan: Plan, { carry, scope, depends_on, paths, stop_point }: PlanChange): Plan {
+	return {
+		...plan,
+		scope: scope ?? plan.scope,
+		depends_on: depends_on ?? plan.depends_on,
+		paths: paths ?? plan.paths,
+		stop_point: stop_point === undefined ? plan.stop_point : stop_point,
+		carried_over: [...plan.carried_over, ...carry],
+	};
+}
+
+export function planOf(s: RunState, n: number): Plan {
+	const plan = s.plans.find((p) => p.n === n);
+	if (!plan) throw new Error(`there is no plan ${n}`);
+	return plan;
+}
+
+/**
+ * Changes `s`: ends a plan that cannot go on. Its branch and worktree stay. What depends on it is
+ * skipped, unless the whole run halts: then every plan that is left ends because of the halt, and a
+ * revision stays due for when a ruling reopens them.
+ */
+export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"], reason: string): void {
+	plan.status = "blocked";
+	plan.why = { by, reason };
+	if (s.integrating === plan.n) s.integrating = null;
+	if (by === "stop" || by === "halt") return;
+	const lost = [plan];
+	for (const from of lost)
+		for (const p of s.plans.filter((p) => p.status === "pending" && p.depends_on.includes(from.n))) {
+			p.status = "skipped";
+			p.why = { by: "dependency", reason: `plan ${from.n} is ${from.status}` };
+			lost.push(p);
+		}
+	// No pending plan is left to revise. A gap plan that comes later is not what a merge asked about.
+	if (!s.plans.some((p) => p.status === "pending"))
+		for (const p of s.plans) if (p.revision === "due") p.revision = "none";
+}
+
+/** Changes `s`: nothing new starts from now on. The first halt stays. */
+export function haltAt(s: RunState, halt: Halt): void {
+	s.halt ??= halt;
+}
+
+/** Changes `s`: a step met a stop point of the spec. An audit's step has no plan. */
+export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { words: string | null; evidence: string }, at: Time): void {
+	if (plan) block(s, plan, "stop", evidence);
+	haltAt(s, { why: "stop_point", plan: plan?.n ?? null, words, evidence, at });
+}
+
+/**
+ * What a running plan's last step stopped for, when it is not in the spec word for word. A stop that
+ * does not say which stop point it met has no words: its summary is all there is.
+ */
+export function openStop(plan: Plan): { step: string; words: string | null; evidence: string } | null {
+	const { name, report } = plan.steps.at(-1) ?? {};
+	if (plan.status !== "running" || !name || report?.status !== "stop") return null;
+	return { step: name, words: report.stop?.words ?? null, evidence: report.stop?.evidence ?? report.summary };
+}
+
+/** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
+export function endPlansOfHalt(s: RunState): void {
+	if (!s.halt || s.doing.length) return;
+	const { why, plan, evidence } = s.halt;
+	const reason = why === "stop_point" ? `run halted at plan ${plan}'s stop point` : `run halted: ${evidence}`;
+	for (const p of s.plans.filter((p) => p.status === "pending")) {
+		p.status = "skipped";
+		p.why = { by: "halt", reason };
+	}
+	for (const p of s.plans.filter((p) => p.status === "running")) {
+		const stop = openStop(p); // nobody looks any more whether it is met
+		block(s, p, "halt", stop ? `${reason}; ${stop.step} stopped: ${stop.evidence}` : reason);
+	}
+}
+
+/** A step by its name, with the plan or the audit it belongs to. */
+export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | null; audit: Audit | null } | null {
+	for (const plan of s.plans) {
+		const step = plan.steps.find((x) => x.name === name);
+		if (step) return { step, plan, audit: null };
+	}
+	for (const audit of s.audits) {
+		const step = audit.steps.find((x) => x.name === name);
+		if (step) return { step, plan: null, audit };
+	}
+	return null;
+}
+
+/** Someone has to look whether a stop point is met: after a merge, or because a step says so. */
+export function stopIsOpen(plan: Plan): boolean {
+	return openStop(plan) !== null || (plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null);
+}
+
+/** Merged, and the later plans are not revised yet. */
+export function revisionIsDue(plan: Plan): boolean {
+	return plan.status === "merged" && plan.revision === "due";
+}
+
+/** The findings a step filed. */
+export function foundBy(plan: Plan, step: string): Finding[] {
+	return plan.findings.filter((f) => f.by === step);
+}
+
+/** Two works with the same key are the same work. A plan never has two of one kind at a time. */
+export function workKey(work: Work): string {
+	if (work.do === "launch") return work.step;
+	return "plan" in work ? `${work.do} ${work.plan}` : work.do;
+}
+
+export function isDoing(s: RunState, key: string): boolean {
+	return s.doing.some((d) => workKey(d.work) === key);
+}
+
+/** The work after a plan's execute step, up to its merge. One plan at a time does it. */
+export function isTail(work: Work): boolean {
+	if (work.do === "launch") return work.plan !== null && work.kind !== "plan" && work.kind !== "execute";
+	return work.do === "merge" || (work.do === "verify" && work.stage === "merge");
+}

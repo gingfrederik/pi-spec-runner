@@ -1,0 +1,196 @@
+/** A host without I/O: it drives `decide` and `apply` as the real one does, and invents every result. */
+import assert from "node:assert/strict";
+import { apply } from "../core/apply.ts";
+import { decide } from "../core/decide.ts";
+import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
+import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
+
+type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
+type Options = { plans: PlanDraft[]; lanes?: number; checks?: string[]; baselineRed?: string[] };
+
+export const draft = (slug: string, x: Partial<PlanDraft> = {}): PlanDraft => ({
+	slug, scope: slug, depends_on: [], paths: [], stop_point: null, ...x,
+});
+
+/** A review's findings: f0, f1, ..., the blocking ones first. */
+export const blockers = (blocking: number, minor = 0) => ({
+	findings: Array.from({ length: blocking + minor }, (_, i) => ({ text: `f${i}`, category: "correctness", blocking: i < blocking })),
+});
+
+export const stopAt = (words: string, in_spec = true): Partial<StepReport> => ({
+	status: "stop", summary: "stopped", stop: { words, evidence: `${words}: seen`, in_spec },
+});
+
+function deepFreeze<T>(value: T): T {
+	if (value && typeof value === "object" && !Object.isFrozen(value)) {
+		Object.freeze(value);
+		Object.values(value).forEach(deepFreeze);
+	}
+	return value;
+}
+
+const decisionName = (d: Decision) => ("plan" in d ? `${d.kind} p${d.plan}` : d.kind);
+
+function nameOf(action: Action): string {
+	switch (action.do) {
+		case "launch": return action.step;
+		case "start_plan": return `start p${action.plan} lane ${action.lane}`;
+		case "verify": return `verify p${action.plan} ${action.stage}`;
+		case "merge": return `merge p${action.plan}`;
+		case "ask_model": return `ask ${decisionName(action.decision)}${action.reminder ? ` reminder ${action.reminder}` : ""}`;
+		case "fall_back":
+		case "abort_turn": return `${action.do} ${action.decision.kind}`;
+		case "write_answer": return `write_answer ${action.question}`;
+		default: return action.do;
+	}
+}
+
+export class Host {
+	state: RunState;
+	/** `now` is always taken from the clock. */
+	facts: Facts = { now: "", other_run_active: false, behind: [], turn_quiet_min: null, owner_present: false };
+	t = Date.parse("2026-01-01T00:00:00Z");
+	log: string[] = [];
+	answer: (d: Decision) => Answer | "none" = (d) => this.answerDefault(d);
+	red: Record<string, string[]> = {};
+	alwaysRed: Record<string, string[]> = {};
+	startFails: Record<number, { reason: string; leftover: boolean }> = {};
+	mergeFails: Record<number, string> = {};
+	opts: Required<Options>;
+
+	constructor(opts: Options) {
+		this.opts = { lanes: 1, checks: ["test"], baselineRed: [], ...opts };
+		this.state = deepFreeze(newRun({
+			slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
+			main_checkout: "/r", main_branch: "main", integration_worktree: "/r/.worktrees/demo", base_commit: "c0",
+			mux: "tmux", model: "a/b", thinking: "high", started: this.now(),
+		}));
+	}
+
+	now(): string {
+		return new Date(this.t).toISOString();
+	}
+
+	answerDefault(d: Decision): Answer {
+		switch (d.kind) {
+			case "setup": {
+				const checks = this.opts.checks.map((name) => ({ name, source: "AGENTS.md", command: name, paths: [], fresh: false, timeout_min: 60 }));
+				const lane_env = Array.from({ length: this.opts.lanes }, () => ({}));
+				return { kind: "setup", setup: { install_command: "npm ci", checks, env: {}, lane_env, pi_flags: [] }, choices: [] };
+			}
+			case "split": return { kind: "split", plans: this.opts.plans, choices: [] };
+			case "revise": return { kind: "revise", changes: [], choices: [] };
+			case "answer": return { kind: "answer", text: "yes", choices: [] };
+			case "compare": return { kind: "compare", new_reason: false, why: "same" };
+			case "stop_check": return { kind: "stop_check", met: false, evidence: "fine" };
+			case "finish": return { kind: "finish", opening: "Done." };
+		}
+	}
+
+	/** What a verify reports. */
+	results(key: string): CheckResult[] {
+		const red = [...(this.red[key] ?? []), ...(this.alwaysRed[key] ?? [])];
+		delete this.red[key];
+		return this.opts.checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
+	}
+
+	send(event: Without<RunEvent, "at">): void {
+		this.t += 1000;
+		const next = apply(this.state, { at: this.now(), ...event } as RunEvent);
+		assert.deepEqual(JSON.parse(JSON.stringify(next)), next, `${event.type} leaves something in the state that is not JSON`);
+		this.state = deepFreeze(next);
+	}
+
+	decide(facts: Partial<Facts> = {}): Action[] {
+		return decide(this.state, { ...this.facts, now: this.now(), ...facts });
+	}
+
+	next(facts: Partial<Facts> = {}): string[] {
+		return this.decide(facts).map(nameOf);
+	}
+
+	go(): string[] {
+		const did: string[] = [];
+		for (let [action] = this.decide(); action; [action] = this.decide()) {
+			did.push(nameOf(action));
+			this.log.push(nameOf(action));
+			if (did.length > 1000) throw new Error(`no end: ${did.slice(-10).join(", ")}`);
+			this.perform(action);
+		}
+		return did;
+	}
+
+	perform(action: Action): void {
+		switch (action.do) {
+			case "ask_model": {
+				const { decision } = action;
+				this.send({ type: "asked_model", decision });
+				const answer = this.answer(decision);
+				if (answer === "none") this.send({ type: "turn_ended", decision, ending: "no_call" });
+				else this.send({ type: "decided", decision, answer });
+				return;
+			}
+			case "abort_turn": return this.send({ type: "turn_ended", decision: action.decision, ending: "other" });
+			case "fall_back": return this.send({ type: "fell_back", decision: action.decision });
+			case "write_answer": return this.send({ type: "answer_written", question: action.question });
+			default:
+				this.send({ type: "intended", work: action, session_id: action.do === "launch" ? `s-${action.step}` : null });
+				this.work(action);
+		}
+	}
+
+	work(work: Work): void {
+		switch (work.do) {
+			case "baseline": {
+				const { checks, baselineRed } = this.opts;
+				const results = checks.map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
+				return this.send({ type: "baseline_done", results });
+			}
+			case "start_plan": {
+				const { plan } = work;
+				if (this.startFails[plan]) return this.send({ type: "start_failed", plan, ...this.startFails[plan] });
+				return this.send({ type: "plan_started", plan, branch: `demo-${plan}`, worktree: `/r/.worktrees/demo-${plan}` });
+			}
+			case "verify": return this.send({ type: "checked", plan: work.plan, results: this.results(`p${work.plan} ${work.stage}`) });
+			case "launch": return this.send({ type: "launched", step: work.step, handle: `@${work.step}` });
+			case "merge": {
+				const { plan } = work;
+				if (this.mergeFails[plan]) return this.send({ type: "merge_failed", plan, reason: this.mergeFails[plan] });
+				return this.send({ type: "merged", plan, commit: `m${plan}`, leaked_plan_files: [] });
+			}
+			case "write_report": return this.send({ type: "report_written" });
+		}
+	}
+
+	report(step: string, x: Partial<StepReport> = {}): string[] {
+		const report = {
+			step, status: "done", summary: "ok", commits: [], decisions: [], manual_checks: [], notes: "",
+			...(step.endsWith("-plan") ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
+			...(step.includes("-review") ? { findings: [] } : {}),
+			...(step.startsWith("audit") ? { audit_file: `/a/${step}.md`, gaps: [] } : {}),
+			...x,
+		};
+		this.send({ type: "reported", step, report: JSON.parse(JSON.stringify(report)) });
+		return this.go();
+	}
+
+	running(): string[] {
+		return this.state.doing.flatMap(({ work }) => (work.do === "launch" ? [work.step] : []));
+	}
+
+	plan(n: number): Plan {
+		const plan = this.state.plans.find((p) => p.n === n);
+		assert.ok(plan, `no plan ${n}`);
+		return plan;
+	}
+
+	finish(script: Record<string, Partial<StepReport>> = {}): string[] {
+		this.go();
+		while (!this.state.ended) {
+			const [step] = this.running();
+			assert.ok(step, `nothing runs after ${this.log.slice(-5).join(", ")}`);
+			this.report(step, script[step]);
+		}
+		return this.log;
+	}
+}
