@@ -3,7 +3,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { newRun, type RunState } from "../core/state.ts";
+import { newPlan } from "../core/plans.ts";
+import { type Audit, type Finding, newRun, type Plan, type RunState, type Setup, type Step, type StepKind } from "../core/state.ts";
+import { type RunDir, runDir, saveState } from "../io/dir.ts";
 import type { Draft } from "../step/report.ts";
 
 // The user's hooks and signing do not matter here.
@@ -73,3 +75,39 @@ export function aRun(main_checkout: string, x: Partial<RunState> = {}): RunState
 export const aDraft = (x: Partial<Draft> = {}): Draft => ({
 	status: "done", summary: "did it", commits: [], decisions: [], manual_checks: [], notes: "", ...x,
 });
+
+export const SPEC = "# Spec\n\nStop and report when the price is over 200 dollars.\n";
+
+/**
+ * A run with one step under way: a step of plan 1, whose branch demo-1-a has one commit on top of the
+ * integration branch, or an audit. Either works in `repo` itself.
+ */
+export function makeStep(
+	t: T,
+	kind: StepKind,
+	{ findings = [], setup, lane = 0 }: { findings?: Finding[]; setup?: Partial<Setup>; lane?: number } = {},
+): { repo: string; dir: RunDir; name: string; commit: string; run: RunState } {
+	const repo = makeRepo(t);
+	const base_commit = git(repo, "rev-parse", "HEAD");
+	git(repo, "branch", "demo");
+	git(repo, "switch", "-q", "-c", "demo-1-a");
+	const own = commit(repo, { "own.txt": "x" });
+
+	const name = kind === "audit" ? "audit1" : `p1-${kind}`;
+	const round = ["review", "fix", "audit"].includes(kind) ? 1 : null;
+	const step: Step = {
+		name, kind, round, session_id: "s1", handle: null, started: "2026-01-01T00:00:00Z", ended: null, launch_failures: 0, report: null,
+	};
+	const plan: Plan = {
+		...newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null }),
+		status: "running", lane, branch: "demo-1-a", worktree: repo, findings, steps: [step],
+	};
+	const audit: Audit = { g: 1, commit: own, steps: [step], file: null, gaps: null, gap_plan: null, incomplete: false };
+	const plain = aRun(repo, { integration_worktree: repo, base_commit, head: base_commit });
+	const run: RunState = { ...plain, setup: { ...plain.setup!, ...setup }, ...(kind === "audit" ? { audits: [audit] } : { plans: [plan] }) };
+
+	const dir = runDir(path.join(makeTmp(t), "run"));
+	saveState(dir, run);
+	write(dir.root, { "spec.md": SPEC });
+	return { repo, dir, name, commit: own, run };
+}

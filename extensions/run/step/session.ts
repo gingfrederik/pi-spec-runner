@@ -1,0 +1,127 @@
+/** A step's session as files: its refusals and reminders, its report, and a state that the engine reads. */
+import fs from "node:fs";
+import { stepOf } from "../core/plans.ts";
+import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
+import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.ts";
+import { branchRef } from "../io/git.ts";
+import { laneEnv } from "../io/launch.ts";
+import { checkReport, type Draft, type Snapshot, snapshot } from "./report.ts";
+
+export const MAX_REFUSALS = 5;
+export const MAX_REMINDERS = 3;
+const MINOR_MS = 10_000;
+
+/** `steps/<step>/state.json`: written by the step's session, read by the engine. */
+export type StepState = {
+	session_id: string;
+	session_file: string | null;
+	at: Time; // of the last event
+	busy: boolean; // from the start of a turn until the session settles
+	tools: { id: string; name: string; since: Time }[]; // running now
+	ending: "completed" | "aborted" | "error" | null; // of the last turn; null before the first ended
+	error: string | null; // the last response's error message
+	refusals: number;
+	reminders: number;
+	refused_stop: { words: string; evidence: string } | null; // the last one that said what it saw
+	start: Snapshot; // the worktree when the step first began
+};
+
+export class StepSession {
+	readonly dir: RunDir;
+	readonly name: string;
+	state: StepState;
+	private saved = 0; // when the state file was written
+	private problems: string | null = null; // of the last refused report
+
+	/** Throws when the run or the step is not there. */
+	constructor(root: string, name: string, who: Pick<StepState, "session_id" | "session_file">) {
+		this.dir = runDir(root);
+		this.name = name;
+		const { worktree } = this.place();
+		const old = readJson<StepState>(this.dir.step(name).state);
+		const fresh = { ending: null, error: null, refusals: 0, reminders: 0, refused_stop: null };
+		this.state = {
+			...(old?.session_id === who.session_id ? old : { ...fresh, start: old?.start ?? snapshot(worktree) }),
+			...who, at: "", busy: false, tools: [],
+		};
+		this.seen();
+	}
+
+	/** Read anew each time. base: what the engine's checks compare with. */
+	place(): { run: RunState; step: Step; plan: Plan | null; worktree: string; env: Record<string, string>; base: string } {
+		const run = loadState(this.dir);
+		const found = run && stepOf(run, this.name);
+		if (!found) throw new Error(`there is no step ${this.name} in ${this.dir.state}`);
+		const { step, plan } = found;
+		const worktree = plan ? plan.worktree : run.integration_worktree;
+		if (!worktree) throw new Error(`the plan of ${this.name} has no worktree`);
+		return { run, step, plan, worktree, env: laneEnv(run.setup, plan?.lane ?? 0), base: plan ? branchRef(run.slug) : run.base_commit };
+	}
+
+	/** `report.json` is there: the step is over. */
+	get reported(): boolean {
+		return fs.existsSync(this.dir.step(this.name).report);
+	}
+
+	/** Null: stored, the step is over. Otherwise the text for the model. The same holds for `refuse` and `remind`. */
+	report(draft: Draft): string | null {
+		const { step, plan, worktree } = this.place();
+		const open = plan?.findings.filter((f) => !f.answer) ?? [];
+		const spec = fs.readFileSync(this.dir.spec, "utf8");
+		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, start: this.state.start, open, spec });
+		const { stop, ...rest } = report;
+		const met = rest.status === "stop" ? stop : undefined;
+		if (problems.length) {
+			// Whatever the step does next, the orchestrator has to hear of it.
+			if (met?.evidence.trim()) this.state.refused_stop = met;
+			return this.refuse(problems.join("\n"));
+		}
+		this.store(met ? { ...rest, stop: { ...met, in_spec: true } } : rest);
+		return null;
+	}
+
+	refuse(why: string): string | null {
+		this.problems = why;
+		this.seen({ refusals: this.state.refusals + 1 });
+		const { refusals } = this.state;
+		if (refusals < MAX_REFUSALS) return `Refused (${refusals} of ${MAX_REFUSALS}). Fix this and call report_step again:\n${why}`;
+		return this.giveUp(`${refusals} reports were refused.`);
+	}
+
+	remind(): string | null {
+		if (this.state.reminders >= MAX_REMINDERS) return this.giveUp(`the session stopped without a report, also after ${MAX_REMINDERS} reminders.`);
+		this.seen({ reminders: this.state.reminders + 1 });
+		return (
+			"You stopped without a report. Finish the step, then call `report_step`. If you cannot finish it, report `blocked` or `failed` " +
+			`and say why. (Reminder ${this.state.reminders} of ${MAX_REMINDERS})`
+		);
+	}
+
+	/** Something happened. `minor`: saved at most every 10 s. */
+	seen(change: Partial<StepState> = {}, minor = false): void {
+		const now = Date.now();
+		Object.assign(this.state, change, { at: new Date(now).toISOString() });
+		if (minor && now - this.saved < MINOR_MS) return;
+		this.saved = now;
+		writeJson(this.dir.step(this.name).state, this.state);
+	}
+
+	/** Only `failed`, or the stop that the model reported: any other status would say something that code cannot know. */
+	private giveUp(why: string): null {
+		const stop = this.state.refused_stop;
+		this.store({
+			status: stop ? "stop" : "failed",
+			summary: `Stored by spec-runner: ${why}${this.problems ? ` What was wrong with the last one it sent:\n${this.problems}` : ""}`,
+			commits: [],
+			decisions: [],
+			manual_checks: [],
+			notes: "",
+			...(stop && { stop: { ...stop, in_spec: false } }),
+		});
+		return null;
+	}
+
+	private store(report: Omit<StepReport, "step">): void {
+		writeJson(this.dir.step(this.name).report, { step: this.name, ...report } satisfies StepReport);
+	}
+}

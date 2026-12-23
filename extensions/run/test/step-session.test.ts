@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { StepReport } from "../core/state.ts";
+import { readJson } from "../io/dir.ts";
+import { StepSession, type StepState } from "../step/session.ts";
+import { aDraft, commit, makeStep, makeTmp } from "./repo.ts";
+
+const who = (session_id = "s1") => ({ session_id, session_file: `/x/${session_id}.jsonl` });
+const open = (s: ReturnType<typeof makeStep>, id?: string) => new StepSession(s.dir.root, s.name, who(id));
+const stored = (s: ReturnType<typeof makeStep>) => readJson<StepReport>(s.dir.step(s.name).report);
+const saved = (s: ReturnType<typeof makeStep>) => readJson<StepState>(s.dir.step(s.name).state)!;
+const wrongStop = aDraft({ status: "stop", stop: { words: "the moon is full tonight", evidence: "seen" } });
+
+test("a good report is stored under the step's name", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	assert.deepEqual([step.reported, step.report(aDraft({ commits: [s.commit] })), step.reported], [false, null, true]);
+	assert.deepEqual(stored(s), { step: "p1-execute", ...aDraft({ commits: [s.commit] }) });
+});
+test("a stop of the spec is marked as one", (t) => {
+	const s = makeStep(t, "execute");
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	assert.equal(open(s).report(aDraft({ status: "stop", stop })), null);
+	assert.deepEqual(stored(s)?.stop, { ...stop, in_spec: true });
+});
+test("the fifth bad report is stored as failed", (t) => {
+	const s = makeStep(t, "review");
+	const step = open(s);
+	for (const n of [1, 2, 3, 4]) assert.match(step.report(aDraft())!, new RegExp(`^Refused \\(${n} of 5\\)[\\s\\S]*findings`));
+	assert.equal(stored(s), null);
+	assert.equal(step.report(aDraft()), null);
+	assert.equal(stored(s)?.status, "failed");
+	assert.match(stored(s)!.summary, /^Stored by spec-runner: [\s\S]*findings/);
+});
+test("three reminders, then a failed report", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	for (const n of [1, 2, 3]) assert.match(step.remind()!, new RegExp(`report_step[\\s\\S]*${n} of 3`));
+	assert.equal(step.remind(), null);
+	assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined]);
+});
+for (const [name, rest] of [
+	["refused five times", (s: StepSession) => { for (let i = 0; i < 4; i++) s.report(wrongStop); }],
+	["then calls that break the schema", (s: StepSession) => { for (let i = 0; i < 4; i++) s.refuse("no summary"); }],
+	["then silence", (s: StepSession) => { for (let i = 0; i < 4; i++) s.remind(); }],
+] as const) test(`a refused stop goes to the orchestrator: ${name}`, (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	assert.match(step.report(wrongStop)!, /not in the spec/);
+	rest(step);
+	assert.equal(stored(s)?.status, "stop");
+	assert.deepEqual(stored(s)?.stop, { ...wrongStop.stop, in_spec: false });
+});
+test("a stop without evidence is no stop", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	for (let i = 0; i < 5; i++) step.report(aDraft({ status: "stop", stop: { words: "the moon is full tonight", evidence: "" } }));
+	assert.equal(stored(s)?.status, "failed");
+});
+test("after a refused stop the step can still finish", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	step.report(wrongStop);
+	assert.equal(step.report(aDraft()), null);
+	assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["done", undefined]);
+});
+test("a reopened session goes on with its counts, another one starts anew", (t) => {
+	const s = makeStep(t, "review");
+	const first = open(s);
+	first.report(aDraft());
+	first.remind();
+	first.seen({ busy: true, tools: [{ id: "1", name: "bash", since: "x" }] });
+	const { start } = first.state;
+	commit(s.repo, { "by-review.txt": "x" });
+	const again = open(s).state;
+	assert.deepEqual([again.refusals, again.reminders, again.busy, again.tools, again.start], [1, 1, false, [], start]);
+	const other = open(s, "s2").state;
+	assert.deepEqual([other.refusals, other.reminders, other.session_file, other.start], [0, 0, "/x/s2.jsonl", start]);
+});
+test("the state file has the last event, and streaming does not write it each time", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	step.seen({ busy: true });
+	assert.equal(saved(s).busy, true);
+	step.seen({ error: "x" }, true);
+	assert.equal(saved(s).error, null);
+	t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 11_000 });
+	step.seen({}, true);
+	assert.deepEqual([saved(s).error, saved(s).at], ["x", new Date().toISOString()]);
+});
+test("a step works in its plan's worktree and lane, an audit in the integration worktree", (t) => {
+	const s = makeStep(t, "execute", { lane: 1, setup: { env: { A: "1" }, lane_env: [{}, { B: "2" }] } });
+	const { worktree, env, base } = open(s).place();
+	assert.deepEqual([worktree, env, base], [s.repo, { A: "1", B: "2" }, "refs/heads/demo"]);
+	const a = makeStep(t, "audit");
+	const audit = open(a).place();
+	assert.deepEqual([audit.worktree, audit.plan, audit.base], [a.run.integration_worktree, null, a.run.base_commit]);
+});
+test("a run or a step that is not there", (t) => {
+	const s = makeStep(t, "execute");
+	assert.throws(() => new StepSession(s.dir.root, "p9-plan", who()), /p9-plan/);
+	assert.throws(() => new StepSession(makeTmp(t), "p1-plan", who()), /p1-plan/);
+});

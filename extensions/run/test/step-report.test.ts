@@ -4,9 +4,8 @@ import path from "node:path";
 import { test } from "node:test";
 import type { Finding, FindingAnswer, StepKind } from "../core/state.ts";
 import { checkReport, type Draft, snapshot, type StepPlace } from "../step/report.ts";
-import { aDraft, commit, git, makeRepo, makeTmp, write } from "./repo.ts";
+import { aDraft, commit, git, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
-const SPEC = "# Spec\n\nStop and report when the price is over 200 dollars.\n";
 const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({ kind, worktree, start: snapshot(worktree), open: [], spec: SPEC, ...x });
 /** Each pattern matches one problem, in this order, and there are no others. */
 function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
