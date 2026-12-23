@@ -74,7 +74,7 @@ function planProblems(state: RunState, plans: Plan[], all: Plan[], spec: string)
 		if (!paths.length && (state.setup?.lane_env.length ?? 1) > 1)
 			problems.push(`Plan ${n} needs paths, because this run has two lanes: name what it writes, "." when unsure.`);
 		if (stop_point !== null && !inSpec(stop_point, spec))
-			problems.push(`The stop point of plan ${n} is not in the spec: quote the spec's words, or use null.`);
+			problems.push(`The stop point of plan ${n} is not in the spec, or too short to tell: quote the spec's whole sentence, or use null.`);
 		for (const m of depends_on) {
 			const other = all.find((p) => p.n === m);
 			if (!other) problems.push(`Plan ${n} depends on plan ${m}, which does not exist.`);

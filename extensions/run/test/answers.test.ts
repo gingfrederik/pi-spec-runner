@@ -17,6 +17,15 @@ test("stop words are found across line breaks, list and quote marks, emphasis, p
 	for (const words of ["", " ** ", "Stop when tests are red", "longer than 60 ms"]) assert.equal(inSpec(words, SPEC), false, words);
 });
 
+test("a number and a comparison are part of the stop words, and a few letters are not enough", () => {
+	const spec = "- Stop when the scroll test shows fps\n  < 30 after 5.0 s, or 1,000 frames.\n\n> Stop when it takes\n> 5-10 s.\n\n失敗則停止,啟動時間 ≧ 50 ms 也停止。\n";
+	const found = ["scroll test shows fps < 30 after 5.0 s", "shows **fps <30** after 5.0 s, or 1,000 frames", "stop when it takes 5-10 s", "失敗則停止", "啟動時間≧50 ms"];
+	for (const words of found) assert.equal(inSpec(words, spec), true, words);
+	const other = ["scroll test shows fps > 30 after 5.0 s", "scroll test shows fps 30", "shows fps < 30 after 50 s", "stop when it takes 510 s", "啟動時間 50 ms"];
+	for (const words of other) assert.equal(inSpec(words, spec), false, words);
+	for (const words of ["stop", "top", "5", "fps < 30", "停止"]) assert.equal(inSpec(words, spec), false, words);
+});
+
 test("a split is accepted, or answered with what to change", () => {
 	const split = (h: Host, plans: any[]) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans, choices: [] }, SPEC).join("\n");
 	const h = at(1);
