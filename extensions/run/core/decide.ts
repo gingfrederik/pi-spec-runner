@@ -2,7 +2,7 @@
 import { hasRedfix, lastRun, verdict } from "./checks.ts";
 import { talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
-import { foundBy, isDoing } from "./plans.ts";
+import { foundBy, isDoing, isTail } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Plan, RunState, StepKind } from "./state.ts";
 
@@ -19,18 +19,23 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
 
 	const works: Work[] = [];
+	let holder = state.integrating;
 	for (const plan of state.plans.filter((p) => p.status === "running").sort((a, b) => a.n - b.n)) {
 		const busy = state.doing.some(({ work }) => "plan" in work && work.plan === plan.n);
-		const work = busy ? null : planWork(state, plan);
-		if (work) works.push(work);
+		const work = busy ? null : planWork(state, plan, facts);
+		if (!work || (isTail(work) && holder !== null && holder !== plan.n)) continue;
+		if (isTail(work)) holder = plan.n;
+		works.push(work);
 	}
-	const next = nextPlan(state, facts.other_run_active);
+	// Starting and merging a plan both change the git directory that all worktrees share.
+	const gitBusy = [...state.doing.map((d) => d.work), ...works].some((w) => w.do === "start_plan" || w.do === "merge");
+	const next = gitBusy ? null : nextPlan(state, facts.other_run_active);
 	if (next) works.push({ do: "start_plan", ...next });
 	return works;
 }
 
 /** The next work of a running plan. It follows from what the plan did last. */
-function planWork(state: RunState, plan: Plan): Work | null {
+function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	const { n } = plan;
 	const launch = (kind: StepKind, round: number | null = null): Launch => ({
 		do: "launch",
@@ -54,6 +59,8 @@ function planWork(state: RunState, plan: Plan): Work | null {
 		case "plan":
 			return launch("execute");
 		case "execute":
+			return facts.behind.includes(n) ? launch("sync") : launch("review", 1);
+		case "sync":
 			return launch("review", 1);
 		case "review":
 			return foundBy(plan, last.name).length ? launch("fix", last.round) : verify;
