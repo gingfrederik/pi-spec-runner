@@ -1,4 +1,5 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
+import { hasRedfix, lastRun, verdict } from "./checks.ts";
 import { talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
 import { foundBy, isDoing } from "./plans.ts";
@@ -20,7 +21,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	const works: Work[] = [];
 	for (const plan of state.plans.filter((p) => p.status === "running").sort((a, b) => a.n - b.n)) {
 		const busy = state.doing.some(({ work }) => "plan" in work && work.plan === plan.n);
-		const work = busy ? null : planWork(plan);
+		const work = busy ? null : planWork(state, plan);
 		if (work) works.push(work);
 	}
 	const next = nextPlan(state, facts.other_run_active);
@@ -29,7 +30,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 }
 
 /** The next work of a running plan. It follows from what the plan did last. */
-function planWork(plan: Plan): Work | null {
+function planWork(state: RunState, plan: Plan): Work | null {
 	const { n } = plan;
 	const launch = (kind: StepKind, round: number | null = null): Launch => ({
 		do: "launch",
@@ -39,12 +40,16 @@ function planWork(plan: Plan): Work | null {
 		round,
 	});
 	const verify: Work = { do: "verify", plan: n, stage: "merge" };
-	const run = plan.check_runs.at(-1);
+	const run = lastRun(plan);
 	const last = plan.steps.at(-1);
 	if (!run) return { do: "verify", plan: n, stage: "start" };
-	if (!last) return launch("plan");
+	const checks = verdict(state, run);
+	if (!last) return checks.green ? launch("plan") : null;
 	if (!last.report) return launch(last.kind, last.round);
-	if (run.after === last.name) return { do: "merge", plan: n };
+	if (run.after === last.name) {
+		if (checks.green) return { do: "merge", plan: n };
+		return checks.undecided.length || hasRedfix(plan) ? null : launch("redfix");
+	}
 	switch (last.kind) {
 		case "plan":
 			return launch("execute");

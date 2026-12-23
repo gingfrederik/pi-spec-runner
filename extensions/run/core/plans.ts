@@ -35,6 +35,20 @@ export function planOf(s: RunState, n: number): Plan {
 	return plan;
 }
 
+/** Changes `s`: ends a plan that cannot go on. Its branch and worktree stay; what depends on it is skipped. */
+export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"], reason: string): void {
+	plan.status = "blocked";
+	plan.why = { by, reason };
+	if (s.integrating === plan.n) s.integrating = null;
+	const lost = [plan];
+	for (const from of lost)
+		for (const p of s.plans.filter((p) => p.status === "pending" && p.depends_on.includes(from.n))) {
+			p.status = "skipped";
+			p.why = { by: "dependency", reason: `plan ${from.n} is ${from.status}` };
+			lost.push(p);
+		}
+}
+
 /** A step by its name, with the plan or the audit it belongs to. */
 export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | null; audit: Audit | null } | null {
 	for (const plan of s.plans) {

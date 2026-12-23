@@ -1,4 +1,5 @@
 /** What an event means for the state. The only place that changes it. */
+import { blockWhenRed } from "./checks.ts";
 import { isDue, sameDecision } from "./decisions.ts";
 import { isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
@@ -41,6 +42,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (work?.do !== "verify" || !finished(s, workKey(work))) return false;
 			const plan = planOf(s, e.plan);
 			plan.check_runs.push({ stage: work.stage, results: e.results, compared: [], after: plan.steps.at(-1)?.name ?? null });
+			blockWhenRed(s, plan);
 			return true;
 		}
 

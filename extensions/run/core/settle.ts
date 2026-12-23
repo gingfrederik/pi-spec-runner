@@ -1,5 +1,6 @@
 /** What the model's answer to a decision means. */
-import { newPlan } from "./plans.ts";
+import { blockWhenRed } from "./checks.ts";
+import { newPlan, planOf } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import type { RunState, Time } from "./state.ts";
 
@@ -15,5 +16,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, _
 		case "split":
 			s.plans = (answer as AnswerTo<"split">).plans.map((draft, i) => newPlan(i + 1, "split", draft));
 			return;
+		case "compare": {
+			const { new_reason, why } = answer as AnswerTo<"compare">;
+			const plan = planOf(s, decision.plan);
+			plan.check_runs[decision.run - 1].compared.push({ check: decision.check, new_reason, why });
+			return blockWhenRed(s, plan);
+		}
 	}
 }
