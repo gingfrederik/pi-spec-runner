@@ -5,7 +5,9 @@ import { test } from "node:test";
 import { newPlan } from "../core/plans.ts";
 import type { RunState } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
-import { behind, branchOf, excludeWorktrees, mainBranch, openIntegration, openPlan, takePlan } from "../io/git.ts";
+import {
+	behind, branchOf, excludeWorktrees, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
+} from "../io/git.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
 type Open = { branch: string; worktree: string };
@@ -108,4 +110,61 @@ test("the plan file moves out of the worktree, and moving it again changes nothi
 	takePlan(dir, 2, file);
 	assert.deepEqual([fs.readFileSync(dir.plan(2), "utf8"), git(worktree, "status", "--porcelain")], ["committed", ""]);
 	assert.throws(() => takePlan(dir, 3, path.join(worktree, "none.md")), /none\.md/);
+});
+
+const PLAN_FILE = "docs/superpowers/plans/p.md";
+
+test("a merge is a commit of its own and names what it brought", async (t) => {
+	const { run, worktrees: [worktree] } = withPlans(t, "core");
+	const old = git(run.integration_worktree, "rev-parse", "HEAD");
+	const tip = commit(worktree, { "b.txt": "b", [PLAN_FILE]: "p" });
+	const merged = await mergePlan(run, run.plans[0]);
+	assert.deepEqual(merged, {
+		commit: git(run.main_checkout, "rev-parse", "demo"), changed: ["b.txt", PLAN_FILE], leaked_plan_files: [PLAN_FILE],
+	});
+	assert.equal(git(run.integration_worktree, "log", "-1", "--format=%s|%P"), `Merge plan 1: core|${old} ${tip}`);
+});
+
+test("a merge that is repeated gives the same result, before and after the clean-up", async (t) => {
+	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	const [plan] = run.plans;
+	commit(worktree, { "b.txt": "b" });
+	write(worktree, { "left.txt": "not committed" });
+	const first = await mergePlan(run, plan);
+	assert.ok("commit" in first);
+	assert.deepEqual(await mergePlan(run, plan), first);
+	assert.equal(removePlan(run, plan), null);
+	assert.deepEqual([fs.existsSync(worktree), git(repo, "branch", "--list", "demo-1-core")], [false, ""]);
+	assert.equal(removePlan(run, plan), null);
+	assert.deepEqual(await mergePlan(run, plan), first);
+	assert.equal(git(repo, "rev-list", "--count", "--merges", "demo"), "1");
+});
+
+test("a plan without commits merges nothing", async (t) => {
+	const { run } = withPlans(t, "core");
+	const head = git(run.integration_worktree, "rev-parse", "HEAD");
+	assert.deepEqual(await mergePlan(run, run.plans[0]), { commit: head, changed: [], leaked_plan_files: [] });
+});
+
+test("a conflict is undone, also one that a crash left behind", async (t) => {
+	const { run, worktrees } = withPlans(t, "a", "b");
+	const { integration_worktree: demo } = run;
+	const head = commit(demo, { "a.txt": "integration" });
+	commit(worktrees[0], { "a.txt": "plan" });
+	commit(worktrees[1], { "b.txt": "b" });
+	const result = await mergePlan(run, run.plans[0]);
+	assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
+	assert.deepEqual([git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")], [head, ""]);
+	assert.throws(() => git(demo, "merge", "demo-1-a"));
+	assert.ok(git(demo, "rev-parse", "MERGE_HEAD"));
+	assert.ok("commit" in (await mergePlan(run, run.plans[1])));
+});
+
+test("a merge goes only into the integration branch, and only from a branch that exists", async (t) => {
+	const { run } = withPlans(t, "core");
+	const gone = await mergePlan(run, { n: 2, slug: "gone" });
+	assert.match("reason" in gone ? gone.reason : "", /demo-2-gone is gone/);
+	git(run.integration_worktree, "switch", "-q", "-c", "elsewhere");
+	const elsewhere = await mergePlan(run, run.plans[0]);
+	assert.match("reason" in elsewhere ? elsewhere.reason : "", /elsewhere/);
 });

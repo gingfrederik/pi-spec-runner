@@ -1,7 +1,8 @@
 /** The branches and worktrees of a run, and the merge of a plan. */
 import fs from "node:fs";
 import path from "node:path";
-import { branchExists, ensureWorktree, runGit, WORKTREES_DIR } from "../../worktree/git.ts";
+import { defaultRun } from "../../worktree/fill.ts";
+import { branchExists, ensureWorktree, listWorktrees, removeWorktree, runGit, WORKTREES_DIR } from "../../worktree/git.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
 
@@ -80,6 +81,7 @@ export function behind(run: RunState): number[] {
 		.map((p) => p.n);
 }
 
+/** The branch has the commit. */
 const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
 
 /** Moves the planner's file into the run's folder and returns its new path. A committed one stays, too. */
@@ -90,4 +92,63 @@ export function takePlan(dir: RunDir, n: number, file: string): string {
 	const tracked = gitSays(path.dirname(file), "ls-files", "--error-unmatch", "--", path.basename(file));
 	if (!tracked) fs.rmSync(file);
 	return kept;
+}
+
+/** Where superpowers writes plans. They are not meant to be committed. */
+export const PLAN_FILES = "docs/superpowers/plans/";
+/** changed: the files the merge brought in. */
+export type Merged = { commit: string; changed: string[]; leaked_plan_files: string[] };
+
+const MERGE_LIMIT_MIN = 10; // a hook or a signing program can wait for someone
+
+/**
+ * Merges a plan's branch into the integration branch. Safe to repeat: a merge that is there already
+ * gives the same result, also when the branch is gone. `reason`: it did not merge, and nothing is left of the try.
+ */
+export async function mergePlan(run: RunInfo, plan: PlanId, signal?: AbortSignal): Promise<Merged | { reason: string }> {
+	const [at, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
+	const on = git(at, "branch", "--show-current");
+	if (on !== run.slug) return { reason: `the integration worktree ${at} is on ${on || "no branch"}, not on ${run.slug}` };
+	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
+
+	const isMerged = () => {
+		const [parents, title] = git(at, "log", "-1", "--no-show-signature", "--format=%P%n%s").split("\n");
+		return parents.includes(" ") && title === subject;
+	};
+	if (!branchExists(run.main_checkout, branch)) {
+		if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
+	} else if (!isIn(at, branchRef(branch), "HEAD")) {
+		const limit = AbortSignal.timeout(MERGE_LIMIT_MIN * 60_000);
+		const args = ["-C", at, "merge", "--no-ff", branchRef(branch), "-m", subject];
+		const said = await defaultRun("git", args, { signal: signal ? AbortSignal.any([signal, limit]) : limit }).then(
+			({ stdout, stderr }) => `${stdout}${stderr}`.trim(), // a conflict is on stdout
+			(e: Error) => (limit.aborted ? `no end within ${MERGE_LIMIT_MIN} minutes` : e.message),
+		);
+		if (!isIn(at, branchRef(branch), "HEAD")) {
+			gitSays(at, "merge", "--abort"); // there is none when git refused to begin
+			signal?.throwIfAborted();
+			return { reason: `${branch} does not merge into ${run.slug}: ${said}` };
+		}
+	}
+	// -z: git quotes names that are not ASCII otherwise.
+	const changed = isMerged() ? git(at, "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0").filter(Boolean) : [];
+	return { commit: git(at, "rev-parse", "HEAD"), changed, leaked_plan_files: changed.filter((file) => file.startsWith(PLAN_FILES)) };
+}
+
+/** Removes a merged plan's worktree, whatever is in it, and its branch. Returns what stayed and why. */
+export function removePlan(run: RunInfo, plan: PlanId): string | null {
+	const branch = branchOf(run.slug, plan);
+	const stays = (what: string, why: string) => `the ${what} of plan ${plan.n} is still there: ${why}`;
+	try {
+		const worktree = listWorktrees(run.main_checkout).find((wt) => wt.branch === branch);
+		if (worktree) {
+			const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
+			const { branchError } = removeWorktree(state, true);
+			return branchError ? stays("branch", branchError) : null;
+		}
+		if (branchExists(run.main_checkout, branch)) git(run.main_checkout, "branch", "-D", branch);
+		return null;
+	} catch (e) {
+		return stays("worktree or branch", (e as Error).message);
+	}
 }
