@@ -51,6 +51,11 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		const ran = await runStep(t, makeStep(t, "execute"), [[["report_step", { status: "stop", summary: "too dear", stop }]], "a", "b", "c", "d"]);
 		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop], [0, "stop", { ...stop, in_spec: true }]);
 	});
+	it("a stop that is written as a string is kept", async (t) => {
+		const sent = { ...aDraft({ status: "stop" }), stop: JSON.stringify(stop) };
+		const ran = await runStep(t, makeStep(t, "execute"), Array(7).fill([["report_step", sent]]));
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop, ran.state?.refusals], [0, "stop", { ...stop, in_spec: true }, 5]);
+	});
 	it("a stop in a report that cannot be checked is kept", async (t) => {
 		const s = makeStep(t, "execute");
 		fs.rmSync(s.dir.spec);

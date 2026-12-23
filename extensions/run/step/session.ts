@@ -137,9 +137,30 @@ export class StepSession {
 	}
 }
 
-/** The stop in what the model sent, when it says what it saw. */
+/**
+ * The stop in what the model sent, when it says what it saw. Models also write the object as a string,
+ * or a field in another shape. What cannot be read as one is all evidence: the orchestrator looks at it.
+ */
 function stopIn(sent: unknown): StepState["refused_stop"] {
-	const { status, stop } = (sent ?? {}) as { status?: unknown; stop?: { words?: unknown; evidence?: unknown } | null };
-	if (status !== "stop" || typeof stop?.evidence !== "string" || !stop.evidence.trim()) return null;
-	return { words: typeof stop.words === "string" ? stop.words : "", evidence: stop.evidence };
+	const { status, stop } = (sent ?? {}) as { status?: unknown; stop?: unknown };
+	if (status !== "stop") return null;
+	const said = typeof stop === "string" ? parsed(stop) : stop;
+	const isObject = typeof said === "object" && said !== null && !Array.isArray(said);
+	const { words, evidence } = (isObject ? said : { evidence: said }) as { words?: unknown; evidence?: unknown };
+	const saw = asText(evidence);
+	return saw.trim() ? { words: asText(words), evidence: saw } : null;
+}
+
+/** The text itself when it is no JSON. */
+function parsed(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return text;
+	}
+}
+
+function asText(value: unknown): string {
+	if (typeof value === "string") return value;
+	return value === undefined || value === null ? "" : JSON.stringify(value);
 }

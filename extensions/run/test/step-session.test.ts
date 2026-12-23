@@ -63,17 +63,26 @@ test("a stop in a call that nothing could check goes to the orchestrator", (t) =
 		[{ words: "the moon is full tonight", evidence: "seen" }, { words: "the moon is full tonight", evidence: "seen", in_spec: false }],
 		[{ words: "the price is over 200 dollars", evidence: "250" }, { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
 		[{ evidence: "250" }, { words: "", evidence: "250", in_spec: false }],
+		// Models write a nested object as a string, or its fields in another shape.
+		['{"words":"the price is over 200 dollars","evidence":"250"}', { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
+		['{"words":"the price is over 200 dollars","evid', { words: "", evidence: '{"words":"the price is over 200 dollars","evid', in_spec: false }],
+		["it costs 250", { words: "", evidence: "it costs 250", in_spec: false }],
+		["250", { words: "", evidence: "250", in_spec: false }],
+		[{ words: "the price is over 200 dollars", evidence: 250 }, { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
+		[{ words: "the price is over 200 dollars", evidence: ["a", "b"] }, { words: "the price is over 200 dollars", evidence: '["a","b"]', in_spec: true }],
+		[[{ words: "x", evidence: "250" }], { words: "", evidence: '[{"words":"x","evidence":"250"}]', in_spec: false }],
 	] as const) {
 		const s = makeStep(t, "execute");
 		const step = open(s);
 		step.refuse("no commits", { status: "stop", stop });
 		for (let i = 0; i < 4; i++) step.remind();
-		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", kept]);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", kept], JSON.stringify(stop));
 	}
 });
 test("a call that nothing could check and that says no stop with evidence ends as failed", (t) => {
-	for (const sent of [undefined, null, "stop", {}, { status: "stop" }, { status: "stop", stop: "250" }, { status: "stop", stop: { words: "x", evidence: " " } },
-		{ status: "stop", stop: { words: "x", evidence: 250 } }, { status: "failed", stop: { words: "x", evidence: "250" } }]) {
+	for (const sent of [undefined, null, "stop", {}, { status: "stop" }, { status: "stop", stop: { words: "x", evidence: " " } },
+		{ status: "stop", stop: { words: "x", evidence: null } }, { status: "stop", stop: " " }, { status: "stop", stop: "null" }, { status: "stop", stop: '{"words":"x"}' },
+		{ status: "failed", stop: { words: "x", evidence: "250" } }]) {
 		const s = makeStep(t, "execute");
 		const step = open(s);
 		for (let i = 0; i < 5; i++) step.refuse("no commits", sent);
