@@ -1,6 +1,6 @@
 /** What the model's answer to a decision means. */
 import { blockWhenRed } from "./checks.ts";
-import { block, changed, haltAt, newPlan, planOf, stopRun } from "./plans.ts";
+import { block, changed, haltAt, newPlan, openStop, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import type { RunState, Time } from "./state.ts";
 
@@ -31,12 +31,10 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			const { met, evidence } = answer as AnswerTo<"stop_check">;
 			s.choices.push({ choice: `The stop point at plan ${decision.plan} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
 			const plan = planOf(s, decision.plan);
-			const step = plan.steps.at(-1);
-			if (plan.status === "running" && step?.report) {
-				// A stop that does not say which stop point it met: its summary is all there is.
-				const stop = step.report.stop ?? { words: null, evidence: step.report.summary };
+			const stop = openStop(plan);
+			if (stop) {
 				if (met) return stopRun(s, plan, stop, at);
-				return block(s, plan, "step", `${step.name} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`);
+				return block(s, plan, "step", `${stop.step} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`);
 			}
 			plan.stop_met = met;
 			if (met) haltAt(s, { why: "stop_point", plan: plan.n, words: plan.stop_point, evidence, at });

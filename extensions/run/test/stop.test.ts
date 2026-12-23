@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import type { StepReport } from "../core/state.ts";
 import { draft, Host, stopAt } from "./host.ts";
 
 test("a stop point of the spec halts the run: nothing more starts and no audit runs", () => {
@@ -44,6 +45,18 @@ test("a stop whose words are not in the spec is settled by the orchestrator; met
 	assert.equal(h.report("p1-plan", stopAt("x", false))[0], "ask stop_check p1");
 	assert.equal(h.state.halt?.evidence, "x: seen");
 	assert.deepEqual(h.state.choices, [{ choice: "The stop point at plan 1 counts as met.", reason: "read it", alternatives: [] }]);
+});
+
+test("a stop that still waits for the orchestrator when the other plan halts the run keeps its evidence", () => {
+	for (const [stop, evidence] of [[stopAt("slow", false), "slow: seen"], [{ status: "stop" as const, summary: "too slow" }, "too slow"]] as const) {
+		const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })] });
+		h.go();
+		const step = "p1-plan";
+		h.send({ type: "reported", step, report: { step, summary: "", commits: [], decisions: [], manual_checks: [], notes: "", ...stop } as StepReport });
+		assert.deepEqual(h.next(), ["ask stop_check p1"]);
+		h.report("p2-plan", stopAt("x"));
+		assert.deepEqual(h.plan(1).why, { by: "halt", reason: `run halted at plan 2's stop point; p1-plan stopped: ${evidence}` });
+	}
 });
 
 test("not met, the step counts as blocked and independent plans go on", () => {

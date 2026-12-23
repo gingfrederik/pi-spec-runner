@@ -80,6 +80,16 @@ export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { w
 	haltAt(s, { why: "stop_point", plan: plan?.n ?? null, words, evidence, at });
 }
 
+/**
+ * What a running plan's last step stopped for, when it is not in the spec word for word. A stop that
+ * does not say which stop point it met has no words: its summary is all there is.
+ */
+export function openStop(plan: Plan): { step: string; words: string | null; evidence: string } | null {
+	const { name, report } = plan.steps.at(-1) ?? {};
+	if (plan.status !== "running" || !name || report?.status !== "stop") return null;
+	return { step: name, words: report.stop?.words ?? null, evidence: report.stop?.evidence ?? report.summary };
+}
+
 /** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
 export function endPlansOfHalt(s: RunState): void {
 	if (!s.halt || s.doing.length) return;
@@ -89,7 +99,10 @@ export function endPlansOfHalt(s: RunState): void {
 		p.status = "skipped";
 		p.why = { by: "halt", reason };
 	}
-	for (const p of s.plans.filter((p) => p.status === "running")) block(s, p, "halt", reason);
+	for (const p of s.plans.filter((p) => p.status === "running")) {
+		const stop = openStop(p); // nobody looks any more whether it is met
+		block(s, p, "halt", stop ? `${reason}; ${stop.step} stopped: ${stop.evidence}` : reason);
+	}
 }
 
 /** A step by its name, with the plan or the audit it belongs to. */
@@ -105,14 +118,9 @@ export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | nu
 	return null;
 }
 
-/** Its last step stopped for something that is not in the spec word for word. */
-function stepStopped(plan: Plan): boolean {
-	return plan.status === "running" && plan.steps.at(-1)?.report?.status === "stop";
-}
-
 /** Someone has to look whether a stop point is met: after a merge, or because a step says so. */
 export function stopIsOpen(plan: Plan): boolean {
-	return stepStopped(plan) || (plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null);
+	return openStop(plan) !== null || (plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null);
 }
 
 /** Merged, and the later plans are not revised yet. */
