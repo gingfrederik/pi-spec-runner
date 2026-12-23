@@ -286,6 +286,87 @@ test("a quiet turn is not ended while the owner types", async (t) => {
 	assert.equal(s.model.aborted, 1);
 });
 
+test("the end of a quiet turn is not taken for a second quiet one", async (t) => {
+	const s = await askedOnce(t);
+	await s.minutes(30);
+	assert.equal(s.model.aborted, 1);
+	s.host.turnEnded("other"); // the model is busy a moment longer
+	await ticks(5);
+	assert.deepEqual([s.model.aborted, s.model.asked.length], [1, 1]);
+	s.model.running = false;
+	await until(() => s.model.asked.length === 2, "the reminder");
+});
+
+/** A quiet turn has just been aborted. `calls`: what was saved as missed at each call of `stuck`. */
+async function abortedOnce(t: T, options: Pick<HostOptions, "draft"> = {}) {
+	const calls: (number | undefined)[] = [];
+	const s = await askedOnce(t, NEW, { ...options, stuck: () => calls.push(loadState(s.dir)!.decision?.missed) });
+	await s.minutes(30);
+	assert.equal(s.model.aborted, 1);
+	return { ...s, calls };
+}
+
+test("a turn that goes on for 5 minutes after its abort is told once, when it is saved as missed", async (t) => {
+	const s = await abortedOnce(t);
+	await s.minutes(4);
+	assert.deepEqual([s.calls, s.endings()], [[], []]);
+	await s.minutes(1);
+	assert.deepEqual([s.calls, s.endings()], [[1], ["other"]]);
+	await s.minutes(40);
+	assert.deepEqual([s.calls, s.endings(), s.model.aborted, s.model.asked.length], [[1], ["other"], 1, 1]);
+});
+
+test("a stuck turn that is not the host's is told too", async (t) => {
+	let calls = 0;
+	const s = setUp(t, NEW, { stuck: () => calls++ });
+	s.model.begin();
+	s.host.start();
+	await s.minutes(34);
+	assert.deepEqual([s.model.aborted, calls], [1, 0]);
+	await s.minutes(2);
+	assert.deepEqual([calls, s.endings()], [1, []]);
+});
+
+test("a turn that ends in time after its abort is not stuck", async (t) => {
+	const s = await abortedOnce(t);
+	await s.minutes(4);
+	s.model.end("other");
+	await until(() => s.model.asked.length === 2, "the reminder");
+	await s.minutes(20);
+	assert.deepEqual([s.calls, s.host.state.decision?.missed], [[], 1]);
+});
+
+test("an aborted turn whose end is not told does not make the next one stuck", async (t) => {
+	const s = await abortedOnce(t);
+	s.model.running = false;
+	await s.look();
+	await s.minutes(1);
+	await until(() => s.model.asked.length === 2, "the reminder");
+	await s.minutes(20);
+	assert.deepEqual([s.calls, s.endings()], [[], ["other"]]);
+});
+
+test("a stuck turn is left alone while the owner types", async (t) => {
+	let typed = "";
+	const s = await abortedOnce(t, { draft: () => typed });
+	typed = "what is it doing?";
+	await s.look();
+	await s.minutes(28);
+	assert.deepEqual([s.calls, s.endings()], [[], []]);
+	await s.minutes(3);
+	assert.deepEqual(s.calls, [1]);
+});
+
+test("a sleep right after the abort is no time in which the turn could end", async (t) => {
+	const s = await abortedOnce(t);
+	s.clock.ahead += 9 * HOUR;
+	await s.look();
+	await s.minutes(4);
+	assert.deepEqual([s.calls, s.endings()], [[], []]);
+	await s.minutes(1);
+	assert.deepEqual(s.calls, [1]);
+});
+
 test("a night of sleep is no quiet turn, and none that did not begin", async (t) => {
 	const s = await askedOnce(t);
 	await ticks(3);
@@ -443,4 +524,45 @@ test("an answer that cannot be saved yet is not lost", { skip }, async (t) => {
 	assert.deepEqual([s.host.state.setup, s.count("decided"), s.endings()], [noChecks, 1, []]);
 	const log = fs.readFileSync(s.dir.events, "utf8").trim().split("\n").map((line): RunEvent => JSON.parse(line));
 	assert.deepEqual(log.reduce(apply, s.run), loadState(s.dir));
+});
+
+test("a stuck turn is told only when its end is saved", { skip }, async (t) => {
+	const s = await abortedOnce(t);
+	await s.minutes(4);
+	const free = s.fullDisk();
+	await s.minutes(1);
+	await until(() => s.shown.length > 0, "a word about it");
+	await ticks(5);
+	assert.deepEqual(s.calls, []);
+	free();
+	await until(() => s.calls.length > 0, "the call");
+	assert.deepEqual([s.calls, s.endings()], [[1], ["other"]]);
+});
+
+/** The fallback is due, and the disk is full. */
+async function fallbackWaits(t: T) {
+	const s = await askedOnce(t);
+	for (let i = 0; i < 5; i++) s.host.refused();
+	const free = s.fullDisk();
+	await until(() => s.shown.length > 0, "a word about it");
+	await ticks(5);
+	assert.deepEqual([s.host.state.halt, s.host.state.decision?.refused, s.count("fell_back")], [null, 5, 0]);
+	return { ...s, free };
+}
+
+test("a fallback that cannot be saved applies later, once", { skip }, async (t) => {
+	const s = await fallbackWaits(t);
+	s.free();
+	await until(() => s.host.state.halt !== null, "the fallback");
+	await ticks(5);
+	assert.deepEqual([s.host.state.halt?.why, s.count("fell_back")], ["setup", 1]);
+});
+
+test("a good answer counts while the fallback cannot be saved", { skip }, async (t) => {
+	const s = await fallbackWaits(t);
+	assert.deepEqual(s.host.answer(setupAnswer), []);
+	s.free();
+	await until(() => s.host.state.setup !== null, "the answer");
+	await ticks(5);
+	assert.deepEqual([s.host.state.halt, s.count("fell_back"), s.count("decided")], [null, 0, 1]);
 });

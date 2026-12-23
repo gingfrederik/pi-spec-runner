@@ -43,6 +43,7 @@ export type HostOptions = {
 	model: Model;
 	show(text: string): void; // to the owner, in the orchestrator's tab
 	draft?: () => string; // what the owner is typing there
+	stuck?: () => void; // an aborted turn does not end, and only a new process helps
 	env?: Record<string, string>; // carriedEnv, for every step
 	flags?: string[]; // more flags for every step's pi
 	tick_ms?: number; // 30_000
@@ -57,6 +58,7 @@ const MIN_MS = 60_000;
 const SLEPT_MS = 2 * MIN_MS; // a tick that is later than this: the computer slept
 const STARTING_MS = MIN_MS; // a new window may need this long until its launch file has written its record
 const IDLE_MS = MIN_MS; // a turn that was asked for and does not run for this long has ended, or never began
+const ABORT_MS = 5 * MIN_MS; // a tool that does not listen can keep a turn going after its abort
 const OWNER_STAYS_MS = 30 * MIN_MS; // after the last sign that the owner is there
 const PI_END_POLLS = 100; // of 100 ms each
 const MORE_STARTS = 5;
@@ -81,7 +83,7 @@ export class RunHost {
 	private readonly told = new Set<string>();
 
 	private turn: { decision: Decision; started: boolean; answered: boolean } | null = null; // the one that this host asked for
-	private aborted = false; // the running turn, whoever started it
+	private aborted: { at: number; told: boolean } | null = null; // the running turn, whoever started it; told: to `stuck`
 	private ran_at: number; // the last time that a turn was seen running
 	private quiet_from: number; // the last event of a turn, or the last time that the model was idle
 	private owner_spoke = false; // since the last turn ended
@@ -222,7 +224,7 @@ export class RunHost {
 
 	private can(action: Action): boolean {
 		if (action.do === "ask_model") return this.turn === null && !this.options.model.busy();
-		return action.do !== "abort_turn" || !this.aborted;
+		return action.do !== "abort_turn" || this.aborted === null;
 	}
 
 	/** Of a work only `intended` is recorded here. The next pass carries it. */
@@ -352,7 +354,9 @@ export class RunHost {
 	/** Can come for any turn, also for one from before the host's question, which has not started then. */
 	turnEnded(how: "completed" | "outage" | "other"): void {
 		const { owner_spoke } = this;
-		this.owner_spoke = this.aborted = false;
+		this.owner_spoke = false;
+		this.aborted = null;
+		this.quiet_from = this.clock(); // the model can be busy a moment longer
 		if (this.turn?.started) this.endTurn(how !== "completed" ? how : owner_spoke ? "restart" : "no_call");
 		this.wake();
 	}
@@ -395,7 +399,7 @@ export class RunHost {
 	}
 
 	private abortTurn(): void {
-		this.aborted = true;
+		this.aborted = { at: this.clock(), told: false };
 		this.wake(); // the works that are next do not wait for its end
 		this.options.model.abort();
 	}
@@ -409,12 +413,23 @@ export class RunHost {
 
 		const busy = this.options.model.busy();
 		if (busy) this.ran_at = now;
-		else [this.quiet_from, this.aborted] = [now, false];
+		else [this.quiet_from, this.aborted] = [now, null];
 		if (this.turn && now - Math.max(this.ran_at, this.awake_since) >= IDLE_MS) this.endTurn("other");
-		if (!busy || this.aborted || this.state.decision?.turn) return; // for an open decision `talk` says when
 		const { turn_quiet_min, owner_present } = this.turnFacts();
+		if (!busy || owner_present) return;
+		if (this.aborted) return this.lookAtAborted(this.aborted, now);
+		if (this.state.decision?.turn) return; // `talk` says when
 		const unneeded = this.turn !== null && !this.turn.answered; // its decision went away
-		if (!owner_present && (unneeded || turn_quiet_min! >= QUIET_MIN)) this.abortTurn();
+		if (unneeded || turn_quiet_min! >= QUIET_MIN) this.abortTurn();
+	}
+
+	/** While the turn goes on nothing can be asked, so the run could not end. */
+	private lookAtAborted(aborted: { at: number; told: boolean }, now: number): void {
+		if (aborted.told || now - Math.max(aborted.at, this.awake_since) < ABORT_MS) return;
+		if (this.turn) this.endTurn("other");
+		if (!this.flush()) return; // the next process has to know that this turn counts
+		aborted.told = true;
+		this.options.stuck?.();
 	}
 
 	private turnFacts(): Pick<Facts, "now" | "turn_quiet_min" | "owner_present"> {
