@@ -8,7 +8,7 @@ import type { Draft } from "./report.ts";
 import { StepSession } from "./session.ts";
 import { ask, Checks, checksText, waitLimit } from "./wait.ts";
 
-const textResult = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
+export const textResult = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
 
 /** Throws when the run or the step is not there. */
 export function startStep(pi: ExtensionAPI, role: { run: string; step: string }, ctx: ExtensionContext): void {

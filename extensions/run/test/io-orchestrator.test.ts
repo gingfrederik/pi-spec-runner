@@ -90,21 +90,27 @@ test("the pauses grow up to 30 minutes", (t) => {
 	assert.equal(s.lines().length, 9);
 });
 
-test("a pi whose beat is old in two checks is ended and opened again", (t) => {
-	const s = setUp(t);
-	const [calls, owner] = [s.calls, s.dir.owner].map((file) => JSON.stringify(file));
-	s.stubs({
-		pi: `#!/bin/bash
+for (const [how, hangs] of [
+	["by the signal", "exec sleep 60"],
+	["with 0, as when the owner quits it,", "trap 'kill $!; exit 0' TERM; sleep 60 & wait"],
+])
+	test(`a pi whose beat is old in two checks and that ends ${how} is opened again`, (t) => {
+		const s = setUp(t);
+		const [calls, owner] = [s.calls, s.dir.owner].map((file) => JSON.stringify(file));
+		s.stubs({
+			pi: `#!/bin/bash
 echo $$ >> ${calls}
-if [ "$(wc -l < ${calls})" -eq 1 ]; then touch -t ${OLD} ${owner}; exec sleep 60; fi
+if [ "$(wc -l < ${calls})" -eq 1 ]; then touch -t ${OLD} ${owner}; ${hangs}; fi
 rm -f ${owner}
 `,
+		});
+		// The second pi has two checks' time to remove the old lease.
+		const { status, stdout } = s.start({}, { check_s: 0.5 });
+		assert.deepEqual([status, stdout], [0, "[pi ended with 1 and starts again in 0 s]\n"]);
+		const pids = s.lines().map(Number);
+		assert.equal(pids.length, 2);
+		assert.throws(() => process.kill(pids[0], 0), { code: "ESRCH" });
 	});
-	assert.equal(s.start().status, 0);
-	const pids = s.lines().map(Number);
-	assert.equal(pids.length, 2);
-	assert.throws(() => process.kill(pids[0], 0), { code: "ESRCH" });
-});
 
 test("one old beat is not enough", (t) => {
 	const s = setUp(t);

@@ -174,8 +174,9 @@ test("real tmux: the recorded window is the one that was opened", { skip: noTmux
 	assert.deepEqual([exit_code, recorded], [3, handle]);
 });
 
-test("a tab is given our agent folder, when we have one of our own", () => {
-	assert.deepEqual(carriedEnv({ PI_CODING_AGENT_DIR: "/x", HOME: "/h" }), { PI_CODING_AGENT_DIR: "/x" });
+test("a tab is given our agent folder and the variables of a dry run, when we have them", () => {
+	const ours = { PI_CODING_AGENT_DIR: "/x", SPEC_RUNNER_HOME: "/y", SPEC_RUNNER_FLAGS: "[]" };
+	assert.deepEqual(carriedEnv({ ...ours, PI_HIDE_STATUS: "1", HOME: "/h" }), ours);
 	assert.deepEqual(carriedEnv({ HOME: "/h" }), {});
 });
 

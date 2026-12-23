@@ -1,24 +1,32 @@
-/** Runs a step in a real Pi, in a tmux of its own or a Rex session of its own. */
+/** Runs a step or an orchestrator in a real Pi, in a tmux of its own; a step also in a Rex session of its own. */
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { defaultRun } from "../../worktree/fill.ts";
+import type { RunEvent } from "../core/protocol.ts";
 import type { RunState, StepReport } from "../core/state.ts";
-import { readJson } from "../io/dir.ts";
-import { launchStep, type StepProcess } from "../io/launch.ts";
-import { bootId, isAlive } from "../io/lease.ts";
-import { type Mux, multiplexer } from "../io/mux.ts";
+import { orchestratorText } from "../host/ask.ts";
+import { loadState, readIntact, readJson, type RunDir, saveState } from "../io/dir.ts";
+import { closeStep, launchStep, type StepProcess } from "../io/launch.ts";
+import { bootId, isAlive, type Owner } from "../io/lease.ts";
+import { type Multiplexer, type Mux, multiplexer } from "../io/mux.ts";
+import { openOrchestrator } from "../io/orchestrator.ts";
 import { type Role, roleEnv } from "../role.ts";
 import type { StepState } from "../step/session.ts";
 import { type makeStep, ownTmux, type T } from "./repo.ts";
+import { atEnd, LONG_MS, simRun } from "./sim.ts";
 
 /** The arguments as an object, or as the text that the model wrote. */
 type Calls = [tool: string, args: Record<string, unknown> | string][];
-/** A text, a failed response, tool calls, or tool calls in a response that hit the output limit. */
-export type Say = string | { error: string } | Calls | { cut: Calls };
-/** seen: the text of the last message of each request. */
-export type Ran = { exit: number | null; report: StepReport | null; state: StepState | null; seen: string[] };
+/**
+ * A text, a failed response, tool calls, tool calls in a response that hit the output limit, or no
+ * response at all, until the turn is aborted or also after that.
+ */
+export type Say = string | { error: string } | Calls | { cut: Calls } | { hang: "until aborted" | "for ever" };
+/** seen: the text of the last message of each request. tools: the names of all tools at the last one. */
+type Heard = { seen: string[]; tools: string[] };
+export type Ran = Heard & { exit: number | null; report: StepReport | null; state: StepState | null };
 
 const missing = ["pi", "tmux"].filter((name) => spawnSync("which", [name]).status !== 0);
 /** For test options. */
@@ -26,7 +34,15 @@ export const skip: string | false = missing.length > 0 && `no ${missing.join(" a
 
 const LIMIT_MS = 20_000;
 const extension = (name: string) => path.join(import.meta.dirname, name);
-const linesOf = (file: string) => fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+// The file is there, and empty, a moment before its first line.
+const linesOf = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean) : []);
+const heard = (answers: string): Heard => ({
+	seen: linesOf(`${answers}.seen`).map((line) => JSON.parse(line)),
+	tools: readIntact<string[]>(`${answers}.tools`) ?? [],
+});
+export const muxOf = (own: string[]) => multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
+/** The flags of a pi with the scripted model and this extension, and nothing of the owner's. */
+export const FAUX_FLAGS = ["-ne", "--offline", "-e", extension("faux.ts"), "-e", extension("../index.ts")];
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -38,11 +54,12 @@ export async function runStep(
 	t: T,
 	step: ReturnType<typeof makeStep>,
 	says: Say[],
-	{ session_id = randomUUID(), role = { role: "step", run: step.dir.root, step: step.name }, env = {}, until = () => false, real }: {
+	{ session_id = randomUUID(), role = { role: "step", run: step.dir.root, step: step.name }, env = {}, until = () => false, tmux, real }: {
 		session_id?: string;
 		role?: Role | null;
 		env?: Record<string, string>;
 		until?: (now: Ran) => boolean;
+		tmux?: string[]; // from ownTmux, when the test needs that server itself
 		real?: { mux: Mux; model: string; prompt: string; limit_ms: number };
 	} = {},
 ): Promise<Ran> {
@@ -53,16 +70,14 @@ export async function runStep(
 	fs.rmSync(`${answers}.seen`, { force: true });
 
 	const which = real?.mux ?? "tmux";
-	const own = which === "tmux" ? ownTmux(t) : []; // Rex has one server: there the session is our own
-	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
-	const flags = real ? ["--session-dir", at("sessions")] : ["-ne", "--offline", "-e", extension("faux.ts")];
+	const mux = muxOf(which === "tmux" ? (tmux ?? ownTmux(t)) : []); // Rex has one server: there the session is our own
 	const run: RunState = {
 		...step.run,
 		mux: which,
 		slug: real ? `spec-runner-test-${randomBytes(4).toString("hex")}` : step.run.slug,
 		model: real?.model ?? "faux/m",
 		thinking: "off",
-		setup: { ...step.run.setup!, pi_flags: [...flags, "-e", extension("../index.ts")] },
+		setup: { ...step.run.setup!, pi_flags: real ? ["--session-dir", at("sessions"), "-e", extension("../index.ts")] : FAUX_FLAGS },
 	};
 	const launch = {
 		step: step.name, session_id, cwd: step.repo, lane: 0, contract: "This is a test.", prompt: real?.prompt ?? "go",
@@ -79,8 +94,7 @@ export async function runStep(
 		exit: readJson<StepProcess>(files.process)?.exit_code ?? null,
 		report: readJson<StepReport>(files.report),
 		state: readJson<StepState>(files.state),
-		// The file is there, and empty, a moment before its first line.
-		seen: fs.existsSync(`${answers}.seen`) ? linesOf(`${answers}.seen`).map((line) => JSON.parse(line)) : [],
+		...heard(answers),
 	});
 	try {
 		const end = Date.now() + (real?.limit_ms ?? LIMIT_MS);
@@ -102,4 +116,63 @@ async function closeWindow(file: string, close: () => Promise<void>): Promise<vo
 	const children = shell ? spawnSync("pgrep", ["-P", `${shell}`]).stdout.toString().split("\n").filter(Boolean).map(Number) : [];
 	await close();
 	for (let i = 0; i < 100 && children.some((pid) => isAlive({ pid, boot_id: bootId() })); i++) await pause(50);
+}
+
+/** owner: who drives the run. */
+export type Look = Heard & { run: RunState; events: RunEvent[]; owner: Owner | null; tab: StepProcess | null };
+export type Orchestrator = {
+	dir: RunDir;
+	mux: Multiplexer;
+	handle: string;
+	look(): Look;
+	/** Fails with what the window shows. */
+	until(ok: (now: Look) => boolean, what: string): Promise<Look>;
+	/** Waits until the window shows the text. */
+	shows(text: string): Promise<void>;
+};
+
+/**
+ * Opens a run without a setup in a real Pi whose model says `says` in turn, also after its session
+ * was opened again. `prepare` changes the run before that. The window is closed at the end of the test.
+ */
+export async function runOrchestrator(
+	t: T,
+	{ says, prepare = () => {}, env = {} }: { says: Say[]; prepare?: (run: RunState, dir: RunDir) => void; env?: Record<string, string> },
+): Promise<Orchestrator> {
+	const { dir, run, agent_dir } = simRun(t, { setup: null, baseline: null, plans: [], model: "faux/m", thinking: "off" });
+	prepare(run, dir);
+	saveState(dir, run);
+	const answers = path.join(agent_dir, "answers.json");
+	fs.writeFileSync(answers, JSON.stringify(says));
+
+	const mux = muxOf(ownTmux(t));
+	atEnd(t, () => closeStep(dir.orchestrator, mux));
+	const launch = {
+		contract: orchestratorText(run, dir),
+		env: {
+			...roleEnv({ role: "orchestrator", run: dir.root }),
+			FAUX_ANSWERS: answers, PI_CODING_AGENT_DIR: path.join(agent_dir, "pi"), SPEC_RUNNER_HOME: agent_dir, ...env,
+		},
+		flags: FAUX_FLAGS,
+	};
+	const { handle } = await openOrchestrator(run, dir, launch, mux, { first_pause_s: 0 });
+	const look = (): Look => ({
+		run: loadState(dir)!,
+		events: linesOf(dir.events).map((line) => JSON.parse(line)),
+		owner: readIntact<Owner>(dir.owner),
+		tab: readIntact<StepProcess>(dir.orchestrator.process),
+		...heard(answers),
+	});
+	const until: Orchestrator["until"] = async (ok, what) => {
+		for (const end = Date.now() + LONG_MS; ; await pause(50)) {
+			const now = look();
+			if (ok(now)) return now;
+			if (Date.now() > end) throw new Error(`never happened: ${what}\n${JSON.stringify(now, null, 2)}\n${await mux.tail(handle)}`);
+		}
+	};
+	const shows = async (text: string) => {
+		for (const end = Date.now() + LONG_MS; !(await mux.tail(handle)).includes(text); await pause(50))
+			if (Date.now() > end) throw new Error(`never shown: ${text}\n${await mux.tail(handle)}`);
+	};
+	return { dir, mux, handle, look, until, shows };
 }

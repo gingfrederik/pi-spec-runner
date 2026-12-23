@@ -135,9 +135,11 @@ export async function launchStep(
 	}
 }
 
+const CARRIED = ["PI_CODING_AGENT_DIR", "SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS"];
+
 /** What a new tab does not get from us: it starts with the login shell's environment. */
 export function carriedEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-	return env.PI_CODING_AGENT_DIR ? { PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR } : {};
+	return Object.fromEntries(CARRIED.flatMap((name) => (env[name] ? [[name, env[name]]] : [])));
 }
 
 /** Its pi runs in an open window. Null: the launch file has not written its record yet. */
