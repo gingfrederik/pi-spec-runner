@@ -1,6 +1,6 @@
 /** What an event means for the state. The only place that changes it. */
 import { blockWhenRed } from "./checks.ts";
-import { isDue, sameDecision } from "./decisions.ts";
+import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { block, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
@@ -102,19 +102,53 @@ function change(s: RunState, e: RunEvent): boolean {
 			s.ended = e.at;
 			return true;
 
+		case "asked": {
+			const { id, step, text } = e;
+			if (!isDoing(s, step) || s.questions.some((q) => q.id === id)) return false;
+			s.questions.push({ id, step, text, asked: e.at, answer: null, delivered: false });
+			return true;
+		}
+
+		case "answer_written": {
+			const question = s.questions.find((q) => q.id === e.question);
+			if (!question || question.answer === null || question.delivered) return false;
+			question.delivered = true;
+			return true;
+		}
+
 		case "asked_model":
 			if (s.decision ? s.decision.turn || !sameDecision(s.decision.decision, e.decision) : !isDue(s, e.decision)) return false;
 			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
 			s.decision.turn = true;
 			return true;
 
+		case "turn_ended": {
+			const open = s.decision;
+			if (!open?.turn || !sameDecision(open.decision, e.decision)) return false;
+			open.turn = false;
+			if (e.ending === "outage") s.outage = { since: s.outage?.since ?? e.at, retry_at: retryAt(e.at) };
+			if (e.ending === "no_call" || e.ending === "other") {
+				open.missed++;
+				s.outage = null;
+			}
+			return true;
+		}
+
+		case "call_refused":
+			if (!s.decision || !sameDecision(s.decision.decision, e.decision)) return false;
+			s.decision.refused++;
+			return true;
+
 		case "decided":
 			if (!isDue(s, e.decision)) return false;
 			settle(s, e.decision, e.answer, e.at);
+			s.outage = null;
 			return true;
 
-		default:
-			return false;
+		case "fell_back":
+			if (!isDue(s, e.decision)) return false;
+			settle(s, e.decision, null, e.at);
+			return true;
 	}
 }
 

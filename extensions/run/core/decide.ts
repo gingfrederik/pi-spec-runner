@@ -11,8 +11,11 @@ export const MAX_ROUNDS = 3;
 
 export function decide(state: RunState, facts: Facts): Action[] {
 	if (state.ended) return [];
+	const answers = state.questions
+		.filter((q) => q.answer !== null && !q.delivered && isDoing(state, q.step))
+		.map((q): Action => ({ do: "write_answer", question: q.id }));
 	const said = talk(state, facts);
-	return [...(said ? [said] : []), ...nextWorks(state, facts)];
+	return [...answers, ...(said ? [said] : []), ...nextWorks(state, facts)];
 }
 
 function nextWorks(state: RunState, facts: Facts): Work[] {

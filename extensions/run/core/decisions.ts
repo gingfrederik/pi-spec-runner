@@ -1,17 +1,30 @@
 /** Which judgement the model has to make now. */
 import { lastRun, verdict } from "./checks.ts";
 import { runOver } from "./outcome.ts";
-import { revisionIsDue, stopIsOpen } from "./plans.ts";
+import { isDoing, revisionIsDue, stopIsOpen } from "./plans.ts";
 import type { Decision, Facts, Talk } from "./protocol.ts";
-import type { RunState } from "./state.ts";
+import type { RunState, Time } from "./state.ts";
 
-/** Every open judgement, the most urgent first. */
+/** Reminders to turns that ended without an answer; after the last one the fallback applies. */
+export const MAX_REMINDERS = 2;
+/** Answers that could not be applied before the fallback applies. */
+export const MAX_REFUSED = 5;
+/** Minutes between two tries while the model cannot be reached. */
+export const RETRY_MIN = 30;
+/** Minutes without an event after which a turn is taken for stuck. */
+export const QUIET_MIN = 30;
+/** Longer than the window of a weekly usage limit. */
+export const OUTAGE_DAYS = 8;
+
+/** Every open judgement, the most urgent first. A question goes first: its step stands still. */
 export function dueDecisions(state: RunState): Decision[] {
 	const due: Decision[] = [];
-	if (runOver(state) && !state.opening) return [{ kind: "finish" }];
+	for (const { id, step, answer } of state.questions)
+		if (answer === null && isDoing(state, step)) due.push({ kind: "answer", question: id });
+	if (runOver(state) && !state.opening) due.push({ kind: "finish" });
+	if (state.halt) return due;
 	if (!state.setup) due.push({ kind: "setup" });
 	if (state.baseline && !state.plans.length) due.push({ kind: "split" });
-	if (state.halt) return due;
 	for (const plan of state.plans.filter(stopIsOpen)) due.push({ kind: "stop_check", plan: plan.n });
 	for (const plan of state.plans.filter((p) => p.status === "running")) {
 		const run = lastRun(plan);
@@ -31,10 +44,24 @@ export function isDue(state: RunState, decision: Decision): boolean {
 	return dueDecisions(state).some((d) => sameDecision(d, decision));
 }
 
-/** What to do about the open decision, or else about the first due one. */
-export function talk(state: RunState, _facts: Facts): Talk | null {
-	const open = state.decision;
+const minutes = (from: Time, to: Time) => (Date.parse(to) - Date.parse(from)) / 60_000;
+
+/** When to try again after the model could not be reached. */
+export function retryAt(at: Time): Time {
+	return new Date(Date.parse(at) + RETRY_MIN * 60_000).toISOString();
+}
+
+/** What to do about the open decision, or else about the first due one. The open one stays open while it is due. */
+export function talk(state: RunState, { now, turn_quiet_min, owner_present }: Facts): Talk | null {
+	const { decision: open, outage } = state;
 	const decision = open?.decision ?? dueDecisions(state)[0];
-	if (!decision || open?.turn) return null;
-	return { do: "ask_model", decision, reminder: 0 };
+	if (!decision) return null;
+	if (open && (open.missed > MAX_REMINDERS || open.refused >= MAX_REFUSED)) return { do: "fall_back", decision };
+	if (open?.turn) {
+		const stuck = turn_quiet_min !== null && turn_quiet_min >= QUIET_MIN && !owner_present;
+		return stuck ? { do: "abort_turn", decision } : null;
+	}
+	if (outage && minutes(outage.since, now) >= OUTAGE_DAYS * 24 * 60) return { do: "fall_back", decision };
+	if (outage && minutes(outage.retry_at, now) < 0) return null;
+	return { do: "ask_model", decision, reminder: open?.missed ?? 0 };
 }

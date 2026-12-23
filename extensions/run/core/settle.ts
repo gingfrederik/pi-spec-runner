@@ -6,10 +6,21 @@ import type { RunState, Time } from "./state.ts";
 
 type AnswerTo<K extends Decision["kind"]> = Extract<Answer, { kind: K }>;
 
-/** Changes `s`. The answer was checked before (`answerProblems`). */
+export const FALLBACK_ANSWER = "Decide yourself and list it under decisions.";
+
+/**
+ * Changes `s`. The answer was checked before (`answerProblems`); `null` means the model gave none,
+ * and the fallback applies.
+ */
 export function settle(s: RunState, decision: Decision, answer: Answer | null, at: Time): void {
-	if (answer && "choices" in answer) s.choices.push(...answer.choices);
+	if (!answer) return fallBack(s, decision, at);
+	if ("choices" in answer) s.choices.push(...answer.choices);
 	switch (decision.kind) {
+		case "answer": {
+			const question = s.questions.find((q) => q.id === decision.question);
+			if (question) question.answer = (answer as AnswerTo<"answer">).text;
+			return;
+		}
 		case "setup":
 			s.setup = (answer as AnswerTo<"setup">).setup;
 			return;
@@ -49,5 +60,45 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 		case "finish":
 			s.opening = { text: (answer as AnswerTo<"finish">).opening };
 			return;
+	}
+}
+
+/** The careful answer where one exists: a wrong guess must not let work merge or a stop point pass. */
+function fallBack(s: RunState, decision: Decision, at: Time): void {
+	const record = (choice: string) =>
+		s.choices.push({ choice, reason: "The orchestrator's model gave no answer that could be applied.", alternatives: [] });
+	const settled = (choice: string, answer: Answer) => {
+		record(choice);
+		settle(s, decision, answer, at);
+	};
+	switch (decision.kind) {
+		case "answer":
+			return settled(`Question ${decision.question} was left to the step that asked it.`, {
+				kind: "answer", text: FALLBACK_ANSWER, choices: [],
+			});
+		case "setup":
+			record("The run ended before its first plan.");
+			return haltAt(s, {
+				why: "setup", plan: null, words: null, evidence: "it is not known what the repo checks, so nothing can be verified", at,
+			});
+		case "split": {
+			const plan = { slug: "whole-spec", scope: "The whole spec.", depends_on: [], paths: ["."], stop_point: null };
+			return settled("One plan covers the whole spec.", { kind: "split", plans: [plan], choices: [] });
+		}
+		case "stop_check":
+			return settled(`The stop point at plan ${decision.plan} counts as met.`, {
+				kind: "stop_check", met: true, evidence: "nobody could say whether it is met",
+			});
+		case "compare":
+			return settled(`The red check ${decision.check} of plan ${decision.plan} counts as a new failure.`, {
+				kind: "compare", new_reason: true, why: "nobody compared it",
+			});
+		case "revise":
+			return settled(`The later plans stayed as they were after plan ${decision.plan}.`, {
+				kind: "revise", changes: [], choices: [],
+			});
+		case "finish":
+			record("The report has no opening lines.");
+			s.opening = { text: null };
 	}
 }
