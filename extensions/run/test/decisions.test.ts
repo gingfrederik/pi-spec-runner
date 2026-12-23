@@ -52,15 +52,26 @@ test("an outage is no reminder: the decision is sent again after 30 minutes, and
 	assert.equal(h.report("p1-plan")[0], "p1-execute");
 });
 
-test("after 8 days without a model the open decision falls back, and the next one at once", () => {
+test("when a try fails 8 days into an outage the open decision falls back, and the next one at once", () => {
 	const h = new Host({ plans: [draft("a")] });
 	turn(h, { kind: "setup" }, "outage");
 	h.t += 8 * DAY - MINUTE;
+	turn(h, { kind: "setup" }, "outage");
+	h.t += 30 * MINUTE;
 	assert.deepEqual(h.next(), ["ask setup"]);
-	h.t += MINUTE;
+	turn(h, { kind: "setup" }, "outage");
 	assert.deepEqual(h.next(), ["fall_back setup"]);
 	h.send({ type: "fell_back", decision: { kind: "setup" } });
 	assert.deepEqual(h.next(), ["fall_back finish"]);
+});
+
+test("a computer that slept for 9 days asks the model once more before the fallback", () => {
+	const h = asked();
+	turn(h, q1, "outage");
+	h.t += 9 * DAY;
+	assert.deepEqual(h.next(), ["ask answer"]);
+	turn(h, q1, "outage");
+	assert.deepEqual(h.next(), ["fall_back answer"]);
 });
 
 test("a model that answers again ends the outage", () => {
@@ -93,6 +104,7 @@ test("a step that asks or reports shows that the model is back, so the next deci
 		const h = asked();
 		turn(h, q1, "outage");
 		h.t += 8 * DAY;
+		turn(h, q1, "outage");
 		assert.deepEqual(h.go(), ["fall_back answer", "write_answer q1"]);
 		return h;
 	};

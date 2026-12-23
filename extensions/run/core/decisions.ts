@@ -13,7 +13,7 @@ export const MAX_REFUSED = 5;
 export const RETRY_MIN = 30;
 /** Minutes without an event after which a turn is taken for stuck. */
 export const QUIET_MIN = 30;
-/** Longer than the window of a weekly usage limit. */
+/** A try that fails this long after the first one brings the fallback. Longer than the window of a weekly usage limit. */
 export const OUTAGE_DAYS = 8;
 
 /** Every open judgement, the most urgent first. A question goes first: its step stands still. */
@@ -61,7 +61,8 @@ export function talk(state: RunState, { now, turn_quiet_min, owner_present }: Fa
 		const stuck = turn_quiet_min !== null && turn_quiet_min >= QUIET_MIN && !owner_present;
 		return stuck ? { do: "abort_turn", decision } : null;
 	}
-	if (outage && minutes(outage.since, now) >= OUTAGE_DAYS * 24 * 60) return { do: "fall_back", decision };
+	// Counted up to the last try, which was RETRY_MIN before `retry_at`: time without one, as when the computer sleeps, shows nothing.
+	if (outage && minutes(outage.since, outage.retry_at) - RETRY_MIN >= OUTAGE_DAYS * 24 * 60) return { do: "fall_back", decision };
 	if (outage && minutes(outage.retry_at, now) < 0) return null;
 	return { do: "ask_model", decision, reminder: open?.missed ?? 0 };
 }
