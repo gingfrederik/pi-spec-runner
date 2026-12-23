@@ -17,6 +17,14 @@ const NOT_IN_SPEC =
 	"counts as three), with the same numbers and comparison signs. A condition that only the plan or the orchestrator made up is not a stop " +
 	"point: decide yourself, ask with `ask_run`, or report `blocked`.";
 const MAX_LINES = 20;
+/** The files with which git remembers what it has begun. A rebase can have the one of a cherry-pick too, so it is first. */
+const UNFINISHED = [
+	["rebase-merge", "rebase"],
+	["rebase-apply", "rebase"],
+	["MERGE_HEAD", "merge"],
+	["CHERRY_PICK_HEAD", "cherry-pick"],
+	["REVERT_HEAD", "revert"],
+];
 
 export function snapshot(worktree: string): Snapshot {
 	return { head: runGit(["-C", worktree, "rev-parse", "HEAD"]).trim(), dirty: statusOf(worktree) };
@@ -75,7 +83,12 @@ function aboutChanges({ kind, worktree, start }: StepPlace): string[] {
 function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undefined): string[] {
 	const own = kind === "plan" && plan_path ? pathIn(worktree, plan_path) : null;
 	const left = statusOf(worktree, own);
-	return left ? [`The worktree is not clean. Commit what belongs to the step and remove the rest:\n${shown(left)}`] : [];
+	const problems = left ? [`The worktree is not clean. Commit what belongs to the step and remove the rest:\n${shown(left)}`] : [];
+	// The status is clean when everything was settled the way HEAD has it.
+	const git_dir = runGit(["-C", worktree, "rev-parse", "--absolute-git-dir"]).trim();
+	const open = UNFINISHED.find(([file]) => fs.existsSync(path.join(git_dir, file)));
+	if (open) problems.push(`A ${open[1]} is not finished. Finish it, or abort it.`);
+	return problems;
 }
 
 /** What the engine takes from a finished step of this kind. */

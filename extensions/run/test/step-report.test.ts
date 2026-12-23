@@ -63,6 +63,37 @@ test("only a done report needs a clean worktree", (t) => {
 	write(repo, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`many/${i}`, "x"])));
 	refuses(aDraft(), at(repo), /… and 12 more$/);
 });
+test("a done report leaves nothing half done in git, also when the status is clean", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo);
+	git(repo, "switch", "-q", "-c", "other");
+	commit(repo, { "a.txt": "theirs\n" });
+	git(repo, "switch", "-q", "main");
+	commit(repo, { "a.txt": "ours\n" });
+	/** Runs into a conflict and takes the side of HEAD. */
+	const begin = (...args: string[]) => {
+		assert.throws(() => git(repo, ...args));
+		git(repo, "checkout", "-q", "HEAD", "--", "a.txt");
+		assert.equal(git(repo, "status", "--porcelain"), "");
+	};
+	begin("merge", "other");
+	refuses(aDraft(), place, /merge is not finished/);
+	refuses(aDraft({ status: "blocked" }), place);
+	git(repo, "commit", "-q", "--no-edit");
+	refuses(aDraft(), place);
+
+	git(repo, "reset", "-q", "--hard", "HEAD^1");
+	begin("cherry-pick", "other");
+	refuses(aDraft(), place, /cherry-pick is not finished/);
+	git(repo, "cherry-pick", "--abort");
+	begin("revert", "HEAD~1");
+	refuses(aDraft(), place, /revert is not finished/);
+	git(repo, "revert", "--abort");
+	begin("rebase", "other");
+	refuses(aDraft(), place, /on no branch/, /rebase is not finished/);
+	git(repo, "rebase", "--abort");
+	refuses(aDraft(), place);
+});
 test("a planner's plan may stay uncommitted, and nothing else", (t) => {
 	const repo = makeRepo(t);
 	const name = "docs/superpowers/plans/a [1] b.md";
