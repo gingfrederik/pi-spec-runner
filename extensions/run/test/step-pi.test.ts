@@ -49,7 +49,7 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 	const stop = { words: "the price is over 200 dollars", evidence: "it costs 250" };
 	it("a stop in a call that breaks the schema is kept", async (t) => {
 		const ran = await runStep(t, makeStep(t, "execute"), [[["report_step", { status: "stop", summary: "too dear", stop }]], "a", "b", "c", "d"]);
-		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop], [0, "stop", { ...stop, in_spec: true }]);
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop], [0, "stop", { ...stop, in_spec: false }]);
 	});
 	it("a stop that is written as a string is kept", async (t) => {
 		const sent = { ...aDraft({ status: "stop" }), stop: JSON.stringify(stop) };

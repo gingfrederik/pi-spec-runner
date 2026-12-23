@@ -74,9 +74,24 @@ test("a stop in a call that nothing could check goes to the orchestrator", (t) =
 	] as const) {
 		const s = makeStep(t, "execute");
 		const step = open(s);
-		step.refuse("no commits", { status: "stop", stop });
-		for (let i = 0; i < 4; i++) step.remind();
+		for (let i = 0; i < 5; i++) step.refuse("no commits", { status: "stop", stop });
 		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", kept], JSON.stringify(stop));
+	}
+});
+test("a stop of the spec that the step may have dropped goes to the orchestrator", (t) => {
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const sent = { status: "stop", stop };
+	for (const [name, in_spec, rest] of [
+		["then silence", false, (s: StepSession) => { for (let i = 0; i < 4; i++) s.remind(); }],
+		["then other reports", false, (s: StepSession) => { for (let i = 0; i < 4; i++) s.refuse("no commits", { status: "done" }); }],
+		["then a stop without evidence", false, (s: StepSession) => { for (let i = 0; i < 4; i++) s.refuse("no commits", { status: "stop" }); }],
+		["and again after another report", true, (s: StepSession) => { for (const x of [{ status: "done" }, sent, { status: "done" }, sent]) s.refuse("no commits", x); }],
+	] as const) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		step.refuse("no commits", sent);
+		rest(step);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", { ...stop, in_spec }], name);
 	}
 });
 test("a stop in a call that Pi could not read goes to the orchestrator with the whole text", (t) => {

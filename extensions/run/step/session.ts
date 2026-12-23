@@ -85,11 +85,12 @@ export class StepSession {
 
 	/** sent: what the model sent. It can be anything when it broke the schema, and is a text when it was no JSON. */
 	refuse(why: string, sent?: unknown): string | null {
+		const stop = stopIn(sent);
 		// Whatever the step does next, the orchestrator has to hear of a stop.
-		this.seen({ refusals: this.state.refusals + 1, problems: why, refused_stop: stopIn(sent) ?? this.state.refused_stop });
+		this.seen({ refusals: this.state.refusals + 1, problems: why, refused_stop: stop ?? this.state.refused_stop });
 		const { refusals } = this.state;
 		if (refusals < MAX_REFUSALS) return `Refused (${refusals} of ${MAX_REFUSALS}). Fix this and call report_step again:\n${why}`;
-		return this.giveUp(`${refusals} reports were refused.`);
+		return this.giveUp(`${refusals} reports were refused.`, stop !== null);
 	}
 
 	remind(): string | null {
@@ -110,8 +111,12 @@ export class StepSession {
 		writeJson(this.dir.step(this.name).state, this.state);
 	}
 
-	/** Only `failed`, or the stop that the model reported: any other status would say something that code cannot know. */
-	private giveUp(why: string): null {
+	/**
+	 * Only `failed`, or the stop that the model reported: any other status would say something that code
+	 * cannot know. stands: the stop is the last thing that the model said. One that it may have dropped
+	 * does not halt the run by itself, also with words of the spec: the orchestrator looks at it.
+	 */
+	private giveUp(why: string, stands = false): null {
 		const { refused_stop: stop, problems } = this.state;
 		this.store({
 			status: stop ? "stop" : "failed",
@@ -120,7 +125,7 @@ export class StepSession {
 			decisions: [],
 			manual_checks: [],
 			notes: "",
-			...(stop && { stop: { ...stop, in_spec: this.hasWords(stop.words) } }),
+			...(stop && { stop: { ...stop, in_spec: stands && this.hasWords(stop.words) } }),
 		});
 		return null;
 	}
