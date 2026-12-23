@@ -1,8 +1,11 @@
-/** When a run is over. */
+/** When a run is over, and what came out of it. Code says so, not the model. */
 import { revisionIsDue, stopIsOpen } from "./plans.ts";
-import type { RunState } from "./state.ts";
+import type { CheckResult, RunState } from "./state.ts";
 
 export const MAX_AUDITS = 3;
+
+export type OpenItem = { kind: "plan" | "audit" | "gap" | "finding" | "check"; plan: number | null; text: string };
+export type Outcome = { result: "complete" | "halted" | "complete with open items"; items: OpenItem[] };
 
 /** Every plan has ended, and nothing after a merge is still open. */
 export function plansDone(state: RunState): boolean {
@@ -21,4 +24,45 @@ export function auditsDone(state: RunState): boolean {
 export function runOver(state: RunState): boolean {
 	if (state.doing.some(({ work }) => work.do !== "write_report")) return false;
 	return state.halt !== null || (plansDone(state) && auditsDone(state));
+}
+
+export function outcome(state: RunState): Outcome {
+	const items = [...openPlans(state), ...openAudit(state), ...openFindings(state), ...redChecks(state)];
+	if (state.halt) return { result: "halted", items };
+	return { result: items.length ? "complete with open items" : "complete", items };
+}
+
+function openPlans({ plans }: RunState): OpenItem[] {
+	return plans
+		.filter((p) => p.status !== "merged")
+		.map((p) => ({ kind: "plan", plan: p.n, text: `${p.status}: ${p.why?.reason ?? "not finished"}` }));
+}
+
+/** The last audit counts: a gap that an earlier one found and it did not is closed. A halted run skips it. */
+function openAudit({ audits, halt, head }: RunState): OpenItem[] {
+	const last = audits.at(-1);
+	const item = (kind: "audit" | "gap", text: string): OpenItem => ({ kind, plan: null, text });
+	const items = (last?.gaps ?? []).map((gap) => item("gap", gap));
+	if (halt) return items;
+	if (!last?.gaps) return [item("audit", "the audit did not finish")];
+	return last.commit === head ? items : [item("audit", "no audit of the final commit"), ...items];
+}
+
+function openFindings({ plans }: RunState): OpenItem[] {
+	return plans
+		.filter((p) => p.status === "merged")
+		.flatMap((p) => p.findings.filter((f) => p.unresolved_blocking.includes(f.id)).map((f) => ({ kind: "finding", plan: p.n, text: f.text })));
+}
+
+/** Red the last time it ran: in the baseline, or before a merge. Also when the baseline was red for the same reason. */
+function redChecks({ baseline, plans }: RunState): OpenItem[] {
+	const last = new Map<string, { plan: number | null; ok: boolean }>();
+	const take = (plan: number | null, results: CheckResult[]) => {
+		for (const { check, ok } of results) last.set(check, { plan, ok });
+	};
+	take(null, baseline?.results ?? []);
+	const when = (at: string | undefined) => Date.parse(at ?? "");
+	const merged = plans.filter((p) => p.merged).sort((a, b) => when(a.merged?.at) - when(b.merged?.at));
+	for (const plan of merged) take(plan.n, plan.check_runs.at(-1)?.results ?? []);
+	return [...last].filter(([, { ok }]) => !ok).map(([check, { plan }]) => ({ kind: "check", plan, text: check }));
 }
