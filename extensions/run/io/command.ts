@@ -73,26 +73,36 @@ export async function runCommand(
 			tail: result.state === "failed" ? "" : result.tail,
 		};
 	} finally {
-		if (put_back) putBack(cwd); // before the folder goes: after a crash it is what tells `endLeftovers`
-		fs.rmSync(folder, { recursive: true, force: true });
+		try {
+			if (put_back) putBack(cwd); // before the folder goes: after a crash it is what tells `endLeftovers`
+		} finally {
+			fs.rmSync(folder, { recursive: true, force: true }); // also when that failed: from now on someone may be editing
+		}
 	}
 }
 
 /**
  * Cleans up after hosts that died while a command ran in this worktree: ends the command, and puts
  * back what it changed in a clean worktree. Other changes stay, because they are someone's work.
- * `folder`: where the logs go. To be called before a worktree is used again.
+ * `folder`: where the logs go. `put_back`: false where someone may be editing. Then the command only
+ * ends, and nobody puts it back later. To be called before a worktree is used again.
  */
-export async function endLeftovers(folder: string, worktree: string): Promise<void> {
+export async function endLeftovers(folder: string, worktree: string, put_back: boolean): Promise<void> {
 	if (!fs.existsSync(folder)) return;
-	for (const name of fs.readdirSync(folder).filter((name) => name.startsWith("running-"))) {
+	const names = fs.readdirSync(folder).filter((name) => name.startsWith("running-"));
+	const leftovers = names.flatMap((name) => {
 		const own = path.join(folder, name);
 		const left = readJson<Running>(path.join(own, RUNNING));
-		if (!left || left.worktree !== realPath(worktree) || isAlive(left)) continue;
+		return left && left.worktree === realPath(worktree) && !isAlive(left) ? [{ own, left }] : [];
+	});
+	for (const { own, left } of leftovers) {
 		const group = fs.existsSync(path.join(own, GROUP)) ? Number(fs.readFileSync(path.join(own, GROUP), "utf8")) : 0;
 		if (group > 1 && isStillOurs(group, left)) await endGroup(group); // 0 and 1 are not a group but many processes
-		if (left.put_back) putBack(worktree);
-		fs.rmSync(own, { recursive: true, force: true });
+	}
+	try {
+		if (put_back && leftovers.some(({ left }) => left.put_back)) putBack(worktree);
+	} finally {
+		for (const { own } of leftovers) fs.rmSync(own, { recursive: true, force: true });
 	}
 }
 

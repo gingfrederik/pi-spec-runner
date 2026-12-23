@@ -18,7 +18,7 @@ type Stored = { check: string; command: string; tree: string; log: string; limit
 
 /** The checks whose paths the changes since `base` touch, one after the other. Rejects when `signal` was aborted. */
 export async function runChecks(checks: Check[], base: string, place: Place): Promise<CheckResult[]> {
-	await endLeftovers(place.dir.verify, place.worktree);
+	await endLeftovers(place.dir.verify, place.worktree, place.put_back);
 	const results: CheckResult[] = [];
 	for (const check of checks.filter(({ paths }) => !paths.length || touches(place.worktree, base, paths))) {
 		results.push({ ...(await runCheck(check, check.timeout_min, place)).result, limit_min: null });

@@ -108,7 +108,7 @@ for (const [name, change, runs, folder] of [
 		const own = path.join(cwd, "verify/running-x");
 		writeJson(path.join(own, "running.json"), running);
 		write(own, { group: String(child.pid) });
-		await endLeftovers(path.join(cwd, "verify"), cwd);
+		await endLeftovers(path.join(cwd, "verify"), cwd, false);
 		await new Promise((resolve) => setTimeout(resolve, 20)); // node hears of the end a moment later
 		assert.deepEqual([isRunning(child.pid!), fs.existsSync(own)], [runs, folder]);
 	});
@@ -116,12 +116,12 @@ for (const [name, change, runs, folder] of [
 test("a host that died before its command had an id leaves nothing to end", async (t) => {
 	const { cwd } = setUp(t);
 	const verify = path.join(cwd, "verify");
-	await endLeftovers(verify, cwd); // no run has verified anything yet
+	await endLeftovers(verify, cwd, false); // no run has verified anything yet
 	const running: Running = { pid: dead, boot_id: bootId(), started: new Date().toISOString(), worktree: cwd, put_back: false };
 	for (const [name, group] of [["running-a", null], ["running-b", ""]] as const) {
 		writeJson(path.join(verify, name, "running.json"), running);
 		if (group !== null) write(path.join(verify, name), { group }); // torn
 	}
-	await endLeftovers(verify, cwd);
+	await endLeftovers(verify, cwd, false);
 	assert.deepEqual(fs.readdirSync(verify), []);
 });

@@ -73,7 +73,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);
-			await endLeftovers(at.dir.verify, run.integration_worktree); // of the install below
+			await endLeftovers(at.dir.verify, run.integration_worktree, true); // of the install below
 			const merged = await mergePlan(run, plan, signal);
 			if ("reason" in merged) return failed(work, merged.reason, at);
 			// The plan is merged: nothing below can change that.
@@ -110,7 +110,7 @@ function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): Work
 
 /** Fills a worktree with what its commands need. Returns what went wrong. */
 async function prepare(place: Place, at: WorkContext): Promise<string | null> {
-	await endLeftovers(place.dir.verify, place.worktree);
+	await endLeftovers(place.dir.verify, place.worktree, place.put_back);
 	const filled = await fillWorktree(at.run.main_checkout, place.worktree, { signal: at.signal });
 	at.signal?.throwIfAborted();
 	const { install_command } = setupOf(at.run);

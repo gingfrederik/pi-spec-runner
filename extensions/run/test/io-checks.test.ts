@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { Check } from "../core/state.ts";
 import { type Place, runBaseline, runChecks } from "../io/checks.ts";
-import { runDir } from "../io/dir.ts";
+import type { Running } from "../io/command.ts";
+import { runDir, writeJson } from "../io/dir.ts";
+import { bootId } from "../io/lease.ts";
 import { touches, treeOf } from "../io/tree.ts";
 import { commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
@@ -133,6 +136,22 @@ test("in a step's own session nothing is put back, and content that changed mean
 	git(worktree, "checkout", "-q", "a.txt");
 	await run(edits);
 	assert.equal(count(), 2);
+});
+
+test("a step's own session keeps its edits, whatever a dead host left to put back", async (t) => {
+	const { worktree, place, run, ran, count } = setUp(t, { put_back: false });
+	const left: Running = { pid: spawnSync("true").pid, boot_id: bootId(), started: new Date().toISOString(), worktree, put_back: true };
+	writeJson(path.join(place.dir.verify, "running-x/running.json"), left);
+	write(worktree, { "a.txt": "edited", "fix.ts": "f" });
+	await run(check("test", ran));
+	assert.deepEqual([count(), git(worktree, "status", "--porcelain")], [1, "M a.txt\n?? fix.ts"]);
+	assert.equal(fs.existsSync(path.join(place.dir.verify, "running-x")), false); // nor may the engine's next check undo them
+});
+
+test("what cannot be put back is not tried again later, when it can be someone's work", async (t) => {
+	const { place, run } = setUp(t);
+	await assert.rejects(run(check("test", "touch .git/index.lock")), /index\.lock/);
+	assert.deepEqual(fs.readdirSync(place.dir.verify).filter((name) => name.startsWith("running-")), []);
 });
 
 test("a check over its limit is red", async (t) => {
