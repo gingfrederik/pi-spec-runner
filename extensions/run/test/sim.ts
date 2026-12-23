@@ -23,7 +23,7 @@ import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, write } from "./rep
 export type Play = Partial<StepReport> | "silent" | "gone";
 type Window = { step: string; shell: ChildProcess; play: NodeJS.Timeout | undefined };
 
-const LONG_MS = 120_000; // many runs at once are slow
+export const LONG_MS = 120_000; // many runs at once are slow
 
 const ends = new WeakMap<T, (() => unknown)[]>();
 
@@ -280,7 +280,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50, other_run_active: async () => false,
 			show(text) {
 				shown.push(text);
-				if (stop_in === "write_report") stop();
+				if (stop_in === "write_report" && text.startsWith("# demo: ")) stop();
 			},
 			recorded(event) {
 				events.push(event);

@@ -8,7 +8,7 @@ import { outcome } from "../core/outcome.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import { blockers, draft } from "./host.ts";
 import { git } from "./repo.ts";
-import { aCheck, isOpen, simulate, type Simulated, until } from "./sim.ts";
+import { aCheck, isOpen, LONG_MS, simulate, type Simulated, until } from "./sim.ts";
 
 const RUNS = {
 	one_lane: {
@@ -22,8 +22,8 @@ const RUNS = {
 		install: "echo installed", // with it, and with a check that always runs, no work is over at once
 		checks: [aCheck({ fresh: true })],
 		play: async (step, _, sim) => {
-			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan"), "a step in the other lane");
-			if (step === "p2-execute") await until(() => sim.run.plans[0].status === "merged", "the first merge");
+			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan"), "a step in the other lane", LONG_MS);
+			if (step === "p2-execute") await until(() => sim.run.plans[0].status === "merged", "the first merge", LONG_MS);
 			return {};
 		},
 	},

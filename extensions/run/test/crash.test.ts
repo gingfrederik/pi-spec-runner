@@ -11,6 +11,7 @@ import { simulate, until } from "./sim.ts";
 const EVENTS = "any event up to the first merge, or every third one later";
 test(`a host that stops after ${EVENTS}, is followed by one that ends the run the same way`, { concurrency: 4 }, async (t) => {
 	const { essence: wanted, events } = await runInThread("one_lane");
+	assert.equal(wanted.outcome.result, "complete");
 	assert.equal(new Set(wanted.opened).size, wanted.opened.length);
 	const merge = events.indexOf("merged") + 1;
 	const stops = events.map((_, i) => i + 1).filter((n) => n <= merge || (n - merge) % 3 === 0);
@@ -44,6 +45,7 @@ test("with two lanes, a host that stops in the middle of a work is followed by o
 		return { ...essence, opened: essence.opened.toSorted() }; // the lanes do not wait for each other
 	};
 	const wanted = await inThread();
+	assert.equal(wanted.outcome.result, "complete");
 	assert.deepEqual(wanted.opened, [
 		"audit1", "p1-execute", "p1-plan", "p1-review1", "p2-execute", "p2-plan", "p2-review1", "p2-sync",
 	]);

@@ -9,7 +9,7 @@ import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { RunState } from "../core/state.ts";
 import { blockers, draft, stopAt } from "./host.ts";
 import { git, write } from "./repo.ts";
-import { aCheck, isOpen, type Sim, simulate, type Simulated, until } from "./sim.ts";
+import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated, until } from "./sim.ts";
 
 const STOP = "Stop and report when the price is over 200 dollars.";
 type Ended = Awaited<ReturnType<typeof simulate>>;
@@ -69,7 +69,7 @@ test("two lanes, three plans", async (t) => {
 		lanes: 2,
 		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"], depends_on: [1, 2] })],
 		play: async (step, _, sim) => {
-			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan"), "a step in the other lane");
+			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan"), "a step in the other lane", LONG_MS);
 			return {};
 		},
 	});
@@ -102,9 +102,9 @@ for (const [stops, goes_on] of [[1, 2], [2, 1]])
 			lanes: 2,
 			plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"] })],
 			play: async (step, _, sim) => {
-				if (step === `p${goes_on}-execute`) await until(() => sim.run.halt !== null, "the halt");
+				if (step === `p${goes_on}-execute`) await until(() => sim.run.halt !== null, "the halt", LONG_MS);
 				if (step !== `p${stops}-execute`) return {};
-				await until(() => isOpen(sim, `p${goes_on}-execute`), "a step in the other lane");
+				await until(() => isOpen(sim, `p${goes_on}-execute`), "a step in the other lane", LONG_MS);
 				return stopAt(STOP);
 			},
 		});
