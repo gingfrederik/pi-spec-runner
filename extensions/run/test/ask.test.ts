@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Decision, PlanDraft } from "../core/protocol.ts";
+import { LABELS } from "../core/report.ts";
 import type { RunState } from "../core/state.ts";
 import { askText, orchestratorText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
@@ -99,7 +100,32 @@ test("a question is asked with its step, its plan and the run's plans", () => {
 		"plan 1 `a`", "the parser", "`/plans/p1-plan.md`",
 		"- plan 1 `a`: running", "- plan 2 `b`: pending",
 		"Never grant a merge, a push, or a change to `main`.",
+		"- `/runs/demo/steps/p1-plan/report.json`",
 	]);
+	assert.doesNotMatch(textFor(asked, "answer", []), /p1-execute\/report\.json/);
+});
+
+test("a question of an audit's step has no plan and no reports of one", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	h.send({ type: "asked", id: "q1", step: "audit1", text: "which?" });
+	h.go();
+	const text = textFor(asked, "answer", ["Step `audit1`", "question `q1`"]);
+	assert.doesNotMatch(text, /report\.json|Scope of that plan|reports/);
+});
+
+test("the opening in another language is asked with every label", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.finish();
+	const found = asked.find((a) => a.decision.kind === "finish")!;
+	const ask = (language: string) => askText({ ...found.state, language }, dir, found.decision, 0);
+	assert.doesNotMatch(ask("en-GB"), /labels/);
+	const text = ask("Danish");
+	assert.ok(text.includes("Give `labels`: each of these words in Danish:"), text);
+	for (const label of LABELS) assert.ok(text.includes(`\n- ${label}\n`) || text.endsWith(`\n- ${label}`), `${label}:\n${text}`);
 });
 
 test("a plan's own stop point is checked in the integration worktree", () => {
@@ -197,7 +223,7 @@ test("the opening is asked with the computed result, the open items and the repo
 		"Write `opening`, at most 5 lines: what was built and what to look at first.",
 		"Do not repeat the result or call the run complete when it is not.", "German",
 	]);
-	assert.doesNotMatch(text, /halted/);
+	assert.doesNotMatch(text, /The run halted/);
 });
 
 test("a halt without words shows its evidence", () => {

@@ -1,13 +1,15 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
 import { MAX_REMINDERS } from "../core/decisions.ts";
+import { fenced, oneLine } from "../core/markdown.ts";
 import { type OpenItem, outcome } from "../core/outcome.ts";
 import { openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
+import { isEnglish, LABELS } from "../core/report.ts";
 import type { Halt, Plan, RunInfo, RunState, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
-import { bullets, disposition, fenced, oneLine, planName } from "./prompts.ts";
+import { bullets, disposition, planName } from "./prompts.ts";
 
 type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
@@ -43,7 +45,7 @@ function factsOf(run: RunState, dir: RunDir, decision: Decision): string {
 	switch (decision.kind) {
 		case "setup": return setupFacts(run);
 		case "split": return splitFacts(run, dir);
-		case "answer": return answerFacts(run, decision);
+		case "answer": return answerFacts(run, dir, decision);
 		case "stop_check": return stopFacts(run, decision);
 		case "compare": return compareFacts(run, decision);
 		case "revise": return reviseFacts(run, dir, decision);
@@ -108,17 +110,22 @@ function splitFacts(run: RunState, dir: RunDir): string {
 const hasTwoLanes = (run: RunState) => (run.setup?.lane_env.length ?? 1) > 1;
 const statusLine = (plan: Plan) => `- ${planName(plan)}: ${plan.status}`;
 
-function answerFacts(run: RunState, { question }: DecisionOf<"answer">): string {
+/** The report files of the plan's ended steps. */
+const reportFiles = (plan: Plan, dir: RunDir) => plan.steps.filter((s) => s.report).map((s) => `- \`${dir.step(s.name).report}\``);
+
+function answerFacts(run: RunState, dir: RunDir, { question }: DecisionOf<"answer">): string {
 	const { step, text } = run.questions.find((q) => q.id === question)!;
 	const { plan } = stepOf(run, step)!;
 	const about = plan ? `, of ${planName(plan)}` : "";
 	const scope = plan ? [`Scope of that plan: ${oneLine(plan.scope)}`] : [];
 	const file = plan?.plan_path ? [`Its plan file: \`${plan.plan_path}\``] : [];
+	const reports = plan ? reportFiles(plan, dir) : [];
 	return [
 		`Step \`${step}\`${about}, asks (question \`${question}\`):`,
 		fenced(text),
 		...scope,
 		...file,
+		...(reports.length ? ["The reports of its earlier steps:", ...reports] : []),
 		"",
 		"The plans of the run:",
 		...run.plans.map(statusLine),
@@ -168,14 +175,13 @@ function compareFacts(run: RunState, { plan: n, run: at, check }: DecisionOf<"co
 
 function reviseFacts(run: RunState, dir: RunDir, { plan: n }: DecisionOf<"revise">): string {
 	const merged = planOf(run, n);
-	const reports = merged.steps.filter((s) => s.report).map((s) => `- \`${dir.step(s.name).report}\``);
 	const open = merged.findings
 		.filter((f) => f.answer?.result !== "fixed")
 		.map((f) => `- ${f.id} (${f.blocking ? "blocking" : "not blocking"}) — ${oneLine(f.text)} — ${disposition(f)}`);
 	return [
 		`The merged ${planName(merged)}, as \`${merged.merged!.commit}\`. Its scope: ${oneLine(merged.scope)}`,
 		"Read the reports of its steps for deferred items and deviations:",
-		...reports,
+		...reportFiles(merged, dir),
 		...(open.length ? ["", "Findings of it that were not fixed:", ...open] : []),
 		"",
 		"Pending plans:",
@@ -206,7 +212,12 @@ function finishFacts(run: RunState): string {
 		"",
 		"Write `opening`, at most 5 lines: what was built and what to look at first. Do not repeat the result or call the run complete " +
 			`when it is not. Write it in ${run.language}.`,
+		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
 	].join("\n");
+}
+
+function labelsAsked(language: string): string {
+	return `Give \`labels\`: each of these words in ${language}:\n${bullets([...LABELS])}\nThe key is the English word as written here.`;
 }
 
 function openItem({ kind, plan, text }: OpenItem): string {

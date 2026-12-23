@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
 import { lastRun, verdict } from "../core/checks.ts";
+import { fenced, oneLine } from "../core/markdown.ts";
 import { foundBy, planOf, stepOf } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
 import type { Finding, Plan, RunState } from "../core/state.ts";
@@ -68,8 +69,6 @@ function stepContract(run: RunState, dir: RunDir, step: string, role: string): s
 	return contractText(fs.readFileSync(CONTRACT, "utf8"), values, run.references);
 }
 
-/** A text of several lines must not break up the list it is in. */
-export const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 export const bullets = (items: string[]) => items.map((item) => `- ${oneLine(item)}`).join("\n");
 export const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
 
@@ -148,13 +147,6 @@ function redfixText(run: RunState, plan: Plan): StepText {
 		role: `Fixer for plan \`${plan.n}\` after a red verification. Make the listed command pass without weakening tests.`,
 		prompt: ["/skill:systematic-debugging", ...blocks].join("\n"),
 	};
-}
-
-/** In a fence that no run of backticks in the text can close. */
-export function fenced(text: string): string {
-	const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((ticks) => ticks.length));
-	const fence = "`".repeat(longest + 1);
-	return `${fence}\n${text}\n${fence}`;
 }
 
 function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepText {
