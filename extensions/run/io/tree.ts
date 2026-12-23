@@ -19,8 +19,9 @@ export function treeOf(worktree: string): string | null {
  * check runs and never stays out unnoticed.
  */
 export function touches(worktree: string, base: string, paths: string[]): boolean {
-	// git has no braces and no "!": it would look for a file with that name.
-	if (paths.some((p) => /^!|[{}]/.test(p))) return true;
+	// git has no "!", no braces and no "@(a|b)": it would look for a file with that name. A path that starts
+	// with ":" can leave files out, and says nothing about the others. Brackets alone are part of a name.
+	if (paths.some((p) => /^[!:]|[{}|]|[?*+@!]\(/.test(p))) return true;
 	// Without `:(glob)` only `*.sql` matches files at the top, with it only `**/*.sql` does.
 	const specs = ["--", ...paths.flatMap((p) => [p, `:(glob)${p}`])];
 	try {

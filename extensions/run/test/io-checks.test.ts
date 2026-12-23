@@ -47,8 +47,9 @@ test("paths: a file, a folder or a pattern, in commits and in files not committe
 	commit(worktree, { "db/x/1.sql": "s", "top.sql": "s" });
 	commit(worktree, { "docs/a.md": "d" });
 	write(worktree, { "src/new.ts": "n" });
-	const yes = ["db", "db/", "./db/x", "db/**", "*.sql", "**/*.sql", "docs/a.md", "src", "."];
-	assert.deepEqual(hit(...yes, "d", "sql", "app/**", "a.txt"), yes);
+	write(worktree, { "app/(auth)/page.ts": "p" }); // brackets in a name are no pattern
+	const yes = ["db", "db/", "./db/x", "db/**", "*.sql", "**/*.sql", "docs/a.md", "src", ".", "app/(auth)", "app/(auth)/*.ts"];
+	assert.deepEqual(hit(...yes, "d", "sql", "ios/**", "a.txt", "app/(shop)"), yes);
 	git(worktree, "branch", "-f", "main", "plan"); // main moved on: only the plan's own diff counts
 	git(worktree, "reset", "-q", "--hard", "HEAD~1");
 	assert.deepEqual(hit("docs"), []);
@@ -56,7 +57,10 @@ test("paths: a file, a folder or a pattern, in commits and in files not committe
 
 test("paths that git cannot read run the check", (t) => {
 	const { worktree } = setUp(t);
-	for (const p of ["/etc", ":(bad)x", "src/*.{ts,sql}", "!docs"]) assert.equal(touches(worktree, "main", [p]), true, p);
+	const unreadable = [
+		"/etc", ":(bad)x", "src/*.{ts,sql}", "!docs", ":!docs", ":^docs", ":(exclude)docs", "src/*.@(ts|sql)", "src/!(x).ts", "src/*.ts|db",
+	];
+	for (const p of unreadable) assert.equal(touches(worktree, "main", [p]), true, p);
 	assert.equal(touches(worktree, "no-such-branch", ["db"]), true);
 });
 
