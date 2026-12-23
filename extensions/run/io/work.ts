@@ -73,8 +73,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);
-			await endLeftovers(at.dir.verify, run.integration_worktree, true); // of the install below
-			const merged = await mergePlan(run, plan, signal);
+			const merged = await mergePlan(run, plan, at);
 			if ("reason" in merged) return failed(work, merged.reason, at);
 			// The plan is merged: nothing below can change that.
 			const stayed = removePlan(run, plan);

@@ -206,6 +206,29 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
 	});
 
+test("a host that died during a merge: that merge ends, and the plan is merged once", async (t) => {
+	const { repo, demo, at, go, plan, warnings } = setUp(t, { install_command: null });
+	await go(start);
+	commit(plan().worktree!, { "a.txt": "plan 1", "b.txt": "b" });
+	const pid = path.join(makeTmp(t), "pid");
+	write(repo, { ".git/hooks/pre-merge-commit": `#!/bin/bash\n[ -e ${pid} ] && exit 0\necho $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; exec sleep 60\n` });
+	fs.chmodSync(path.join(repo, ".git/hooks/pre-merge-commit"), 0o755);
+	await crash(merge, at, pid);
+	const hook = Number(fs.readFileSync(pid, "utf8"));
+	assert.ok(hook > 1);
+	const end = () => process.kill(hook, "SIGKILL");
+	t.after(() => {
+		try {
+			end();
+		} catch {} // it has ended, as it should
+	});
+
+	assert.deepEqual(await go(merge), { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+	assert.throws(end, { code: "ESRCH" });
+	assert.deepEqual([git(repo, "rev-list", "--count", "--merges", "demo"), git(demo, "status", "--porcelain"), warnings], ["1", "", []]);
+	assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+});
+
 test("what someone changed in the integration worktree before the run stays", async (t) => {
 	const { demo, go } = setUp(t, { install_command: "echo x > a.txt" });
 	write(demo, { "draft.md": "not committed" });

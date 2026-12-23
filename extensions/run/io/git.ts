@@ -1,10 +1,13 @@
 /** The branches and worktrees of a run, and the merge of a plan. */
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { defaultRun } from "../../worktree/fill.ts";
 import { branchExists, ensureWorktree, listWorktrees, removeWorktree, runGit, WORKTREES_DIR } from "../../worktree/git.ts";
+import { shellQuote } from "../../worktree/rewrite.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
+import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
+import { treeOf } from "./tree.ts";
 
 type PlanId = Pick<Plan, "n" | "slug">;
 
@@ -105,8 +108,13 @@ const MERGE_LIMIT_MIN = 10; // a hook or a signing program can wait for someone
  * Merges a plan's branch into the integration branch. Safe to repeat: a merge that is there already
  * gives the same result, also when the branch is gone. `reason`: it did not merge, and nothing is left of the try.
  */
-export async function mergePlan(run: RunInfo, plan: PlanId, signal?: AbortSignal): Promise<Merged | { reason: string }> {
+export async function mergePlan(
+	run: RunInfo,
+	plan: PlanId,
+	{ dir, signal }: { dir: RunDir; signal?: AbortSignal },
+): Promise<Merged | { reason: string }> {
 	const [at, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
+	await endLeftovers(dir.verify, at, true); // a merge that outlived its host, or the install after one
 	const on = git(at, "branch", "--show-current");
 	if (on !== run.slug) return { reason: `the integration worktree ${at} is on ${on || "no branch"}, not on ${run.slug}` };
 	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
@@ -122,14 +130,18 @@ export async function mergePlan(run: RunInfo, plan: PlanId, signal?: AbortSignal
 	if (!branchExists(run.main_checkout, branch)) {
 		if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
 	} else if (!isIn(at, branchRef(branch), "HEAD")) {
-		const limit = AbortSignal.timeout(MERGE_LIMIT_MIN * 60_000);
-		const args = ["-C", at, "merge", "--no-ff", branchRef(branch), "-m", subject];
-		const said = await defaultRun("git", args, { signal: signal ? AbortSignal.any([signal, limit]) : limit }).then(
-			({ stdout, stderr }) => `${stdout}${stderr}`.trim(), // a conflict is on stdout
-			(e: Error) => (limit.aborted ? `no end within ${MERGE_LIMIT_MIN} minutes` : e.message),
+		const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
+		const command = ["git", "merge", "--no-ff", branchRef(branch), "-m", subject].map(shellQuote).join(" ");
+		const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
+		const put_back = treeOf(at) !== null;
+		const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, signal }).then(
+			({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
+			(e: Error) => e.message,
 		);
 		if (!isIn(at, branchRef(branch), "HEAD")) {
-			gitSays(at, "merge", "--abort"); // there is none when git refused to begin
+			// Nothing is left of it in a clean worktree. In another one git knows of no merge to abort while
+			// the pre-merge-commit hook runs, but has staged its changes.
+			if (!gitSays(at, "merge", "--abort") && !staged) gitSays(at, "reset", "--merge");
 			signal?.throwIfAborted();
 			return { reason: `${branch} does not merge into ${run.slug}: ${said}` };
 		}
