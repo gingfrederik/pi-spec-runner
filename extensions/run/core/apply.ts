@@ -1,0 +1,110 @@
+/** What an event means for the state. The only place that changes it. */
+import { isDue, sameDecision } from "./decisions.ts";
+import { isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
+import type { Launch, RunEvent, Work } from "./protocol.ts";
+import { takeReport } from "./reports.ts";
+import { settle } from "./settle.ts";
+import type { RunState, Time } from "./state.ts";
+
+/** Returns `state` itself when the event changes nothing, for example because it came twice. */
+export function apply(state: RunState, event: RunEvent): RunState {
+	if (state.ended) return state;
+	const s = structuredClone(state);
+	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
+	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
+	if (s.decision && !isDue(s, s.decision.decision)) s.decision = null;
+	return s;
+}
+
+/** Changes `s`, or returns false. A result counts only while its work is in `doing`. */
+function change(s: RunState, e: RunEvent): boolean {
+	switch (e.type) {
+		case "intended":
+			return intend(s, e.work, e.session_id, e.at);
+
+		case "baseline_done":
+			if (!finished(s, "baseline")) return false;
+			s.baseline = { results: e.results, at: e.at };
+			for (const { check: name, limit_min } of e.results) {
+				const check = s.setup?.checks.find((c) => c.name === name);
+				if (check && limit_min !== null) check.timeout_min = limit_min;
+			}
+			return true;
+
+		case "plan_started":
+			if (!finished(s, `start_plan ${e.plan}`)) return false;
+			Object.assign(planOf(s, e.plan), { branch: e.branch, worktree: e.worktree });
+			return true;
+
+		case "checked": {
+			const work = s.doing.map((d) => d.work).find((w) => w.do === "verify" && w.plan === e.plan);
+			if (work?.do !== "verify" || !finished(s, workKey(work))) return false;
+			const plan = planOf(s, e.plan);
+			plan.check_runs.push({ stage: work.stage, results: e.results, compared: [], after: plan.steps.at(-1)?.name ?? null });
+			return true;
+		}
+
+		case "launched": {
+			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
+			if (!step || step.handle === e.handle) return false;
+			step.handle = e.handle;
+			return true;
+		}
+
+		case "reported":
+			if (!finished(s, e.step)) return false;
+			takeReport(s, e.step, e.report, e.at);
+			return true;
+
+		case "merged":
+			if (!finished(s, `merge ${e.plan}`)) return false;
+			Object.assign(planOf(s, e.plan), {
+				status: "merged",
+				merged: { commit: e.commit, at: e.at, leaked_plan_files: e.leaked_plan_files },
+			});
+			s.head = e.commit;
+			s.integrating = null;
+			return true;
+
+		case "asked_model":
+			if (s.decision ? s.decision.turn || !sameDecision(s.decision.decision, e.decision) : !isDue(s, e.decision)) return false;
+			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
+			s.decision.turn = true;
+			return true;
+
+		case "decided":
+			if (!isDue(s, e.decision)) return false;
+			settle(s, e.decision, e.answer, e.at);
+			return true;
+
+		default:
+			return false;
+	}
+}
+
+/** Takes work out of `doing`; false when it is not there. */
+function finished(s: RunState, key: string): boolean {
+	const at = s.doing.findIndex((d) => workKey(d.work) === key);
+	if (at < 0) return false;
+	s.doing.splice(at, 1);
+	return true;
+}
+
+function intend(s: RunState, work: Work, session_id: string | null, at: Time): boolean {
+	if (isDoing(s, workKey(work))) return false;
+	s.doing.push({ work, since: at });
+	if (work.do === "start_plan") Object.assign(planOf(s, work.plan), { status: "running", lane: work.lane });
+	if (work.do === "launch") openStep(s, work, session_id ?? "", at);
+	if (isTail(work) && "plan" in work) s.integrating = work.plan;
+	return true;
+}
+
+/** Adds the step's record, or renews it when the step is launched again. */
+function openStep(s: RunState, { step: name, kind, plan, round }: Launch, session_id: string, started: Time): void {
+	const old = stepOf(s, name)?.step;
+	if (old) return void Object.assign(old, { session_id, started, handle: null });
+	if (plan === null) return;
+	planOf(s, plan).steps.push({
+		name, kind, round, session_id, handle: null, started, ended: null, launch_failures: 0, report: null,
+	});
+}

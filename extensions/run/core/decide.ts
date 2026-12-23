@@ -1,0 +1,53 @@
+/** What the run does next. No side effects: the host does it, and `apply` records it. */
+import { talk } from "./decisions.ts";
+import { nextPlan } from "./lanes.ts";
+import { isDoing } from "./plans.ts";
+import type { Action, Facts, Launch, Work } from "./protocol.ts";
+import type { Plan, RunState, StepKind } from "./state.ts";
+
+export function decide(state: RunState, facts: Facts): Action[] {
+	if (state.ended) return [];
+	const said = talk(state, facts);
+	return [...(said ? [said] : []), ...nextWorks(state, facts)];
+}
+
+function nextWorks(state: RunState, facts: Facts): Work[] {
+	if (!state.setup) return [];
+	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
+
+	const works: Work[] = [];
+	for (const plan of state.plans.filter((p) => p.status === "running").sort((a, b) => a.n - b.n)) {
+		const busy = state.doing.some(({ work }) => "plan" in work && work.plan === plan.n);
+		const work = busy ? null : planWork(plan);
+		if (work) works.push(work);
+	}
+	const next = nextPlan(state, facts.other_run_active);
+	if (next) works.push({ do: "start_plan", ...next });
+	return works;
+}
+
+/** The next work of a running plan. It follows from what the plan did last. */
+function planWork(plan: Plan): Work | null {
+	const { n } = plan;
+	const launch = (kind: StepKind, round: number | null = null): Launch => ({
+		do: "launch",
+		step: `p${n}-${kind}${round ?? ""}`,
+		kind,
+		plan: n,
+		round,
+	});
+	const run = plan.check_runs.at(-1);
+	const last = plan.steps.at(-1);
+	if (!run) return { do: "verify", plan: n, stage: "start" };
+	if (!last) return launch("plan");
+	if (!last.report) return launch(last.kind, last.round);
+	if (run.after === last.name) return { do: "merge", plan: n };
+	switch (last.kind) {
+		case "plan":
+			return launch("execute");
+		case "execute":
+			return launch("review", 1);
+		default:
+			return { do: "verify", plan: n, stage: "merge" };
+	}
+}
