@@ -48,14 +48,14 @@ export class StepSession {
 	}
 
 	/** Read anew each time. base: what the engine's checks compare with. */
-	place(): { run: RunState; step: Step; plan: Plan | null; worktree: string; env: Record<string, string>; base: string } {
+	place(): { run: RunState; step: Step; plan: Plan | null; worktree: string; branch: string; env: Record<string, string>; base: string } {
 		const run = loadState(this.dir);
 		const found = run && stepOf(run, this.name);
 		if (!found) throw new Error(`there is no step ${this.name} in ${this.dir.state}`);
 		const { step, plan } = found;
-		const worktree = plan ? plan.worktree : run.integration_worktree;
-		if (!worktree) throw new Error(`the plan of ${this.name} has no worktree`);
-		return { run, step, plan, worktree, env: laneEnv(run.setup, plan?.lane ?? 0), base: plan ? branchRef(run.slug) : run.base_commit };
+		const { worktree, branch } = plan ?? { worktree: run.integration_worktree, branch: run.slug };
+		if (!worktree || !branch) throw new Error(`the plan of ${this.name} has no worktree`);
+		return { run, step, plan, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base: plan ? branchRef(run.slug) : run.base_commit };
 	}
 
 	/** `report.json` is there: the step is over. */
@@ -65,10 +65,10 @@ export class StepSession {
 
 	/** Null: stored, the step is over. Otherwise the text for the model. The same holds for `refuse` and `remind`. */
 	report(draft: Draft): string | null {
-		const { step, plan, worktree } = this.place();
+		const { step, plan, worktree, branch } = this.place();
 		const open = plan?.findings.filter((f) => !f.answer) ?? [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
-		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, start: this.state.start, open, spec });
+		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, spec });
 		const { stop, ...rest } = report;
 		const met = rest.status === "stop" ? stop : undefined;
 		if (problems.length) {

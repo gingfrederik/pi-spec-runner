@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { StepReport } from "../core/state.ts";
 import { readJson } from "../io/dir.ts";
 import { StepSession, type StepState } from "../step/session.ts";
-import { aDraft, commit, makeStep, makeTmp } from "./repo.ts";
+import { aDraft, commit, git, makeStep, makeTmp } from "./repo.ts";
 
 const who = (session_id = "s1") => ({ session_id, session_file: `/x/${session_id}.jsonl` });
 const open = (s: ReturnType<typeof makeStep>, id?: string) => new StepSession(s.dir.root, s.name, who(id));
@@ -96,11 +96,19 @@ test("the state file has the last event, and streaming does not write it each ti
 });
 test("a step works in its plan's worktree and lane, an audit in the integration worktree", (t) => {
 	const s = makeStep(t, "execute", { lane: 1, setup: { env: { A: "1" }, lane_env: [{}, { B: "2" }] } });
-	const { worktree, env, base } = open(s).place();
-	assert.deepEqual([worktree, env, base], [s.repo, { A: "1", B: "2" }, "refs/heads/demo"]);
+	const { worktree, branch, env, base } = open(s).place();
+	assert.deepEqual([worktree, branch, env, base], [s.repo, "demo-1-a", { A: "1", B: "2" }, "refs/heads/demo"]);
 	const a = makeStep(t, "audit");
 	const audit = open(a).place();
-	assert.deepEqual([audit.worktree, audit.plan, audit.base], [a.run.integration_worktree, null, a.run.base_commit]);
+	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, a.run.base_commit]);
+});
+for (const [kind, branch] of [["execute", "demo-1-a"], ["audit", "demo"]] as const) test(`a report is refused off the branch of the step: ${kind}`, (t) => {
+	const s = makeStep(t, kind);
+	const step = open(s);
+	git(s.repo, "switch", "-q", "-c", "feature/x");
+	assert.match(step.report(aDraft({ status: "blocked" }))!, new RegExp(`on feature/x, not on ${branch}`));
+	git(s.repo, "switch", "-q", branch);
+	assert.equal(step.report(aDraft({ status: "blocked" })), null);
 });
 test("a run or a step that is not there", (t) => {
 	const s = makeStep(t, "execute");

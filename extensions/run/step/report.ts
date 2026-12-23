@@ -9,8 +9,8 @@ import { inSpec } from "../core/stop.ts";
 export type Draft = Omit<StepReport, "step" | "stop"> & { stop?: { words: string; evidence: string } };
 /** dirty: git status, "" when clean. */
 export type Snapshot = { head: string; dirty: string };
-/** start: as the step found it. open: the findings without an answer. */
-export type StepPlace = { kind: StepKind; worktree: string; start: Snapshot; open: Finding[]; spec: string };
+/** branch: the one the engine goes on with. start: as the step found it. open: the findings without an answer. */
+export type StepPlace = { kind: StepKind; worktree: string; branch: string; start: Snapshot; open: Finding[]; spec: string };
 
 const NOT_IN_SPEC =
 	"stop.words: they are not in the spec. Copy the sentence from the spec: at least 10 letters or digits (a Chinese, Japanese or Korean character " +
@@ -34,6 +34,8 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 
 	const problems: string[] = [];
 	if (!draft.summary.trim()) problems.push("summary: say what the step did and how it ended.");
+	const on = runGit(["-C", at.worktree, "branch", "--show-current"]).trim();
+	if (on !== at.branch) problems.push(`The worktree is on ${on || "no branch"}, not on ${at.branch}. Switch back to ${at.branch}: only commits that are on it count.`);
 	for (const hash of draft.commits) {
 		if (!onBranch(at.worktree, hash)) problems.push(`commits: ${hash} is not the hash of a commit on this branch. Give hashes of 7 to 40 digits, or [].`);
 	}

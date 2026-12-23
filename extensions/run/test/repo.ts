@@ -79,8 +79,8 @@ export const aDraft = (x: Partial<Draft> = {}): Draft => ({
 export const SPEC = "# Spec\n\nStop and report when the price is over 200 dollars.\n";
 
 /**
- * A run with one step under way: a step of plan 1, whose branch demo-1-a has one commit on top of the
- * integration branch, or an audit. Either works in `repo` itself.
+ * A run with one step under way: a step of plan 1 on its branch demo-1-a, or an audit on the
+ * integration branch demo. Either works in `repo` itself, and its branch has one commit since the start.
  */
 export function makeStep(
 	t: T,
@@ -89,8 +89,8 @@ export function makeStep(
 ): { repo: string; dir: RunDir; name: string; commit: string; run: RunState } {
 	const repo = makeRepo(t);
 	const base_commit = git(repo, "rev-parse", "HEAD");
-	git(repo, "branch", "demo");
-	git(repo, "switch", "-q", "-c", "demo-1-a");
+	git(repo, "switch", "-q", "-c", "demo");
+	if (kind !== "audit") git(repo, "switch", "-q", "-c", "demo-1-a");
 	const own = commit(repo, { "own.txt": "x" });
 
 	const name = kind === "audit" ? "audit1" : `p1-${kind}`;

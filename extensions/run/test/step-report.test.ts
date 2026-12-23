@@ -6,7 +6,9 @@ import type { Finding, FindingAnswer, StepKind } from "../core/state.ts";
 import { checkReport, type Draft, snapshot, type StepPlace } from "../step/report.ts";
 import { aDraft, commit, git, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
-const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({ kind, worktree, start: snapshot(worktree), open: [], spec: SPEC, ...x });
+const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({
+	kind, worktree, branch: "main", start: snapshot(worktree), open: [], spec: SPEC, ...x,
+});
 /** Each pattern matches one problem, in this order, and there are no others. */
 function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
 	const { problems } = checkReport(draft, place);
@@ -37,6 +39,21 @@ test("commits are on this branch, whatever the status", (t) => {
 	refuses(aDraft({ commits: [own, own.slice(0, 7)] }), at(repo));
 	refuses(aDraft({ status: "failed", commits: [elsewhere, "1234567", `${own} b`, "HEAD"] }), at(repo),
 		new RegExp(elsewhere), /1234567/, / b /, /HEAD/);
+});
+test("work on another branch than the plan's does not count", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo);
+	git(repo, "switch", "-q", "-c", "feature/x");
+	const own = commit(repo, { "b.txt": "b" });
+	refuses(aDraft({ commits: [own] }), place, /on feature\/x, not on main/);
+	refuses(aDraft({ status: "blocked" }), place, /on feature\/x, not on main/);
+	refuses(aDraft({ status: "stop", stop: { words: "when the price is over 200 dollars", evidence: "250" } }), place);
+	git(repo, "switch", "-q", "--detach");
+	refuses(aDraft({ commits: [own] }), place, /on no branch, not on main/);
+	git(repo, "switch", "-q", "main");
+	refuses(aDraft({ commits: [own] }), place, new RegExp(own));
+	git(repo, "merge", "-q", "--ff-only", "feature/x");
+	refuses(aDraft({ commits: [own] }), place);
 });
 test("only a done report needs a clean worktree", (t) => {
 	const repo = makeRepo(t);
