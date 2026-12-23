@@ -137,7 +137,7 @@ test("what each fallback means", () => {
 	assert.deepEqual([compare.plan(1).status, compare.plan(1).why?.by], ["blocked", "checks"]);
 	const stop = without("stop_check", new Host({ plans: [draft("a", { stop_point: "x" })] }));
 	stop.finish();
-	assert.deepEqual([stop.plan(1).status, stop.state.halt?.why], ["merged", "stop_point"]);
+	assert.deepEqual([stop.plan(1).status, stop.state.halt?.why, stop.state.choices.length], ["merged", "stop_point", 1]);
 	const revise = without("revise", new Host({ plans: [draft("a"), draft("b")] }));
 	revise.finish();
 	assert.deepEqual([revise.plan(2).scope, revise.plan(2).status], ["b", "merged"]);

@@ -26,6 +26,7 @@ test("a stop point that ends a plan is checked right after its merge; not met, t
 	const h = new Host({ plans: [draft("a", { stop_point: "stop when slow" }), draft("b")] });
 	assert.deepEqual(afterMerge(h).slice(0, 3), ["ask stop_check p1", "ask revise p1", "start p2 lane 0"]);
 	assert.equal(h.plan(1).stop_met, false);
+	assert.deepEqual(h.state.choices, [{ choice: "The stop point at plan 1 counts as not met.", reason: "fine", alternatives: [] }]);
 });
 
 test("met, the run halts and the plan stays merged", () => {

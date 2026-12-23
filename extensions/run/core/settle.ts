@@ -29,6 +29,7 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			return;
 		case "stop_check": {
 			const { met, evidence } = answer as AnswerTo<"stop_check">;
+			s.choices.push({ choice: `The stop point at plan ${decision.plan} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
 			const plan = planOf(s, decision.plan);
 			const step = plan.steps.at(-1);
 			if (plan.status === "running" && step?.report?.stop) {
@@ -79,10 +80,8 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 			const plan = { slug: "whole-spec", scope: "The whole spec.", depends_on: [], paths: ["."], stop_point: null };
 			return settled("One plan covers the whole spec.", { kind: "split", plans: [plan], choices: [] });
 		}
-		case "stop_check":
-			return settled(`The stop point at plan ${decision.plan} counts as met.`, {
-				kind: "stop_check", met: true, evidence: "nobody could say whether it is met",
-			});
+		case "stop_check": // settling it records the choice
+			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
 		case "compare":
 			return settled(`The red check ${decision.check} of plan ${decision.plan} counts as a new failure.`, {
 				kind: "compare", new_reason: true, why: "nobody compared it",

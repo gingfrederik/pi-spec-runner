@@ -43,6 +43,7 @@ test("a stop whose words are not in the spec is settled by the orchestrator; met
 	h.answer = (d) => (d.kind === "stop_check" ? { kind: "stop_check", met: true, evidence: "read it" } : h.answerDefault(d));
 	assert.equal(h.report("p1-plan", stopAt("x", false))[0], "ask stop_check p1");
 	assert.equal(h.state.halt?.evidence, "x: seen");
+	assert.deepEqual(h.state.choices, [{ choice: "The stop point at plan 1 counts as met.", reason: "read it", alternatives: [] }]);
 });
 
 test("not met, the step counts as blocked and independent plans go on", () => {
