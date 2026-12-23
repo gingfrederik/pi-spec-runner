@@ -107,7 +107,7 @@ for (const [name, handle, reply, alive] of [
 
 test("tail, send and close use the handle's multiplexer", async () => {
 	const { calls, mux } = fake({ "tmux capture-pane": { out: "a pane\n" }, "rex capture": { out: "a tab\n" } });
-	const text = "-it's (b)";
+	const text = "-it's (b);";
 	const tails: string[] = [];
 	for (const handle of ["@1", "block:b"]) {
 		tails.push(await mux.tail(handle));
@@ -117,7 +117,7 @@ test("tail, send and close use the handle's multiplexer", async () => {
 	assert.deepEqual(tails, ["a pane\n", "a tab\n"]);
 	assert.deepEqual(calls, [
 		["tmux", "capture-pane", "-p", "-t", "@1"],
-		["tmux", "send-keys", "-t", "@1", "-l", "--", text],
+		["tmux", "send-keys", "-t", "@1", "-l", "--", "-it's (b)\\;"], // tmux takes a last ";" for the end of its command
 		["tmux", "send-keys", "-t", "@1", "Enter"],
 		["tmux", "kill-window", "-t", "@1"],
 		["rex", "capture", "-s", "block:b", "-b", "block:b", "--trim"],
@@ -176,8 +176,10 @@ async function useReal(t: T, mux: Multiplexer, kind: Mux, session: string, gone:
 	const handles = await Promise.all([1, 2, 3].map((n) => mux.open(kind, session, `step-${n}`, dir, file)));
 	try {
 		assert.equal(new Set(handles).size, 3);
-		await mux.send(handles[0], "-it's (b)");
-		await until("the text arrives", async () => (await mux.tail(handles[0])).includes("-it's (b)"));
+		for (const text of ["-it's (b);", "a\\;"]) {
+			await mux.send(handles[0], text);
+			await until(`${text} arrives`, async () => (await mux.tail(handles[0])).includes(text));
+		}
 		await mux.close(handles[0]);
 		await until("the window is gone", async () => !(await mux.alive(handles[0])));
 		assert.equal(await mux.alive(handles[1]), true);

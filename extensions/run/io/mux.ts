@@ -106,7 +106,8 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 		async send(handle, text) {
 			// "--": text that starts with "-" is text, not an option.
 			if (kindOf(handle) === "tmux") {
-				await output("tmux", "send-keys", "-t", handle, "-l", "--", text);
+				// tmux ends its command at an argument's last ";", also after "--".
+				await output("tmux", "send-keys", "-t", handle, "-l", "--", text.replace(/;$/, "\\;"));
 				await output("tmux", "send-keys", "-t", handle, "Enter");
 			} else {
 				await output("rex", "send", "-s", handle, "-b", handle, "--", text);
