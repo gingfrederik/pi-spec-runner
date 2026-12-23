@@ -17,8 +17,9 @@ export type StepLaunch = {
 	env: Record<string, string>; // for our extension in the step's session; wins over the repo's variables
 };
 /**
- * `process.json`, written by the launch file. While `isAlive(p)` its window is open and `handle` is
- * that window; afterwards a tmux id can be another window. pi itself runs while `exit_code` is null.
+ * `process.json`, written by the launch file. `handle` is its window while `isAlive(p)`; afterwards a
+ * tmux id can be another window. The shell lives a moment longer than a window that is closed, so
+ * only the multiplexer knows whether it is open. pi itself runs while `exit_code` is null.
  */
 export type StepProcess = Proc & { session_id: string; handle: string; exit_code: number | null };
 
@@ -95,7 +96,7 @@ export async function launchStep(
 	const text = launchFile(run, launch, files, { agent_dir, PATH });
 
 	const old = readJson<StepProcess>(files.process);
-	if (old && isAlive(old)) {
+	if (old && isAlive(old) && (await mux.alive(old.handle))) {
 		if (old.session_id === launch.session_id && old.exit_code === null) return old.handle;
 		await mux.close(old.handle);
 	}

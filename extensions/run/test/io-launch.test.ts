@@ -34,12 +34,14 @@ function setUp(t: T, run: Partial<RunState> = {}, setup: Partial<Setup> = {}) {
 	const files = dir.step("p1-plan");
 	const launch: StepLaunch = { step: "p1-plan", session_id: "s-1", cwd, lane: 0, contract: "the contract", prompt: "go", env: {} };
 	const calls: string[][] = [];
+	const gone: string[] = []; // the windows that are closed
 	const mux = {
 		open: async (...args: string[]) => (calls.push(["open", ...args]), "@7"),
 		close: async (handle: string) => void calls.push(["close", handle]),
+		alive: async (handle: string) => !gone.includes(handle),
 	} as unknown as Multiplexer;
 	return {
-		bin, seen, dir, files, launch, calls,
+		bin, seen, dir, files, launch, calls, gone,
 		run: { ...base, setup: { ...base.setup!, ...setup } },
 		tools: { mux, agent_dir: "/agent", PATH: `${bin}:/usr/bin:/bin`, wait_ms: 1 },
 		start: () => spawnSync("/bin/bash", [files.launch], {
@@ -125,14 +127,16 @@ test("nothing opens without the worktree or for a lane the run does not have", a
 
 const open3 = (): StepProcess => ({ pid: process.pid, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
 
-for (const [name, change, does, handle] of [
+for (const [name, change, does, handle, gone] of [
 	["the same session runs already", {}, [], "@3"],
+	["its window was closed, and the shell in it still lives for a moment", {}, ["open"], "@7", "@3"],
 	["its pi has exited", { exit_code: 1 }, ["close @3", "open"], "@7"],
 	["another session of the step is open", { session_id: "s-0" }, ["close @3", "open"], "@7"],
 	["the window is from an earlier boot", { boot_id: "earlier" }, ["open"], "@7"],
-] as [string, Partial<StepProcess>, string[], string][])
+] as [string, Partial<StepProcess>, string[], string, string?][])
 	test(`launching again: ${name}`, async (t) => {
 		const s = setUp(t);
+		if (gone) s.gone.push(gone);
 		writeJson(s.files.process, { ...open3(), ...change });
 		assert.equal(await launchStep(s.run, s.dir, s.launch, s.tools), handle);
 		assert.deepEqual(s.calls.map(([what, arg]) => (what === "close" ? `close ${arg}` : what)), does);
