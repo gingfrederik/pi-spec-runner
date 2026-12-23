@@ -81,7 +81,10 @@ export function endPlansOfHalt(s: RunState): void {
 	if (!s.halt || s.doing.length) return;
 	const { why, plan, evidence } = s.halt;
 	const reason = why === "stop_point" ? `run halted at plan ${plan}'s stop point` : `run halted: ${evidence}`;
-	for (const p of s.plans.filter((p) => p.status === "pending")) Object.assign(p, { status: "skipped", why: { by: "halt", reason } });
+	for (const p of s.plans.filter((p) => p.status === "pending")) {
+		p.status = "skipped";
+		p.why = { by: "halt", reason };
+	}
 	for (const p of s.plans.filter((p) => p.status === "running")) block(s, p, "halt", reason);
 }
 

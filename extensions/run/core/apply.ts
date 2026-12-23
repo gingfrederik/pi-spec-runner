@@ -116,11 +116,13 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 		}
 
-		case "asked_model":
-			if (s.decision ? s.decision.turn || !sameDecision(s.decision.decision, e.decision) : !isDue(s, e.decision)) return false;
+		case "asked_model": {
+			const due = s.decision ? sameDecision(s.decision.decision, e.decision) : isDue(s, e.decision);
+			if (!due || s.decision?.turn) return false;
 			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
 			s.decision.turn = true;
 			return true;
+		}
 
 		case "turn_ended": {
 			const open = s.decision;
