@@ -1,7 +1,7 @@
 /** What an event means for the state. The only place that changes it. */
 import { blockWhenRed } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
-import { block, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
+import { block, changePlans, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -66,6 +66,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
 			if (!step || step.handle === e.handle) return false;
 			step.handle = e.handle;
+			step.launch_failures = 0;
 			return true;
 		}
 
@@ -159,6 +160,25 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!isDue(s, e.decision)) return false;
 			settle(s, e.decision, null, e.at);
 			return true;
+
+		case "noted":
+			s.notes.push(...e.notes);
+			s.choices.push(...e.choices);
+			changePlans(s, e.changes);
+			return true;
+
+		case "warned":
+			if (s.warnings.includes(e.text)) return false;
+			s.warnings.push(e.text);
+			return true;
+
+		case "reopening": {
+			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
+			if (!step) return false;
+			Object.assign(step, { handle: null, opened: e.at });
+			if (e.counts) step.reopened++;
+			return true;
+		}
 	}
 }
 
@@ -180,18 +200,19 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 }
 
 /** Adds the step's record, or renews it when the step is launched again. */
-function openStep(s: RunState, { step: name, kind, plan, round }: Launch, session_id: string, started: Time): void {
+function openStep(s: RunState, { step: name, kind, plan, round }: Launch, session_id: string, at: Time): void {
 	const old = stepOf(s, name)?.step;
-	if (old) return void Object.assign(old, { session_id, started, handle: null });
+	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null };
+	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
 	const { steps } = plan === null ? auditOf(s, round ?? 1) : planOf(s, plan);
-	steps.push({ name, kind, round, session_id, handle: null, started, ended: null, launch_failures: 0, report: null });
+	steps.push({ name, kind, round, session_id, handle: null, opened: at, ...fresh });
 }
 
 /** The record of audit `g`, added when it is new. */
 function auditOf(s: RunState, g: number): Audit {
 	const old = s.audits.find((a) => a.g === g);
 	if (old) return old;
-	const audit: Audit = { g, commit: s.head, steps: [], file: null, gaps: null, gap_plan: null, incomplete: false };
+	const audit: Audit = { g, commit: s.head, steps: [], file: null, gaps: null, gap_plan: null, incomplete: false, checked_stops: [] };
 	s.audits.push(audit);
 	return audit;
 }

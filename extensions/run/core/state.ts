@@ -63,8 +63,10 @@ export type Step = {
 	session_id: string;
 	handle: string | null; // its tmux window or Rex tab; null until it is open
 	started: Time;
+	opened: Time; // the last start or reopening of its session
 	ended: Time | null;
-	launch_failures: number;
+	launch_failures: number; // in a row
+	reopened: number; // the reopenings that count
 	report: StepReport | null;
 };
 export type FindingAnswer = {
@@ -117,6 +119,7 @@ export type Audit = {
 	gaps: string[] | null; // null until it finished
 	gap_plan: number | null; // the plan that closes the gaps
 	incomplete: boolean; // it did not finish, also not when repeated
+	checked_stops: string[]; // its steps whose stop was no stop point
 };
 export type Question = {
 	id: string;
@@ -171,8 +174,9 @@ export type RunState = RunInfo & {
 	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
 	questions: Question[];
 	choices: Choice[]; // made for the owner
+	warnings: string[]; // for the owner to read in the report
 	halt: Halt | null;
-	opening: { text: string | null } | null; // the report's first lines; text null: the model wrote none
+	opening: { text: string | null; labels?: Record<string, string> } | null; // the report's first lines; text null: the model wrote none
 	ended: Time | null;
 };
 
@@ -191,6 +195,7 @@ export function newRun(info: RunInfo): RunState {
 		outage: null,
 		questions: [],
 		choices: [],
+		warnings: [],
 		halt: null,
 		opening: null,
 		ended: null,

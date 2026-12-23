@@ -39,7 +39,7 @@ test("a step that does not open is launched once more, then it is failed", () =>
 	const h = four();
 	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
 	assert.deepEqual(h.next(), ["p1-plan"]);
-	h.go();
+	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
 	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
 	assert.deepEqual([h.plan(1).steps.length, h.plan(1).steps[0].report?.status, h.plan(1).status], [1, "failed", "blocked"]);
 });

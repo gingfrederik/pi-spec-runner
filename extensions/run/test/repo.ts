@@ -96,13 +96,14 @@ export function makeStep(
 	const name = kind === "audit" ? "audit1" : `p1-${kind}`;
 	const round = ["review", "fix", "audit"].includes(kind) ? 1 : null;
 	const step: Step = {
-		name, kind, round, session_id: "s1", handle: null, started: "2026-01-01T00:00:00Z", ended: null, launch_failures: 0, report: null,
+		name, kind, round, session_id: "s1", handle: null, started: "2026-01-01T00:00:00Z", opened: "2026-01-01T00:00:00Z",
+		ended: null, launch_failures: 0, reopened: 0, report: null,
 	};
 	const plan: Plan = {
 		...newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null }),
 		status: "running", lane, branch: "demo-1-a", worktree: repo, findings, steps: [step],
 	};
-	const audit: Audit = { g: 1, commit: own, steps: [step], file: null, gaps: null, gap_plan: null, incomplete: false };
+	const audit: Audit = { g: 1, commit: own, steps: [step], file: null, gaps: null, gap_plan: null, incomplete: false, checked_stops: [] };
 	const plain = aRun(repo, { integration_worktree: repo, base_commit, head: base_commit });
 	const run: RunState = { ...plain, setup: { ...plain.setup!, ...setup }, ...(kind === "audit" ? { audits: [audit] } : { plans: [plan] }) };
 
