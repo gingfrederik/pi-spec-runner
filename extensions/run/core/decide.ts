@@ -2,6 +2,7 @@
 import { hasRedfix, lastRun, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
+import { plansDone, runOver } from "./outcome.ts";
 import { foundBy, isDoing, isTail } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Plan, RunState, StepKind } from "./state.ts";
@@ -15,8 +16,10 @@ export function decide(state: RunState, facts: Facts): Action[] {
 }
 
 function nextWorks(state: RunState, facts: Facts): Work[] {
+	if (runOver(state)) return state.opening && !isDoing(state, "write_report") ? [{ do: "write_report" }] : [];
 	if (!state.setup || state.halt) return [];
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
+	if (plansDone(state)) return state.doing.length ? [] : [auditWork(state)];
 
 	const works: Work[] = [];
 	let holder = state.integrating;
@@ -34,6 +37,15 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	const next = gitBusy || unsettled ? null : nextPlan(state, facts.other_run_active);
 	if (next) works.push({ do: "start_plan", ...next });
 	return works;
+}
+
+/** The next audit, or the last one again when its session did not open or it did not finish. */
+function auditWork(state: RunState): Launch {
+	const last = state.audits.at(-1);
+	const step = last?.steps.at(-1);
+	const launch = (name: string, round: number): Launch => ({ do: "launch", step: name, kind: "audit", plan: null, round });
+	if (!last || !step || last.gaps) return launch(`audit${(last?.g ?? 0) + 1}`, (last?.g ?? 0) + 1);
+	return launch(step.report ? `audit${last.g}-2` : step.name, last.g);
 }
 
 /** The next work of a running plan. It follows from what the plan did last. */

@@ -5,7 +5,7 @@ import { block, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
-import type { RunState, Time } from "./state.ts";
+import type { Audit, RunState, Time } from "./state.ts";
 
 /** Returns `state` itself when the event changes nothing, for example because it came twice. */
 export function apply(state: RunState, event: RunEvent): RunState {
@@ -97,6 +97,11 @@ function change(s: RunState, e: RunEvent): boolean {
 			block(s, planOf(s, e.plan), "merge", e.reason);
 			return true;
 
+		case "report_written":
+			if (!finished(s, "write_report")) return false;
+			s.ended = e.at;
+			return true;
+
 		case "asked_model":
 			if (s.decision ? s.decision.turn || !sameDecision(s.decision.decision, e.decision) : !isDue(s, e.decision)) return false;
 			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
@@ -134,8 +139,15 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 function openStep(s: RunState, { step: name, kind, plan, round }: Launch, session_id: string, started: Time): void {
 	const old = stepOf(s, name)?.step;
 	if (old) return void Object.assign(old, { session_id, started, handle: null });
-	if (plan === null) return;
-	planOf(s, plan).steps.push({
-		name, kind, round, session_id, handle: null, started, ended: null, launch_failures: 0, report: null,
-	});
+	const { steps } = plan === null ? auditOf(s, round ?? 1) : planOf(s, plan);
+	steps.push({ name, kind, round, session_id, handle: null, started, ended: null, launch_failures: 0, report: null });
+}
+
+/** The record of audit `g`, added when it is new. */
+function auditOf(s: RunState, g: number): Audit {
+	const old = s.audits.find((a) => a.g === g);
+	if (old) return old;
+	const audit: Audit = { g, commit: s.head, steps: [], file: null, gaps: null, gap_plan: null, incomplete: false };
+	s.audits.push(audit);
+	return audit;
 }

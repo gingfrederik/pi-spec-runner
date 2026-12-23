@@ -1,15 +1,17 @@
 /** What a step's report means. */
 import { MAX_ROUNDS } from "./decide.ts";
-import { block, foundBy, stepOf, stopRun } from "./plans.ts";
-import type { Plan, RunState, StepReport, Time } from "./state.ts";
+import { MAX_AUDITS } from "./outcome.ts";
+import { block, foundBy, newPlan, stepOf, stopRun } from "./plans.ts";
+import type { Audit, Plan, RunState, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
 export function takeReport(s: RunState, name: string, report: StepReport, at: Time): void {
 	const found = stepOf(s, name);
 	if (!found) return;
-	const { step, plan } = found;
+	const { step, plan, audit } = found;
 	step.report = report;
 	step.ended = at;
+	if (audit) return takeAudit(s, audit, report);
 	if (!plan) return;
 	if (report.status === "stop" && report.stop) {
 		if (report.stop.in_spec) stopRun(s, plan, report.stop, at);
@@ -35,6 +37,19 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 					.map((f) => f.id);
 			return;
 	}
+}
+
+/** An audit counts as finished only when it says which gaps it found, and where they are written down. */
+function takeAudit(s: RunState, audit: Audit, { status, audit_file, gaps }: StepReport): void {
+	if (status !== "done" || !audit_file || !gaps) {
+		audit.incomplete = audit.steps.length > 1;
+		return;
+	}
+	Object.assign(audit, { file: audit_file, gaps });
+	if (!gaps.length || audit.g >= MAX_AUDITS) return;
+	audit.gap_plan = Math.max(...s.plans.map((p) => p.n)) + 1;
+	const scope = `Close the gaps listed in ${audit_file}; read that file first.`;
+	s.plans.push(newPlan(audit.gap_plan, "gap", { slug: `gaps-${audit.g}`, scope, depends_on: [], paths: [], stop_point: null }));
 }
 
 function takePlan(s: RunState, plan: Plan, name: string, report: StepReport): void {

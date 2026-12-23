@@ -1,5 +1,6 @@
 /** Which judgement the model has to make now. */
 import { lastRun, verdict } from "./checks.ts";
+import { runOver } from "./outcome.ts";
 import { revisionIsDue, stopIsOpen } from "./plans.ts";
 import type { Decision, Facts, Talk } from "./protocol.ts";
 import type { RunState } from "./state.ts";
@@ -7,6 +8,7 @@ import type { RunState } from "./state.ts";
 /** Every open judgement, the most urgent first. */
 export function dueDecisions(state: RunState): Decision[] {
 	const due: Decision[] = [];
+	if (runOver(state) && !state.opening) return [{ kind: "finish" }];
 	if (!state.setup) due.push({ kind: "setup" });
 	if (state.baseline && !state.plans.length) due.push({ kind: "split" });
 	if (state.halt) return due;

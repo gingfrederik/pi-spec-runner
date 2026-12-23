@@ -46,5 +46,8 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			}
 			planOf(s, decision.plan).revision = "done";
 			return;
+		case "finish":
+			s.opening = { text: (answer as AnswerTo<"finish">).opening };
+			return;
 	}
 }
