@@ -81,13 +81,32 @@ test("a refused call shows that the model answers, so the 8 days start again", (
 	assert.deepEqual(h.next(), ["ask answer"]);
 });
 
-test("an outage does not go on when its decision is dropped, so a later one is sent before it falls back", () => {
+test("an outage does not go on when its decision is dropped", () => {
 	const h = asked();
 	turn(h, q1, "outage");
-	h.report("p1-plan");
-	h.t += 9 * DAY;
-	ask(h, "q2", "p1-execute");
-	assert.deepEqual(h.next(), ["ask answer"]);
+	h.report("p1-plan", { status: "failed" });
+	assert.deepEqual([h.running(), h.state.outage], [["p2-plan"], null]);
+});
+
+test("a step that asks or reports shows that the model is back, so the next decision is sent again", () => {
+	const fellBack = () => {
+		const h = asked();
+		turn(h, q1, "outage");
+		h.t += 8 * DAY;
+		assert.deepEqual(h.go(), ["fall_back answer", "write_answer q1"]);
+		return h;
+	};
+	const asks = fellBack();
+	ask(asks, "q2", "p1-plan");
+	assert.deepEqual(asks.next(), ["ask answer"]);
+	assert.equal(fellBack().report("p1-plan", stopAt("x", false))[0], "ask stop_check p1");
+	const done = fellBack();
+	done.report("p1-plan");
+	assert.equal(done.state.outage, null);
+	// Code reports `failed` for a step whose model said nothing.
+	const failed = fellBack();
+	failed.report("p1-plan", { status: "failed" });
+	assert.notEqual(failed.state.outage, null);
 });
 
 test("a turn that is silent for 30 minutes is aborted and counts, unless the owner is there", () => {

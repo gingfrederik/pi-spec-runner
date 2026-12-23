@@ -26,10 +26,9 @@ test("a revision is no longer due when the last pending plan is skipped, nor whe
 	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { depends_on: [2] })] });
 	h.go();
 	for (const step of ["p1-plan", "p2-plan", "p1-execute"]) h.report(step);
-	// The model cannot be reached, so the revision after the merge stays open.
+	// The model is still busy with a question, so the revision after the merge stays open.
 	h.send({ type: "asked", id: "q1", step: "p2-execute", text: "?" });
 	h.send({ type: "asked_model", decision: { kind: "answer", question: "q1" } });
-	h.send({ type: "turn_ended", decision: { kind: "answer", question: "q1" }, ending: "outage" });
 	assert.deepEqual([h.report("p1-review1").at(-1), h.plan(1).revision], ["merge p1", "due"]);
 	assert.deepEqual(h.report("p2-execute", { status: "blocked" }), ["audit1"]);
 	assert.equal(h.report("audit1", { gaps: ["x"] })[0], "start p4 lane 0");

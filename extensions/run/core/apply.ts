@@ -83,6 +83,8 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "reported":
 			if (!finished(s, e.step)) return false;
 			takeReport(s, e.step, e.report, e.at);
+			// Steps use the same model, so it is back. Code reports `failed` for a step whose model said nothing.
+			if (e.report.status !== "failed") s.outage = null;
 			return true;
 
 		case "merged":
@@ -110,6 +112,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			const { id, step, text } = e;
 			if (!isDoing(s, step) || s.questions.some((q) => q.id === id)) return false;
 			s.questions.push({ id, step, text, asked: e.at, answer: null, delivered: false });
+			s.outage = null; // the step's model answers, and it is the same one
 			return true;
 		}
 
