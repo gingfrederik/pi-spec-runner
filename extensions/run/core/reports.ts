@@ -13,8 +13,8 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	step.ended = at;
 	if (audit) return takeAudit(s, audit, report);
 	if (!plan) return;
-	if (report.status === "stop" && report.stop) {
-		if (report.stop.in_spec) stopRun(s, plan, report.stop, at);
+	if (report.status === "stop") {
+		if (report.stop?.in_spec) stopRun(s, plan, report.stop, at);
 		return; // else the plan waits for a `stop_check`
 	}
 	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);

@@ -130,7 +130,7 @@ export type Choice = { choice: string; reason: string; alternatives: string[] };
 export type Halt = {
 	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
 	plan: number | null;
-	words: string | null; // the stop point's
+	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;
 	at: Time;
 };

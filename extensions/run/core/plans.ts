@@ -75,7 +75,7 @@ export function haltAt(s: RunState, halt: Halt): void {
 }
 
 /** Changes `s`: a step met a stop point of the spec. */
-export function stopRun(s: RunState, plan: Plan, { words, evidence }: { words: string; evidence: string }, at: Time): void {
+export function stopRun(s: RunState, plan: Plan, { words, evidence }: { words: string | null; evidence: string }, at: Time): void {
 	block(s, plan, "stop", evidence);
 	haltAt(s, { why: "stop_point", plan: plan.n, words, evidence, at });
 }

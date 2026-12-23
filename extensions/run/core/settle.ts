@@ -32,8 +32,9 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			s.choices.push({ choice: `The stop point at plan ${decision.plan} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
 			const plan = planOf(s, decision.plan);
 			const step = plan.steps.at(-1);
-			if (plan.status === "running" && step?.report?.stop) {
-				const { stop } = step.report;
+			if (plan.status === "running" && step?.report) {
+				// A stop that does not say which stop point it met: its summary is all there is.
+				const stop = step.report.stop ?? { words: null, evidence: step.report.summary };
 				if (met) return stopRun(s, plan, stop, at);
 				return block(s, plan, "step", `${step.name} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`);
 			}
