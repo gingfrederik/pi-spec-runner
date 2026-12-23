@@ -54,9 +54,13 @@ function openFindings({ plans }: RunState): OpenItem[] {
 		.flatMap((p) => p.findings.filter((f) => p.unresolved_blocking.includes(f.id)).map((f) => ({ kind: "finding", plan: p.n, text: f.text })));
 }
 
-/** Red the last time it ran: in the baseline, or before a merge. Also when the baseline was red for the same reason. */
-function redChecks({ baseline, plans }: RunState): OpenItem[] {
+/**
+ * Red the last time it ran: in the baseline, or before a merge. Also when the baseline was red for
+ * the same reason. A check of the setup that never ran counts as red.
+ */
+function redChecks({ setup, baseline, plans }: RunState): OpenItem[] {
 	const last = new Map<string, { plan: number | null; ok: boolean }>();
+	for (const { name } of setup?.checks ?? []) last.set(name, { plan: null, ok: false });
 	const take = (plan: number | null, results: CheckResult[]) => {
 		for (const { check, ok } of results) last.set(check, { plan, ok });
 	};
