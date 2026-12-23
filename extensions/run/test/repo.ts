@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { newRun, type RunState } from "../core/state.ts";
+import type { Draft } from "../step/report.ts";
 
 // The user's hooks and signing do not matter here.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
@@ -67,3 +68,8 @@ export function aRun(main_checkout: string, x: Partial<RunState> = {}): RunState
 		...x,
 	};
 }
+
+/** What a step sends when all went well. */
+export const aDraft = (x: Partial<Draft> = {}): Draft => ({
+	status: "done", summary: "did it", commits: [], decisions: [], manual_checks: [], notes: "", ...x,
+});

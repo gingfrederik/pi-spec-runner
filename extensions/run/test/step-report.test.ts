@@ -1,0 +1,107 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import type { Finding, FindingAnswer, StepKind } from "../core/state.ts";
+import { checkReport, type Draft, snapshot, type StepPlace } from "../step/report.ts";
+import { aDraft, commit, git, makeRepo, makeTmp, write } from "./repo.ts";
+
+const SPEC = "# Spec\n\nStop and report when the price is over 200 dollars.\n";
+const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({ kind, worktree, start: snapshot(worktree), open: [], spec: SPEC, ...x });
+/** Each pattern matches one problem, in this order, and there are no others. */
+function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
+	const { problems } = checkReport(draft, place);
+	assert.equal(problems.length, patterns.length, problems.join("\n"));
+	patterns.forEach((p, i) => assert.match(problems[i], p));
+}
+const finding = (id: string, blocking = false): Finding => ({ id, by: "p1-review1", text: "x", category: "correctness", blocking, answer: null });
+
+test("a done report holds what the engine takes from its kind", (t) => {
+	const repo = makeRepo(t);
+	const file = path.join(makeTmp(t), "audit.md");
+	fs.writeFileSync(file, "x");
+	refuses(aDraft(), at(repo, "plan"), /plan_path/, /recommended_executor/);
+	refuses(aDraft(), at(repo, "review"), /findings.*\[\]/);
+	refuses(aDraft({ findings: [{ text: " ", category: "c", blocking: true }] }), at(repo, "review"), /text/);
+	refuses(aDraft(), at(repo, "audit"), /audit_file/, /gaps/);
+	refuses(aDraft({ findings: [] }), at(repo, "review"));
+	refuses(aDraft({ audit_file: file, gaps: [] }), at(repo, "audit"));
+	for (const kind of ["execute", "sync", "redfix", "fix"] as const) refuses(aDraft(), at(repo, kind));
+	refuses(aDraft({ status: "blocked", summary: " " }), at(repo, "review"), /summary/);
+});
+test("commits are on this branch, whatever the status", (t) => {
+	const repo = makeRepo(t);
+	git(repo, "switch", "-q", "-c", "other");
+	const elsewhere = commit(repo, { "o.txt": "o" });
+	git(repo, "switch", "-q", "main");
+	const own = commit(repo, { "b.txt": "b" });
+	refuses(aDraft({ commits: [own, own.slice(0, 7)] }), at(repo));
+	refuses(aDraft({ status: "failed", commits: [elsewhere, "1234567", `${own} b`, "HEAD"] }), at(repo),
+		new RegExp(elsewhere), /1234567/, / b /, /HEAD/);
+});
+test("only a done report needs a clean worktree", (t) => {
+	const repo = makeRepo(t);
+	write(repo, { "a.txt": "changed", "new/b.txt": "b" });
+	refuses(aDraft(), at(repo), /not clean[\s\S]* M a\.txt[\s\S]*new\/b\.txt/);
+	refuses(aDraft({ status: "blocked" }), at(repo));
+	write(repo, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`many/${i}`, "x"])));
+	refuses(aDraft(), at(repo), /… and 12 more$/);
+});
+test("a planner's plan may stay uncommitted, and nothing else", (t) => {
+	const repo = makeRepo(t);
+	const name = "docs/superpowers/plans/a [1] b.md";
+	write(repo, { [name]: "x" });
+	const plan = aDraft({ plan_path: name, recommended_executor: "executing-plans" });
+	refuses(plan, at(repo, "plan"));
+	assert.equal(checkReport(plan, at(repo, "plan")).report.plan_path, path.join(repo, name));
+	const link = path.join(makeTmp(t), "link");
+	fs.symlinkSync(repo, link);
+	assert.equal(checkReport({ ...plan, plan_path: path.join(link, name) }, at(repo, "plan")).report.plan_path, path.join(repo, name));
+	write(repo, { "left.txt": "x" });
+	refuses(plan, at(repo, "plan"), /not clean[\s\S]*left\.txt$/);
+});
+test("named files exist, and a plan is in the worktree", (t) => {
+	const repo = makeRepo(t);
+	const outside = path.join(makeTmp(t), "p.md");
+	fs.writeFileSync(outside, "x");
+	refuses(aDraft({ status: "blocked", plan_path: "no.md" }), at(repo, "plan"), /no\.md/);
+	refuses(aDraft({ status: "failed", audit_file: repo }), at(repo, "audit"), /no file/);
+	refuses(aDraft({ status: "failed", audit_file: "not a path ".repeat(200) }), at(repo, "audit"), /no file/);
+	refuses(aDraft({ plan_path: outside, recommended_executor: "executing-plans" }), at(repo, "plan"), /in this worktree/);
+});
+test("a review and an audit change nothing", (t) => {
+	const repo = makeRepo(t);
+	write(repo, { "before.txt": "left by the install" });
+	for (const kind of ["review", "audit"] as const) {
+		const place = at(repo, kind);
+		refuses(aDraft({ status: "blocked" }), place);
+		write(repo, { "note.txt": "x" });
+		refuses(aDraft({ status: "blocked" }), place, /note\.txt/);
+		commit(repo, {});
+		refuses(aDraft({ status: "blocked" }), place, new RegExp(place.start.head), /different/);
+		git(repo, "reset", "-q", "--hard", place.start.head);
+		write(repo, { "before.txt": "left by the install" });
+	}
+});
+test("a fix answers every open finding", (t) => {
+	const repo = makeRepo(t);
+	const own = git(repo, "rev-parse", "--short", "HEAD");
+	const place = at(repo, "fix", { open: [finding("F1", true), finding("F2")] });
+	const fix = (...answers: [string, FindingAnswer["result"], string][]) => aDraft({ answers: answers.map(([id, result, detail]) => ({ id, result, detail })) });
+	refuses(fix(["F1", "fixed", `commit ${own}`], ["F2", "deferred", "later"]), place);
+	refuses(fix(["F1", "rejected", "holds not"], ["F2", "rejected", "nor this"]), place);
+	refuses(aDraft(), place, /F1, F2/);
+	refuses(fix(["F1", "deferred", "later"], ["F2", "fixed", "1234567"]), place, /F1.*deferred/, /F2.*commit/);
+	refuses(fix(["F1", "rejected", " "], ["F2", "deferred", "x"], ["F9", "fixed", own]), place, /F1.*detail/, /F9.*F1, F2/);
+	refuses(fix(["F1", "rejected", "holds not"], ["F1", "fixed", own], ["F2", "deferred", "x"]), place, /F1.*twice/);
+	refuses(aDraft({ status: "blocked" }), place);
+});
+test("a stop is asked for its evidence and the spec's words only", (t) => {
+	const repo = makeRepo(t);
+	write(repo, { "left.txt": "x" });
+	const stop = (words: string, evidence = "it costs 250") => aDraft({ status: "stop", summary: "", commits: ["1234567"], stop: { words, evidence } });
+	refuses(stop("when the price is over 200 dollars"), at(repo, "fix", { open: [finding("F1")] }));
+	refuses(stop("when the price is over 20"), at(repo), /10 letters or digits.*counts as three.*numbers and comparison signs.*ask_run.*blocked/);
+	refuses(stop("when the price is over 200 dollars", " "), at(repo), /evidence/);
+	refuses(aDraft({ status: "stop" }), at(repo), /evidence/);
+});

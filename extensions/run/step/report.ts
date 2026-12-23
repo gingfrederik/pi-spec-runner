@@ -1,0 +1,163 @@
+/** What is wrong with a step's report: its facts, not its shape, which the tool's schema checks. */
+import fs from "node:fs";
+import path from "node:path";
+import { runGit } from "../../worktree/git.ts";
+import type { Finding, StepKind, StepReport } from "../core/state.ts";
+import { inSpec } from "../core/stop.ts";
+
+/** What the model sends: code adds the step's name and looks the stop's words up. */
+export type Draft = Omit<StepReport, "step" | "stop"> & { stop?: { words: string; evidence: string } };
+/** dirty: git status, "" when clean. */
+export type Snapshot = { head: string; dirty: string };
+/** start: as the step found it. open: the findings without an answer. */
+export type StepPlace = { kind: StepKind; worktree: string; start: Snapshot; open: Finding[]; spec: string };
+
+const NOT_IN_SPEC =
+	"stop.words: they are not in the spec. Copy the sentence from the spec: at least 10 letters or digits (a Chinese, Japanese or Korean character " +
+	"counts as three), with the same numbers and comparison signs. A condition that only the plan or the orchestrator made up is not a stop " +
+	"point: decide yourself, ask with `ask_run`, or report `blocked`.";
+const MAX_LINES = 20;
+
+export function snapshot(worktree: string): Snapshot {
+	return { head: runGit(["-C", worktree, "rev-parse", "HEAD"]).trim(), dirty: statusOf(worktree) };
+}
+
+/**
+ * `report`: the draft with absolute real paths, because the engine works in another folder. One problem
+ * per string, each says what to change.
+ */
+export function checkReport(draft: Draft, at: StepPlace): { report: Draft; problems: string[] } {
+	const report = { ...draft };
+	if (draft.plan_path !== undefined) report.plan_path = realPath(at.worktree, draft.plan_path);
+	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
+	if (draft.status === "stop") return { report, problems: aboutStop(draft.stop, at.spec) };
+
+	const problems: string[] = [];
+	if (!draft.summary.trim()) problems.push("summary: say what the step did and how it ended.");
+	for (const hash of draft.commits) {
+		if (!onBranch(at.worktree, hash)) problems.push(`commits: ${hash} is not the hash of a commit on this branch. Give hashes of 7 to 40 digits, or [].`);
+	}
+	for (const name of ["plan_path", "audit_file"] as const) {
+		const file = report[name];
+		if (file !== undefined && !isFile(file)) problems.push(`${name}: there is no file ${file}.`);
+	}
+	const reads = at.kind === "review" || at.kind === "audit";
+	if (reads) problems.push(...aboutChanges(at));
+	if (draft.status === "done") {
+		if (!reads) problems.push(...aboutLeftovers(at, report.plan_path));
+		problems.push(...aboutKind(report, at));
+	}
+	return { report, problems };
+}
+
+function aboutStop(stop: Draft["stop"], spec: string): string[] {
+	if (!stop) return ["stop: give the stop point's `words` from the spec and the `evidence` that it is met."];
+	const problems: string[] = [];
+	if (!stop.evidence.trim()) problems.push("stop.evidence: say what you saw that meets the stop point.");
+	if (!inSpec(stop.words, spec)) problems.push(NOT_IN_SPEC);
+	return problems;
+}
+
+/** It may not remove what was there before it either, so it is not asked for a clean worktree. */
+function aboutChanges({ kind, worktree, start }: StepPlace): string[] {
+	const now = snapshot(worktree);
+	const problems: string[] = [];
+	if (now.head !== start.head) problems.push(`${kind}: it must change nothing, and HEAD is ${now.head}. Go back to ${start.head}, where you started.`);
+	if (now.dirty !== start.dirty)
+		problems.push(
+			`${kind}: it must change nothing, and git status is different. Undo what you changed. When you started:\n${shown(start.dirty)}\nNow:\n${shown(now.dirty)}`,
+		);
+	return problems;
+}
+
+function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undefined): string[] {
+	const own = kind === "plan" && plan_path ? pathIn(worktree, plan_path) : null;
+	const left = statusOf(worktree, own);
+	return left ? [`The worktree is not clean. Commit what belongs to the step and remove the rest:\n${shown(left)}`] : [];
+}
+
+/** What the engine takes from a finished step of this kind. */
+function aboutKind(report: Draft, at: StepPlace): string[] {
+	const problems: string[] = [];
+	const need = (ok: boolean, problem: string) => void (ok || problems.push(problem));
+	switch (at.kind) {
+		case "plan": {
+			const file = report.plan_path;
+			need(file !== undefined, "plan_path: name the plan file you wrote.");
+			if (file !== undefined && isFile(file)) need(pathIn(at.worktree, file) !== null, `plan_path: ${file} is not in this worktree. Write the plan in this worktree.`);
+			need(report.recommended_executor !== undefined, "recommended_executor: say which skill should execute the plan.");
+			return problems;
+		}
+		case "review":
+			need(report.findings !== undefined, "findings: list what you found, [] for nothing.");
+			need(!report.findings?.some((f) => !f.text.trim()), "findings: one has no text. Say what is wrong and where.");
+			return problems;
+		case "audit":
+			need(report.audit_file !== undefined, "audit_file: name the file you wrote the audit to.");
+			need(report.gaps !== undefined, "gaps: list the gaps you found, [] for none.");
+			return problems;
+		case "fix":
+			return aboutAnswers(report.answers ?? [], at);
+		default:
+			return problems;
+	}
+}
+
+function aboutAnswers(answers: NonNullable<Draft["answers"]>, { open, worktree }: StepPlace): string[] {
+	const ids = open.map((f) => f.id);
+	const problems = answers.flatMap(({ id, result, detail }, i) => {
+		const finding = open.find((f) => f.id === id);
+		if (!finding) return [`answers: ${id} is not an open finding. Open: ${ids.join(", ") || "none"}.`];
+		if (answers.findIndex((a) => a.id === id) < i) return [`answers: ${id} is there twice. Give it one answer.`];
+		if (!detail.trim()) return [`answers: ${id} has no detail. Give the commit or the reason.`];
+		if (result === "deferred" && finding.blocking) return [`answers: ${id} is blocking and cannot be deferred. Fix it, or reject it with a reason.`];
+		const fixedBy = detail.match(/\b[0-9a-f]{7,40}\b/gi) ?? [];
+		if (result === "fixed" && !fixedBy.some((hash) => onBranch(worktree, hash))) return [`answers: ${id} is fixed, but its detail names no commit on this branch.`];
+		return [];
+	});
+	const missing = ids.filter((id) => !answers.some((a) => a.id === id));
+	if (missing.length) problems.push(`answers: ${missing.join(", ")} without an answer. Say fixed, rejected or deferred for each open finding.`);
+	return problems;
+}
+
+/** A name that git would accept too, such as HEAD, tells the engine nothing later. */
+function onBranch(worktree: string, hash: string): boolean {
+	if (!/^[0-9a-f]{7,40}$/i.test(hash)) return false;
+	try {
+		runGit(["-C", worktree, "merge-base", "--is-ancestor", hash, "HEAD"]);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Every file that is not committed, but `without`. The first line can start with a blank that means something. */
+function statusOf(worktree: string, without: string | null = null): string {
+	const only = without === null ? [] : ["--", `:(top,exclude,literal)${without}`];
+	return runGit(["-C", worktree, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", ...only]).trimEnd();
+}
+
+function shown(status: string): string {
+	if (!status) return "(clean)";
+	const lines = status.split("\n");
+	return lines.length > MAX_LINES ? [...lines.slice(0, MAX_LINES), `… and ${lines.length - MAX_LINES} more`].join("\n") : status;
+}
+
+function isFile(file: string): boolean {
+	try {
+		return fs.statSync(file).isFile();
+	} catch {
+		return false; // not there, or text that cannot be a path
+	}
+}
+
+function realPath(worktree: string, file: string): string {
+	const full = path.resolve(worktree, file);
+	return fs.existsSync(full) ? fs.realpathSync.native(full) : full;
+}
+
+/** The path in the worktree, or null for one elsewhere. `file` is a real path. */
+function pathIn(worktree: string, file: string): string | null {
+	const inside = path.relative(fs.realpathSync.native(worktree), file);
+	return inside === "" || inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside) ? null : inside;
+}
