@@ -44,6 +44,15 @@ test("a split is accepted, or answered with what to change", () => {
 	assert.match(split(at(2), [draft("a")]), /needs paths/);
 });
 
+test("a stop point too short to tell is accepted with the words next to it, and the answer says so", () => {
+	const { state } = at(1);
+	const split = (stop_point: string) =>
+		answerProblems(state, { kind: "split" }, { kind: "split", plans: [draft("a", { stop_point })], choices: [] }, "# Stop\n\nThen the tests. **Stop on red.** Go on when green.\n").join("\n");
+	assert.match(split("Stop on red"), /too short to tell.*add the words next to it/);
+	assert.match(split("Stop"), /too short to tell/);
+	assert.equal(split("Stop on red. Go on when green."), "");
+});
+
 test("with two lanes a path that would overlap nothing is refused, in a split and in a revision", () => {
 	const h = at(2);
 	const split = (path: string) => answerProblems(h.state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["docs", path] })], choices: [] }, SPEC).join("\n");
