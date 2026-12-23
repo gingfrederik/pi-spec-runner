@@ -83,6 +83,8 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 		"status `stop`", "`blocked`", "`manual_checks`",
 	];
 	for (const rule of rules) assert.ok(contract.includes(rule), rule);
+	const left = "`manual_checks` is what is left for the owner after the whole run: never a review, a merge or another plan's work, which the run does.";
+	assert.ok(contract.includes(left), contract);
 	assert.ok(contract.trimEnd().split("\n").length <= 30, contract);
 });
 
@@ -117,6 +119,7 @@ test("the executor gets the plan file and the skill its planner recommended", ()
 	assert.equal(launchOf(h, "p1-execute").prompt, "/skill:subagent-driven-development /plans/p1-plan.md");
 	const { role } = textOf(h, "p1-execute");
 	assert.match(role, /Skip the skill's final whole-branch review/);
+	assert.match(role, /never say in your report that a review was skipped/);
 	assert.match(role, /The plan file lies outside the worktree: do not copy it in\./);
 });
 

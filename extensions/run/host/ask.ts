@@ -6,7 +6,7 @@ import { type OpenItem, outcome } from "../core/outcome.ts";
 import { openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { isEnglish, LABELS } from "../core/report.ts";
-import type { Halt, Plan, RunInfo, RunState, Time } from "../core/state.ts";
+import type { Halt, Plan, RunInfo, RunState, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, disposition, planName } from "./prompts.ts";
@@ -207,6 +207,7 @@ function finishFacts(run: RunState): string {
 	const { result, items } = outcome(run);
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
+		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map(openItem))] : []),
 		...(run.halt ? ["", haltText(run.halt)] : []),
 		"",
@@ -214,6 +215,14 @@ function finishFacts(run: RunState): string {
 			`when it is not. Write it in ${run.language}.`,
 		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
 	].join("\n");
+}
+
+/** The model hears of no plan's end, unless it had something to decide about it. */
+function endedPlan(plan: Plan): string {
+	if (!plan.merged) return statusLine(plan);
+	const ended = (kind: StepKind) => plan.steps.filter((s) => s.kind === kind && s.report?.status === "done");
+	// The executor says that it left out the review: the run does it.
+	return `${statusLine(plan)}, reviews: ${ended("review").length} — ${oneLine(ended("execute")[0]?.report?.summary ?? "")}`;
 }
 
 function labelsAsked(language: string): string {

@@ -71,11 +71,20 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 	it("plans and changes together, or none of them, are a refused answer", async (t) => {
 		const plan = { slug: "a", scope: "all", depends_on: [], paths: [], stop_point: null };
 		const o = await runOrchestrator(t, {
-			says: [setup(), [["run_plans", { plans: [plan], changes: [], choices: [] }]], [["run_plans", { choices: [] }]], HANG],
+			says: [setup(), [["run_plans", { plans: [plan], changes: [{ n: 1, carry: [] }], choices: [] }]], [["run_plans", { choices: [] }]], HANG],
 		});
 		const now = await o.until(({ seen }) => seen.length === 4, "the two refusals");
 		assert.equal(now.run.decision?.refused, 2);
 		for (const text of now.seen.slice(2)) assert.match(text, /either `plans` .* or `changes`/);
+	});
+
+	it("an empty list next to the plans or the changes counts as left out", async (t) => {
+		const plan = { slug: "No branch", scope: "all", depends_on: [], paths: [], stop_point: null };
+		const both = (plans: unknown[], changes: unknown[]): Say => [["run_plans", { plans, changes, choices: [] }]];
+		const o = await runOrchestrator(t, { says: [setup(), both([plan], []), both([], [{ n: 1, carry: ["x"] }]), HANG] });
+		const { seen } = await o.until(({ seen }) => seen.length === 4, "the two answers");
+		assert.match(seen[2], /The slug of plan 1 becomes a branch name/); // read as a split
+		assert.match(seen[3], /The open decision is split, not revise/);
 	});
 
 	it("a model that cannot be reached is asked again later, and any other error is a missed turn", async (t) => {

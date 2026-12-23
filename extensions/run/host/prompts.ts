@@ -91,7 +91,8 @@ function executeText(plan: Plan): StepText {
 	return {
 		role:
 			`Executor for plan \`${plan.n}\`. Skip the skill's final whole-branch review and its fix pass; the run's review loop ` +
-			"replaces them. Commit every task. The plan file lies outside the worktree: do not copy it in.",
+			"replaces them, so never say in your report that a review was skipped. Commit every task. The plan file lies outside the " +
+			"worktree: do not copy it in.",
 		prompt: `/skill:${plan.executor} ${plan.plan_path}`,
 	};
 }

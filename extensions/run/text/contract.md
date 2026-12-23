@@ -18,6 +18,6 @@ Ask with `ask_run`. The orchestrator may research before it answers; when the to
 
 **Checks.** `run_checks` runs the checks this repo asks for before a merge and keeps green results of a clean worktree.
 
-**Report.** End the step with `report_step`, alone and as your last call. It tells you what to change when a report does not hold. Write `summary`, `decisions`, `manual_checks`, `notes`, findings and gaps in {{LANGUAGE}}: the owner reads them.
+**Report.** End the step with `report_step`, alone and as your last call. It tells you what to change when a report does not hold. Write `summary`, `decisions`, `manual_checks`, `notes`, findings and gaps in {{LANGUAGE}}: the owner reads them. `manual_checks` is what is left for the owner after the whole run: never a review, a merge or another plan's work, which the run does.
 
 **Sources.** The spec is `{{SPEC}}`.{{NOTES}}

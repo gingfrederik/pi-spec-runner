@@ -226,6 +226,18 @@ test("the opening is asked with the computed result, the open items and the repo
 	assert.doesNotMatch(text, /The run halted/);
 });
 
+test("the finish says how each plan ended, also one that merged after the model was last asked", () => {
+	const h = new Host({ plans: twoPlans() });
+	const asked = recording(h);
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1", "p2-plan"]) h.report(step);
+	h.report("p2-execute", { summary: "the printer prints\nin colour" });
+	h.finish();
+	textFor(asked, "finish", [
+		"How the plans ended:", "- plan 1 `a`: merged, reviews: 1 — ", "- plan 2 `b`: merged, reviews: 1 — the printer prints in colour\n",
+	]);
+});
+
 test("a halt without words shows its evidence", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const met = { kind: "stop_check", met: true, evidence: "it is" } as const;

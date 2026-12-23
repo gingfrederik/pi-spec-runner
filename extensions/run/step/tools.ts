@@ -1,11 +1,12 @@
 /** A step's tools and events in Pi. What they decide is in the files next to this one. */
 import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { type TProperties, Type } from "typebox";
+import { type Static, type TProperties, Type } from "typebox";
 import type { StepKind } from "../core/state.ts";
 import { liveSubagents } from "../io/subagents.ts";
 import type { Draft } from "./report.ts";
 import { StepSession } from "./session.ts";
+import { withSwallowed } from "./swallowed.ts";
 import { ask, Checks, checksText, waitLimit } from "./wait.ts";
 
 export const textResult = (text: string) => ({ content: [{ type: "text" as const, text }], details: undefined });
@@ -18,7 +19,9 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 	const checks = new Checks(step);
 	let judged = false; // the running report_step call was looked at, and counted when it was refused
 	let unread = new Map<string, string>(); // by call: what the model wrote, when that was no JSON and Pi made {} of it
-	let sent: unknown; // the arguments of the running report_step call, as the model wrote them
+	let sent: unknown; // the arguments of the running report_step call, as the model meant them
+	const parameters = reportSchema(step.place().step.kind);
+	const asMeant = (args: unknown) => withSwallowed(args, Object.keys(parameters.properties));
 
 	// "model-only": `terminate` has no effect in a codemode script.
 	pi.registerTool({
@@ -26,7 +29,8 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		label: "Report step",
 		description:
 			"Report how this step ended. Call it alone and last: a good report closes the session. A report that does not hold comes back with what to change.",
-		parameters: reportSchema(step.place().step.kind),
+		parameters,
+		prepareArguments: (args) => asMeant(args) as Static<typeof parameters>,
 		exposure: "model-only",
 		executionMode: "sequential", // so that a call after it in the same message finds the step over
 		async execute(_id, params, _signal, _onUpdate, ctx) {
@@ -66,7 +70,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		if (step.reported) return { block: true, terminate: true, reason: "This step has reported and is over. Do nothing more." };
 	});
 	pi.on("tool_execution_start", ({ toolCallId: id, toolName: name, args }) => {
-		if (name === "report_step") sent = unread.get(id) ?? args;
+		if (name === "report_step") sent = unread.get(id) ?? asMeant(args);
 		step.seen({ tools: [...step.state.tools, { id, name, since: new Date().toISOString() }] });
 	});
 	pi.on("tool_execution_update", () => step.seen({}, true));
@@ -115,7 +119,7 @@ function reportSchema(kind: StepKind) {
 		summary: Type.String({ description: "What you did and how it ended. When it is not done: why." }),
 		commits: list("Hashes only, [] for none."),
 		decisions: list("What you decided yourself, each with its reason. [] for nothing."),
-		manual_checks: list("What only the owner can check or do. [] for nothing."),
+		manual_checks: list("What only the owner can check or do, after the whole run. [] for nothing."),
 		notes: Type.String({ description: "What the next steps should know. Can be empty." }),
 		stop: Type.Optional(
 			Type.Object(

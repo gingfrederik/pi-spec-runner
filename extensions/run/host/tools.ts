@@ -227,6 +227,9 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		}),
 		...ALL,
 		async execute(_id, { plans, changes, choices }) {
+			// Models also give the one that they should leave out, as an empty list.
+			if (plans && changes && !plans.length) plans = undefined;
+			else if (plans && changes && !changes.length) changes = undefined;
 			if (plans && !changes) return decide({ kind: "split", plans, choices });
 			if (changes && !plans) return decide({ kind: "revise", changes, choices });
 			const why = "Give either `plans` for a split or `changes` for a revision, and leave out the other one.";
