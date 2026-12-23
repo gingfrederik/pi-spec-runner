@@ -66,6 +66,11 @@ record() {
 }`;
 }
 
+/** Where `auto-resume.ts` keeps a file for each session that it will continue, named by the session's id. */
+export function pauseDir(agent_dir: string): string {
+	return path.join(agent_dir, "state", "spec-runner-paused");
+}
+
 export function launchFile(run: RunState, launch: StepLaunch, files: StepDir, { agent_dir, PATH }: { agent_dir: string; PATH: string }): string {
 	const q = shellQuote;
 	const env = {
@@ -74,7 +79,7 @@ export function launchFile(run: RunState, launch: StepLaunch, files: StepDir, { 
 		// file, and no state goes to the terminal, where Rex would raise a badge or a sound for every step.
 		PI_HIDE_STATUS: "1",
 		PI_PROGRAM_STATUS: "0",
-		PI_AUTO_RESUME_PAUSE_DIR: path.join(agent_dir, "state", "spec-runner-paused"),
+		PI_AUTO_RESUME_PAUSE_DIR: pauseDir(agent_dir),
 		...laneEnv(run.setup, launch.lane),
 		...launch.env,
 	};

@@ -12,7 +12,7 @@ import { branchOf, branchRef, leftByGit, mergePlan, openPlan, removePlan } from 
 import { laneEnv } from "./launch.ts";
 import { treeOf } from "./tree.ts";
 
-type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
+export type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
 type Result = "baseline_done" | "baseline_failed" | "plan_started" | "start_failed" | "checked" | "merged" | "merge_failed";
 
 export type RepoWork = Exclude<Work, Launch | { do: "write_report" }>;
