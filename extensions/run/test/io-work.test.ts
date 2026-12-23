@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -149,6 +151,66 @@ test("an aborted work reports nothing", async (t) => {
 	const { at, go } = setUp(t);
 	at.signal = AbortSignal.abort();
 	for (const work of [{ do: "baseline" }, start] as RepoWork[]) await assert.rejects(go(work), { name: "AbortError" });
+});
+
+/** Does the work in a process of its own, as a host does, and kills that process once `file` is there. */
+async function crash(work: RepoWork, { run, dir }: WorkContext, file: string): Promise<void> {
+	const url = (name: string) => JSON.stringify(new URL(`../io/${name}.ts`, import.meta.url).href);
+	const script = `
+		import { runDir } from ${url("dir")};
+		import { doWork } from ${url("work")};
+		const { work, run, root } = JSON.parse(process.argv[1]);
+		await doWork(work, { run, dir: runDir(root), warn() {} });
+	`;
+	const args = ["--input-type=module", "-e", script, JSON.stringify({ work, run, root: dir.root })];
+	const host = spawn(process.execPath, args, { stdio: ["ignore", "inherit", "inherit"] });
+	while (!fs.existsSync(file)) {
+		assert.equal(host.exitCode, null, "the work ended before it reached the command");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	host.kill("SIGKILL");
+	await once(host, "exit");
+}
+
+for (const [name, work, which, at_work, event] of [
+	["a baseline's check", { do: "baseline" }, "check", "demo", "baseline_done"],
+	["a plan's install", start, "install", "demo-1-core", "plan_started"],
+	["a plan's check", { do: "verify", plan: 1, stage: "merge" }, "check", "demo-1-core", "checked"],
+	["the install after a merge", merge, "install", "demo", "merged"],
+] as [string, RepoWork, "check" | "install", string, WorkEvent["type"]][])
+	test(`a host that died during ${name}: the command ends, its changes go, and the work is done again`, async (t) => {
+		const { repo, at, go, plan } = setUp(t, { install_command: null });
+		if (work.do === "verify" || work.do === "merge") {
+			await go(start);
+			commit(plan().worktree!, { "package-lock.json": "{}" });
+		}
+		const tmp = makeTmp(t);
+		const [pid, seen] = [path.join(tmp, "pid"), path.join(tmp, "seen")];
+		// The first time it does not end. The second time it says whether the first one still runs, and what that left.
+		const command = `if [ -e ${pid} ]; then (kill -0 $(cat ${pid}) 2> /dev/null && echo runs; git status --porcelain) > ${seen}; exit 0; fi
+echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; sleep 60`;
+		const setup = at.run.setup!;
+		if (which === "install") setup.install_command = command;
+		else setup.checks[0].command = command;
+		await crash(work, at, pid);
+		t.after(() => {
+			try {
+				process.kill(-Number(fs.readFileSync(pid, "utf8")), "SIGKILL");
+			} catch {} // it has ended, as it should
+		});
+
+		const done = await doWork(work, at);
+		assert.deepEqual([done.type, "results" in done ? oks(done) : []], [event, which === "check" ? [["test", true]] : []]);
+		assert.equal(fs.readFileSync(seen, "utf8"), "");
+		assert.equal(git(path.join(repo, ".worktrees", at_work), "status", "--porcelain"), "");
+		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+	});
+
+test("what someone changed in the integration worktree before the run stays", async (t) => {
+	const { demo, go } = setUp(t, { install_command: "echo x > a.txt" });
+	write(demo, { "draft.md": "not committed" });
+	assert.equal((await go({ do: "baseline" })).type, "baseline_done");
+	assert.equal(fs.readFileSync(path.join(demo, "draft.md"), "utf8"), "not committed");
 });
 
 test("a worktree cloned from another one is not installed again", async (t) => {

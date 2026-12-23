@@ -1,7 +1,12 @@
 /** Runs one of the repo's commands to its end, with a time limit and its output in a log. */
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
+import type { Time } from "../core/state.ts";
+import { readJson, writeJson } from "./dir.ts";
+import { bootId, isAlive, isThisBoot, type Proc } from "./lease.ts";
+import { putBack } from "./tree.ts";
 
 export type Jobs = Pick<JobTable, "start" | "wait" | "stop">;
 export type CommandRun = {
@@ -12,6 +17,13 @@ export type CommandRun = {
 	tail: string; // its last 20 lines
 };
 
+/**
+ * `running-…/running.json`, there from before a command starts until what it changed is put back. Its
+ * process is the host that runs the command. Next to it, `group` holds the command's process group.
+ */
+export type Running = Proc & { started: Time; worktree: string; put_back: boolean };
+
+const [RUNNING, GROUP] = ["running.json", "group"];
 const PIECE_MS = 30_000;
 
 /**
@@ -20,11 +32,12 @@ const PIECE_MS = 30_000;
  */
 export async function runCommand(
 	command: string,
-	{ cwd, env, log, limit_min, signal, jobs: given }: {
+	{ cwd, env, log, limit_min, put_back = false, signal, jobs: given }: {
 		cwd: string;
 		env: Record<string, string>; // over this process's own
 		log: string;
 		limit_min: number;
+		put_back?: boolean; // `cwd` is a clean worktree, and what the command changes in it is undone
 		signal?: AbortSignal;
 		jobs?: Jobs; // for tests
 	},
@@ -33,8 +46,11 @@ export async function runCommand(
 	// A folder of its own: job ids start at 1 in every table, and other processes run commands with logs next to this one.
 	const folder = fs.mkdtempSync(path.join(path.dirname(log), "running-"));
 	try {
+		const running: Running = { pid: process.pid, boot_id: bootId(), started: new Date().toISOString(), worktree: realPath(cwd), put_back };
+		writeJson(path.join(folder, RUNNING), running);
 		const jobs = given ?? new JobTable({ logDir: folder });
 		const job = jobs.start(command, cwd, { ...process.env, ...env });
+		if (job.pid) fs.writeFileSync(path.join(folder, GROUP), `${job.pid}`);
 		// Counts pieces and reads no clock: a piece in which the computer slept all night is one piece.
 		let result: JobResult = { state: "running", tail: "" };
 		for (let left = limit_min * 60_000; left > 0 && result.state === "running" && !signal?.aborted; left -= PIECE_MS) {
@@ -57,9 +73,43 @@ export async function runCommand(
 			tail: result.state === "failed" ? "" : result.tail,
 		};
 	} finally {
+		if (put_back) putBack(cwd); // before the folder goes: after a crash it is what tells `endLeftovers`
 		fs.rmSync(folder, { recursive: true, force: true });
 	}
 }
+
+/**
+ * Cleans up after hosts that died while a command ran in this worktree: ends the command, and puts
+ * back what it changed in a clean worktree. Other changes stay, because they are someone's work.
+ * `folder`: where the logs go. To be called before a worktree is used again.
+ */
+export async function endLeftovers(folder: string, worktree: string): Promise<void> {
+	if (!fs.existsSync(folder)) return;
+	for (const name of fs.readdirSync(folder).filter((name) => name.startsWith("running-"))) {
+		const own = path.join(folder, name);
+		const left = readJson<Running>(path.join(own, RUNNING));
+		if (!left || left.worktree !== realPath(worktree) || isAlive(left)) continue;
+		const group = fs.existsSync(path.join(own, GROUP)) ? Number(fs.readFileSync(path.join(own, GROUP), "utf8")) : 0;
+		if (group > 1 && isStillOurs(group, left)) await endGroup(group); // 0 and 1 are not a group but many processes
+		if (left.put_back) putBack(worktree);
+		fs.rmSync(own, { recursive: true, force: true });
+	}
+}
+
+/** Another program can have the id by now: after a reboot, or as a process that started at another time. */
+function isStillOurs(group: number, { boot_id, started }: Running): boolean {
+	if (!isThisBoot(boot_id)) return false;
+	if (!isAlive({ pid: group, boot_id })) return true; // only members are left, and no process gets the id while they live
+	const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+	try {
+		const since = execFileSync("ps", ["-o", "lstart=", "-p", `${group}`], { env, stdio: "pipe" }).toString().trim();
+		return Math.abs(Date.parse(`${since} UTC`) - Date.parse(started)) < 5000; // lstart has whole seconds
+	} catch {
+		return false;
+	}
+}
+
+const realPath = (file: string) => (fs.existsSync(file) ? fs.realpathSync.native(file) : file);
 
 function endingOf(result: JobResult): string {
 	switch (result.state) {

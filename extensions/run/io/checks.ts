@@ -2,9 +2,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Check, CheckResult, Time } from "../core/state.ts";
-import { type CommandRun, runCommand } from "./command.ts";
+import { type CommandRun, endLeftovers, runCommand } from "./command.ts";
 import { readJson, type RunDir, writeJson } from "./dir.ts";
-import { putBack, touches, treeOf } from "./tree.ts";
+import { touches, treeOf } from "./tree.ts";
 
 export type Place = {
 	dir: RunDir;
@@ -18,6 +18,7 @@ type Stored = { check: string; command: string; tree: string; log: string; limit
 
 /** The checks whose paths the changes since `base` touch, one after the other. Rejects when `signal` was aborted. */
 export async function runChecks(checks: Check[], base: string, place: Place): Promise<CheckResult[]> {
+	await endLeftovers(place.dir.verify, place.worktree);
 	const results: CheckResult[] = [];
 	for (const check of checks.filter(({ paths }) => !paths.length || touches(place.worktree, base, paths))) {
 		results.push({ ...(await runCheck(check, check.timeout_min, place)).result, limit_min: null });
@@ -50,12 +51,7 @@ async function runCheck(check: Check, limit_min: number, place: Place): Promise<
 	if (stored) return { result: { check: check.name, ok: true, timed_out: false, log: stored.log, limit_min: longer(stored.limit_min) }, run: null };
 
 	const log = path.join(dir.verify, `${key}-${randomUUID().slice(0, 8)}.log`); // a new one each time: two red logs get compared
-	let run: CommandRun;
-	try {
-		run = await runCommand(check.command, { cwd: worktree, env, log, limit_min, signal });
-	} finally {
-		if (tree && put_back) putBack(worktree);
-	}
+	const run = await runCommand(check.command, { cwd: worktree, env, log, limit_min, put_back: put_back && tree !== null, signal });
 	// The content can have changed while the command ran.
 	if (run.ok && tree && !check.fresh && treeOf(worktree) === tree) {
 		writeJson(file, { check: check.name, command: check.command, tree, log, limit_min, at: new Date().toISOString() } satisfies Stored);

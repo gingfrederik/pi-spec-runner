@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { JobResult } from "../../jobs/jobs.ts";
-import { type Jobs, runCommand } from "../io/command.ts";
-import { makeTmp, type T } from "./repo.ts";
+import { endLeftovers, type Jobs, runCommand, type Running } from "../io/command.ts";
+import { writeJson } from "../io/dir.ts";
+import { bootId } from "../io/lease.ts";
+import { makeTmp, type T, write } from "./repo.ts";
 
 function setUp(t: T) {
 	const cwd = makeTmp(t);
@@ -87,4 +90,38 @@ test("time that the computer sleeps does not count: the limit is a number of sho
 	assert.deepEqual(waits, [30_000, 30_000, 15_000]);
 	results = [{ state: "running", tail: "" }, { state: "exited", code: 0, tail: "" }];
 	assert.equal((await runCommand("x", { ...o, jobs })).ok, true);
+});
+
+const dead = spawnSync("true").pid;
+for (const [name, change, runs, folder] of [
+	["a dead host: it ends", {}, false, false],
+	["a live host: it is not left over", { pid: process.ppid }, true, true],
+	["a dead host, in another worktree: that is for the work there", { worktree: "/other" }, true, true],
+	["an earlier boot: its id is another program's now", { boot_id: "earlier" }, true, false],
+	["a dead host, but its id went to a program that started later", { started: "2026-01-01T00:00:00Z" }, true, false],
+] as [string, Partial<Running>, boolean, boolean][])
+	test(`the command of ${name}`, async (t) => {
+		const { cwd } = setUp(t);
+		const child = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+		t.after(() => void child.kill("SIGKILL"));
+		const running: Running = { pid: dead, boot_id: bootId(), started: new Date().toISOString(), worktree: cwd, put_back: false, ...change };
+		const own = path.join(cwd, "verify/running-x");
+		writeJson(path.join(own, "running.json"), running);
+		write(own, { group: String(child.pid) });
+		await endLeftovers(path.join(cwd, "verify"), cwd);
+		await new Promise((resolve) => setTimeout(resolve, 20)); // node hears of the end a moment later
+		assert.deepEqual([isRunning(child.pid!), fs.existsSync(own)], [runs, folder]);
+	});
+
+test("a host that died before its command had an id leaves nothing to end", async (t) => {
+	const { cwd } = setUp(t);
+	const verify = path.join(cwd, "verify");
+	await endLeftovers(verify, cwd); // no run has verified anything yet
+	const running: Running = { pid: dead, boot_id: bootId(), started: new Date().toISOString(), worktree: cwd, put_back: false };
+	for (const [name, group] of [["running-a", null], ["running-b", ""]] as const) {
+		writeJson(path.join(verify, name, "running.json"), running);
+		if (group !== null) write(path.join(verify, name), { group }); // torn
+	}
+	await endLeftovers(verify, cwd);
+	assert.deepEqual(fs.readdirSync(verify), []);
 });

@@ -6,11 +6,11 @@ import { planOf } from "../core/plans.ts";
 import type { Launch, RunEvent, Work } from "../core/protocol.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { type Place, runBaseline, runChecks } from "./checks.ts";
-import { runCommand } from "./command.ts";
+import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
 import { branchRef, mergePlan, openPlan, removePlan } from "./git.ts";
 import { laneEnv } from "./launch.ts";
-import { putBack, treeOf } from "./tree.ts";
+import { treeOf } from "./tree.ts";
 
 type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
 type Result = "baseline_done" | "baseline_failed" | "plan_started" | "start_failed" | "checked" | "merged" | "merge_failed";
@@ -73,6 +73,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);
+			await endLeftovers(at.dir.verify, run.integration_worktree); // of the install below
 			const merged = await mergePlan(run, plan, signal);
 			if ("reason" in merged) return failed(work, merged.reason, at);
 			// The plan is merged: nothing below can change that.
@@ -109,6 +110,7 @@ function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): Work
 
 /** Fills a worktree with what its commands need. Returns what went wrong. */
 async function prepare(place: Place, at: WorkContext): Promise<string | null> {
+	await endLeftovers(place.dir.verify, place.worktree);
 	const filled = await fillWorktree(at.run.main_checkout, place.worktree, { signal: at.signal });
 	at.signal?.throwIfAborted();
 	const { install_command } = setupOf(at.run);
@@ -120,13 +122,9 @@ async function install({ dir, worktree, env, signal }: Place, { run }: WorkConte
 	const { install_command } = setupOf(run);
 	if (!install_command) return null;
 	const log = path.join(dir.verify, `install-${shortId()}.log`);
-	const clean = treeOf(worktree) !== null;
-	try {
-		const { ok, ending, tail } = await runCommand(install_command, { cwd: worktree, env, log, limit_min: INSTALL_LIMIT_MIN, signal });
-		return ok ? null : `the install command failed (${ending}): ${install_command}\n${tail}\nlog: ${log}`;
-	} finally {
-		if (clean) putBack(worktree);
-	}
+	const put_back = treeOf(worktree) !== null;
+	const { ok, ending, tail } = await runCommand(install_command, { cwd: worktree, env, log, limit_min: INSTALL_LIMIT_MIN, put_back, signal });
+	return ok ? null : `the install command failed (${ending}): ${install_command}\n${tail}\nlog: ${log}`;
 }
 
 /** A merge of this file changes what the install command does. */
