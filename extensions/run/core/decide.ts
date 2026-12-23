@@ -53,6 +53,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	const checks = verdict(state, run);
 	if (!last) return checks.green ? launch("plan") : null;
 	if (!last.report) return launch(last.kind, last.round);
+	if (last.report.status !== "done") return null;
 	if (run.after === last.name) {
 		if (checks.green) return { do: "merge", plan: n };
 		return checks.undecided.length || hasRedfix(plan) ? null : launch("redfix");

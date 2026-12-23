@@ -1,6 +1,6 @@
 /** What the model's answer to a decision means. */
 import { blockWhenRed } from "./checks.ts";
-import { haltAt, newPlan, planOf } from "./plans.ts";
+import { block, haltAt, newPlan, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import type { RunState, Time } from "./state.ts";
 
@@ -19,6 +19,12 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 		case "stop_check": {
 			const { met, evidence } = answer as AnswerTo<"stop_check">;
 			const plan = planOf(s, decision.plan);
+			const step = plan.steps.at(-1);
+			if (plan.status === "running" && step?.report?.stop) {
+				const { stop } = step.report;
+				if (met) return stopRun(s, plan, stop, at);
+				return block(s, plan, "step", `${step.name} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`);
+			}
 			plan.stop_met = met;
 			if (met) haltAt(s, { why: "stop_point", plan: plan.n, words: plan.stop_point, evidence, at });
 			return;

@@ -1,6 +1,6 @@
 /** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
 import type { PlanDraft, Work } from "./protocol.ts";
-import type { Audit, Finding, Halt, Plan, RunState, Step } from "./state.ts";
+import type { Audit, Finding, Halt, Plan, RunState, Step, Time } from "./state.ts";
 
 export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
 	return {
@@ -35,11 +35,15 @@ export function planOf(s: RunState, n: number): Plan {
 	return plan;
 }
 
-/** Changes `s`: ends a plan that cannot go on. Its branch and worktree stay; what depends on it is skipped. */
+/**
+ * Changes `s`: ends a plan that cannot go on. Its branch and worktree stay. What depends on it is
+ * skipped, unless the whole run halts: then every plan that is left ends because of the halt.
+ */
 export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"], reason: string): void {
 	plan.status = "blocked";
 	plan.why = { by, reason };
 	if (s.integrating === plan.n) s.integrating = null;
+	if (by === "stop" || by === "halt") return;
 	const lost = [plan];
 	for (const from of lost)
 		for (const p of s.plans.filter((p) => p.status === "pending" && p.depends_on.includes(from.n))) {
@@ -52,6 +56,12 @@ export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"
 /** Changes `s`: nothing new starts from now on. The first halt stays. */
 export function haltAt(s: RunState, halt: Halt): void {
 	s.halt ??= halt;
+}
+
+/** Changes `s`: a step met a stop point of the spec. */
+export function stopRun(s: RunState, plan: Plan, { words, evidence }: { words: string; evidence: string }, at: Time): void {
+	block(s, plan, "stop", evidence);
+	haltAt(s, { why: "stop_point", plan: plan.n, words, evidence, at });
 }
 
 /** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
@@ -76,9 +86,14 @@ export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | nu
 	return null;
 }
 
-/** Merged, and nobody looked yet whether its stop point is met. */
+/** Its last step stopped for something that is not in the spec word for word. */
+function stepStopped(plan: Plan): boolean {
+	return plan.status === "running" && plan.steps.at(-1)?.report?.status === "stop";
+}
+
+/** Someone has to look whether a stop point is met: after a merge, or because a step says so. */
 export function stopIsOpen(plan: Plan): boolean {
-	return plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null;
+	return stepStopped(plan) || (plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null);
 }
 
 /** Merged, and the later plans are not revised yet. */

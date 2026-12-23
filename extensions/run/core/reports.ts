@@ -1,6 +1,6 @@
 /** What a step's report means. */
 import { MAX_ROUNDS } from "./decide.ts";
-import { block, foundBy, stepOf } from "./plans.ts";
+import { block, foundBy, stepOf, stopRun } from "./plans.ts";
 import type { Plan, RunState, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
@@ -11,6 +11,10 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	step.report = report;
 	step.ended = at;
 	if (!plan) return;
+	if (report.status === "stop" && report.stop) {
+		if (report.stop.in_spec) stopRun(s, plan, report.stop, at);
+		return; // else the plan waits for a `stop_check`
+	}
 	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
 	switch (step.kind) {
 		case "plan":
