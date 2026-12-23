@@ -15,7 +15,7 @@ import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { blockers, draft } from "./host.ts";
 import { aDraft, git, type T, write } from "./repo.ts";
-import { atEnd, Sim, simRun, until } from "./sim.ts";
+import { atEnd, isOpen, Sim, simRun, until } from "./sim.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const TICK = 30;
@@ -56,6 +56,8 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 			atEnd(t, () => clearTimeout(timer));
 		},
 		log: (): RunEvent[] => fs.readFileSync(s.dir.events, "utf8").trim().split("\n").map((line) => JSON.parse(line)),
+		/** How many windows the step has had. When its plan ends the run goes on, and opens windows of other steps. */
+		openings: (step: string) => sim.opened.filter((name) => name === step).length,
 	};
 }
 
@@ -149,6 +151,7 @@ test("a step whose pi is gone is opened again twice, then it is failed", async (
 	const launches: string[] = [];
 	const paused = path.join(s.agent_dir, "state/spec-runner-paused");
 	s.sim.onOpen = (step) => {
+		if (step !== "p1-plan") return;
 		launches.push(fs.readFileSync(s.dir.step(step).launch, "utf8"));
 		assert.ok(!fs.existsSync(path.join(paused, s.step(step)!.session_id)), "auto-resume's file is from the last time");
 		write(paused, { [s.step(step)!.session_id]: "" });
@@ -156,14 +159,14 @@ test("a step whose pi is gone is opened again twice, then it is failed", async (
 	s.sim.play = () => "gone";
 	s.host.start();
 	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
-	assert.deepEqual(s.sim.opened, ["p1-plan", "p1-plan", "p1-plan"]);
+	assert.equal(s.openings("p1-plan"), 3);
 	const { session_id } = s.step("p1-plan")!;
 	assert.ok(launches.every((text) => text.includes(`'--session-id' '${session_id}'`)));
 	assert.deepEqual(launches.map((text) => text.includes("Your session was closed (its process is gone)")), [false, true, true]);
 	const report = s.report("p1-plan")!;
 	assert.deepEqual([report.status, report.notes], ["failed", "the pane of p1-plan"]);
 	assert.match(report.summary, /its process is gone, after 2 reopenings/);
-	assert.equal(s.sim.windows.size, 0);
+	assert.ok(!isOpen(s.sim, "p1-plan"));
 });
 
 test("a quiet step is closed, and opened only when its pi has ended", async (t) => {
@@ -260,7 +263,8 @@ test("a step whose window does not open is failed the second time", async (t) =>
 	};
 	s.host.start();
 	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
-	assert.deepEqual(s.recorded.filter((e) => e.type === "launch_failed").map((e) => e.reason), ["no server", "no server"]);
+	const failed = s.recorded.filter((e) => e.type === "launch_failed" && e.step === "p1-plan");
+	assert.deepEqual(failed.map((e) => e.type === "launch_failed" && e.reason), ["no server", "no server"]);
 });
 
 test("a planner whose plan file is gone blocks its plan", async (t) => {
@@ -274,7 +278,7 @@ test("a planner whose plan file is gone blocks its plan", async (t) => {
 const skip = process.getuid?.() === 0 && "root writes everywhere";
 test("an event that cannot be saved is saved later, and nothing starts before", { skip }, async (t) => {
 	const s = setUp(t);
-	s.sim.play = (step) => (step === "p1-execute" ? "silent" : {});
+	s.sim.play = (step) => (step === "p1-plan" ? {} : "silent");
 	s.host.start();
 	await until(() => !!s.step("p1-execute")?.handle, "the step");
 	fs.chmodSync(s.dir.root, 0o500);
@@ -337,7 +341,7 @@ test("a state file that is no JSON counts as missing", async (t) => {
 	s.sim.onOpen = (step) => fs.writeFileSync(s.dir.step(step).state, "");
 	s.host.start();
 	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
-	assert.deepEqual([s.sim.opened.length, s.report("p1-plan")!.status, s.shown], [3, "failed", []]);
+	assert.deepEqual([s.openings("p1-plan"), s.report("p1-plan")!.status, s.shown], [3, "failed", []]);
 });
 
 test("a process file that is no JSON counts as no record", async (t) => {

@@ -58,9 +58,13 @@ never asks you anything.
 
 - it is not called in a git repository, or the session has no model;
 - the spec or a reference is not found, a reference cannot be copied, or a reference holds a whole checkout;
-- there is no main branch to start from, or the run's branch `<slug>` or its folder `.worktrees/<slug>` is taken;
+- there is no main branch to start from;
+- the run's branch `<slug>` is checked out in the main checkout or another worktree, git's worktree for it
+  is gone, or something else is in `.worktrees/<slug>`;
 - another spec has a run of the same name, or this spec has a run of the old version;
 - it is called from the orchestrator's own tab of a run that nobody drives.
+
+A branch `<slug>` that is checked out nowhere is not refused: the run uses it as it is, with its commits.
 
 ## What you see
 
@@ -99,7 +103,8 @@ in different places.
 ## When something stops
 
 - A step's session that dies, or in which nothing happens for a long time, is opened again, twice at
-  most; then the step counts as failed. An outage or a usage limit of the model is waited out.
+  most; then the step counts as failed. An outage or a usage limit of the model is waited out,
+  for up to 8 days.
 - A crash of the orchestrator's Pi: its tab starts it again, with the same session.
 - After a reboot, or when tmux or Rex ended, the run waits on disk. Run `/skill:spec-runner <spec>`
   again: it reopens the orchestrator, which goes on where the run was.

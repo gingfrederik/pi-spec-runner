@@ -95,7 +95,11 @@ test("the planner gets the spec, its scope, and what earlier plans left over", (
 		launchOf(h, "p1-plan").prompt,
 		`${prompt}\nCarried over from earlier plans:\n- the old flag\n- a test that is slow`,
 	);
-	assert.match(textOf(h, "p1-plan").role, /^Planner for plan `1` on branch `demo-1` \(base `demo`\)\./);
+	const { role } = textOf(h, "p1-plan");
+	assert.match(role, /^Planner for plan `1` on branch `demo-1` \(base `demo`\)\./);
+	assert.match(role, /Give every task a focused test command/);
+	assert.match(role, /runs fewer tests than the full check/);
+	assert.match(role, /that cannot be narrowed under `decisions`/);
 });
 
 test("the planner of a gap plan is sent to the audit's file", () => {
@@ -111,7 +115,9 @@ test("the executor gets the plan file and the skill its planner recommended", ()
 	const h = started();
 	h.report("p1-plan", { recommended_executor: "subagent-driven-development" });
 	assert.equal(launchOf(h, "p1-execute").prompt, "/skill:subagent-driven-development /plans/p1-plan.md");
-	assert.match(textOf(h, "p1-execute").role, /The plan file lies outside the worktree: do not copy it in\./);
+	const { role } = textOf(h, "p1-execute");
+	assert.match(role, /Skip the skill's final whole-branch review/);
+	assert.match(role, /The plan file lies outside the worktree: do not copy it in\./);
 });
 
 test("the merger is told of exactly the plans its branch lacks", () => {
@@ -157,6 +163,7 @@ test("a later review round lists what was found before and what was answered", (
 	);
 	const { role } = textOf(h, "p1-review2");
 	assert.ok(role.startsWith("Reviewer, round `2`, for plan `1`."), role);
+	assert.match(role, /The review scope is `git diff @\{upstream\}\.\.\.HEAD`/);
 	assert.ok(role.includes("spec at `/runs/demo/spec.md` or of the plan `/plans/p1-plan.md`"), role);
 });
 
