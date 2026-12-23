@@ -36,5 +36,5 @@ export function touches(worktree: string, base: string, paths: string[]): boolea
 /** Undoes every change that is not committed. Ignored files stay. */
 export function putBack(worktree: string): void {
 	git(worktree, "reset", "-q", "--hard");
-	git(worktree, "clean", "-fdq");
+	git(worktree, "clean", "-ffdq"); // twice "f": also a git repository that a command made
 }

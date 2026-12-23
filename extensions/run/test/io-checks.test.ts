@@ -108,7 +108,7 @@ test("a worktree that is not clean stores nothing", async (t) => {
 test("what a command changes in a clean worktree is put back, and its result is kept", async (t) => {
 	const { worktree, run, ran, count } = setUp(t);
 	commit(worktree, { ".gitignore": "node_modules/\n" });
-	const command = `${ran}; echo x > a.txt; git add a.txt; mkdir -p out node_modules; touch out/x node_modules/y`;
+	const command = `${ran}; echo x > a.txt; git add a.txt; mkdir -p out node_modules; touch out/x node_modules/y; git clone -q . out/clone`;
 	for (let i = 0; i < 2; i++) assert.equal((await run(check("test", command)))[0].ok, true);
 	assert.deepEqual([count(), git(worktree, "status", "--porcelain")], [1, ""]);
 	assert.ok(fs.existsSync(path.join(worktree, "node_modules/y")));
