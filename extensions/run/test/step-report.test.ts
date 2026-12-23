@@ -30,6 +30,15 @@ test("a done report holds what the engine takes from its kind", (t) => {
 	for (const kind of ["execute", "sync", "redfix", "fix"] as const) refuses(aDraft(), at(repo, kind));
 	refuses(aDraft({ status: "blocked", summary: " " }), at(repo, "review"), /summary/);
 });
+test("an audit that found nothing sends no gap", (t) => {
+	const repo = makeRepo(t);
+	write(repo, { "audit.md": "x" });
+	const place = at(repo, "audit");
+	const audit = (...gaps: string[]) => aDraft({ audit_file: "audit.md", gaps });
+	// Pi makes a list of a single value: "[]" arrives as ["[]"].
+	for (const none of ["[]", "", " - ", "none", "None.", "N/A", "null"]) refuses(audit("no undo", none), place, /gaps.*\[\]/);
+	for (const gap of ["no undo", "none of the errors is shown", "g", "函式應回傳 null", "缺"]) refuses(audit(gap), place);
+});
 test("commits are on this branch, whatever the status", (t) => {
 	const repo = makeRepo(t);
 	git(repo, "switch", "-q", "-c", "other");

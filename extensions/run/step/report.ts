@@ -17,6 +17,8 @@ const NOT_IN_SPEC =
 	"counts as three), with the same numbers and comparison signs. A condition that only the plan or the orchestrator made up is not a stop " +
 	"point: decide yourself, ask with `ask_run`, or report `blocked`.";
 const MAX_LINES = 20;
+/** What models write into a field that they have nothing for. */
+const SAYS_NOTHING = /^[^\p{L}\p{N}]*(none|nothing|null|n\/a)?[^\p{L}\p{N}]*$/iu;
 /** The files with which git remembers what it has begun. A rebase can have the one of a cherry-pick too, so it is first. */
 const UNFINISHED = [
 	["rebase-merge", "rebase"],
@@ -110,6 +112,8 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 		case "audit":
 			need(report.audit_file !== undefined, "audit_file: name the file you wrote the audit to.");
 			need(report.gaps !== undefined, "gaps: list the gaps you found, [] for none.");
+			// Each gap starts work, and Pi makes [""] of "" and ["[]"] of "[]".
+			need(!report.gaps?.some((gap) => SAYS_NOTHING.test(gap)), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
 			return problems;
 		case "fix":
 			return aboutAnswers(report.answers ?? [], at);
