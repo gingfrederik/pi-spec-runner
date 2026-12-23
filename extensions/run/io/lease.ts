@@ -42,6 +42,23 @@ export function isAlive({ pid, boot_id }: Proc): boolean {
 	}
 }
 
+export const SAME_TIME_MS = 5000; // `ps` gives whole seconds
+
+/** When a process started. NaN when that is unknown, and then no comparison holds: a holder counts as alive, a command as another's. */
+export function startOf(pid: number): number {
+	const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+	try {
+		return Date.parse(`${execFileSync("ps", ["-o", "lstart=", "-p", `${pid}`], { env, stdio: "pipe" }).toString().trim()} UTC`);
+	} catch {
+		return Number.NaN;
+	}
+}
+
+/** The owner's process still runs. Another program can have its id by now: one that started after its last beat. */
+export function holds(owner: Owner): boolean {
+	return isAlive(owner) && !(startOf(owner.pid) - Date.parse(owner.beat) > SAME_TIME_MS);
+}
+
 const isMine = (owner: Owner) => owner.pid === process.pid && isThisBoot(owner.boot_id);
 
 /**
@@ -57,7 +74,7 @@ export async function takeLease(
 	const beat = () => writeJson(file, { pid: process.pid, boot_id: bootId(), session_id, beat: new Date().toISOString() });
 
 	const holder = readJson<Owner>(file);
-	if (holder && !isMine(holder) && isAlive(holder)) return { held_by: holder };
+	if (holder && !isMine(holder) && holds(holder)) return { held_by: holder };
 	beat();
 	// Two processes can both have found it free. The one that wrote last is in the file.
 	await new Promise((resolve) => setTimeout(resolve, settle_ms));
@@ -92,7 +109,7 @@ export async function takeLease(
 export async function otherRunActive(agent_dir: string, own_root: string, run: Runner = defaultRun): Promise<boolean> {
 	const roots = foldersIn(runsRoot(agent_dir)).flatMap(foldersIn);
 	const owners = roots.filter((root) => root !== own_root).map((root) => readJson<Owner>(path.join(root, "owner.json")));
-	if (owners.some((owner) => owner && isAlive(owner))) return true;
+	if (owners.some((owner) => owner && holds(owner))) return true;
 	return (await run("pgrep", ["-f", "scripts/watchdog\\.sh"], {})).code === 0;
 }
 

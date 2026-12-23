@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { runDir, runRoot, runsRoot, writeJson } from "../io/dir.ts";
-import { bootId, isAlive, otherRunActive, type Owner, takeLease } from "../io/lease.ts";
+import { bootId, holds, isAlive, otherRunActive, type Owner, startOf, takeLease } from "../io/lease.ts";
 import { makeTmp, write } from "./repo.ts";
 
 const dead = spawnSync("true").pid;
-const owner = (x: Partial<Owner>): Owner => ({ pid: process.ppid, boot_id: bootId(), session_id: "other", beat: "2020-01-01T00:00:00Z", ...x });
+const now = new Date().toISOString();
+const owner = (x: Partial<Owner>): Owner => ({ pid: process.ppid, boot_id: bootId(), session_id: "other", beat: now, ...x });
 const quick = { beat_ms: 20, settle_ms: 1 };
 const read = (file: string): Owner => JSON.parse(fs.readFileSync(file, "utf8"));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,9 +24,27 @@ test("a process is alive only in the boot it started in", () => {
 
 test("a live holder keeps the lease, however old its beat", async (t) => {
 	const { owner: file } = runDir(makeTmp(t));
-	writeJson(file, owner({}));
-	assert.deepEqual(await takeLease(file, "me", never, quick), { held_by: owner({}) });
-	assert.deepEqual(read(file), owner({}));
+	const old = owner({ beat: new Date(startOf(process.ppid) + 60_000).toISOString() });
+	writeJson(file, old);
+	assert.deepEqual(await takeLease(file, "me", never, quick), { held_by: old });
+	assert.deepEqual(read(file), old);
+});
+
+test("a program that got the holder's id later does not hold the lease", async (t) => {
+	const child = spawn("sleep", ["60"]);
+	t.after(() => void child.kill());
+	const late = owner({ pid: child.pid!, beat: "2020-01-01T00:00:00Z" }); // the beat is older than the program
+	assert.equal(holds(late), false);
+	assert.equal(holds({ ...late, beat: new Date().toISOString() }), true);
+	const { owner: file } = runDir(makeTmp(t));
+	writeJson(file, late);
+	const got = await takeLease(file, "me", never, quick);
+	assert.ok("lease" in got);
+	got.lease.release();
+});
+
+test("a holder of an earlier boot, or one that has ended, holds nothing", () => {
+	assert.deepEqual([owner({}), owner({ pid: dead }), owner({ boot_id: "earlier" })].map(holds), [true, false, false]);
 });
 
 for (const [name, holder] of Object.entries({
@@ -72,6 +91,8 @@ test("another run is active: a live lease, or a watchdog of the old version", as
 	writeJson(own.owner, owner({}));
 	writeJson(other.owner, owner({ pid: dead }));
 	for (const folder of [runsRoot(agent), path.dirname(other.root)]) write(folder, { ".DS_Store": "" }); // no folder of a run
+	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), false);
+	writeJson(other.owner, owner({ beat: "2020-01-01T00:00:00Z" })); // another program has the id now
 	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), false);
 	writeJson(other.owner, owner({}));
 	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), true);

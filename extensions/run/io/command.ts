@@ -1,11 +1,10 @@
 /** Runs one of the repo's commands to its end, with a time limit and its output in a log. */
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
 import type { Time } from "../core/state.ts";
 import { readJson, writeJson } from "./dir.ts";
-import { bootId, isAlive, isThisBoot, type Proc } from "./lease.ts";
+import { bootId, isAlive, isThisBoot, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import { type PutBack, putBack } from "./tree.ts";
 
 export type Jobs = Pick<JobTable, "start" | "wait" | "stop">;
@@ -108,8 +107,6 @@ export async function endLeftovers(folder: string, worktree: string, put_back: b
 	}
 }
 
-const SAME_TIME_MS = 5000; // `ps` gives whole seconds
-
 /** Another program can have the host's id by now: one that started after the host's command. */
 function hostLives(left: Running): boolean {
 	return isAlive(left) && !(startOf(left.pid) - Date.parse(left.started) > SAME_TIME_MS);
@@ -120,16 +117,6 @@ function isStillOurs(group: number, { boot_id, started }: Running): boolean {
 	if (!isThisBoot(boot_id)) return false;
 	if (!isAlive({ pid: group, boot_id })) return true; // only members are left, and no process gets the id while they live
 	return Math.abs(startOf(group) - Date.parse(started)) < SAME_TIME_MS;
-}
-
-/** When a process started. NaN when that is unknown, and then no comparison holds: a host counts as alive, a command as another's. */
-function startOf(pid: number): number {
-	const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
-	try {
-		return Date.parse(`${execFileSync("ps", ["-o", "lstart=", "-p", `${pid}`], { env, stdio: "pipe" }).toString().trim()} UTC`);
-	} catch {
-		return Number.NaN;
-	}
 }
 
 const realPath = (file: string) => (fs.existsSync(file) ? fs.realpathSync.native(file) : file);
