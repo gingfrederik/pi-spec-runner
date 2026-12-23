@@ -183,7 +183,9 @@ test("a stop is asked for its evidence and the spec's words only", (t) => {
 	const stop = (words: string, evidence = "it costs 250") => aDraft({ status: "stop", summary: "", commits: ["1234567"], stop: { words, evidence } });
 	refuses(stop("when the price is over 200 dollars"), at(repo, "fix", { open: [finding("F1")] }));
 	refuses(stop("when the price is over 20"), at(repo), /10 letters or digits.*counts as three.*numbers and comparison signs.*ask_run.*blocked/);
-	refuses(stop("when the price is over 200 dollars", " "), at(repo), /evidence/);
+	// Pi makes the text "null" of null.
+	for (const none of [" ", "null", "N/A", "None."]) refuses(stop("when the price is over 200 dollars", none), at(repo), /evidence/);
+	for (const some of ["250", "none found", "超過"]) refuses(stop("when the price is over 200 dollars", some), at(repo));
 	refuses(aDraft({ status: "stop" }), at(repo), /evidence/);
 });
 test("a stop point that is met is not told in passing", (t) => {

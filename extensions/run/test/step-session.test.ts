@@ -111,10 +111,12 @@ test("a stop is stored also when the spec cannot be read", (t) => {
 	assert.deepEqual(stored(s)?.stop, { ...wrongStop.stop, in_spec: false });
 });
 test("a stop without evidence is no stop", (t) => {
-	const s = makeStep(t, "execute");
-	const step = open(s);
-	for (let i = 0; i < 5; i++) step.report(aDraft({ status: "stop", stop: { words: "the moon is full tonight", evidence: "" } }));
-	assert.equal(stored(s)?.status, "failed");
+	for (const evidence of ["", "null", "N/A"]) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.report(aDraft({ status: "stop", stop: { words: "the price is over 200 dollars", evidence } }));
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined], evidence);
+	}
 });
 test("after a refused stop the step can still finish", (t) => {
 	const s = makeStep(t, "execute");

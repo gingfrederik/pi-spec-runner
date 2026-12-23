@@ -21,7 +21,7 @@ const NOT_IN_SPEC =
 	"point: decide yourself, ask with `ask_run`, or report `blocked`.";
 const MAX_LINES = 20;
 /** What models write into a field that they have nothing for. */
-const SAYS_NOTHING = /^[^\p{L}\p{N}]*(none|nothing|null|n\/a)?[^\p{L}\p{N}]*$/iu;
+export const SAYS_NOTHING = /^[^\p{L}\p{N}]*(none|nothing|null|n\/a)?[^\p{L}\p{N}]*$/iu;
 /** The files with which git remembers what it has begun. A rebase can have the one of a cherry-pick too, so it is first. */
 const UNFINISHED = [
 	["rebase-merge", "rebase"],
@@ -75,7 +75,7 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 function aboutStop(stop: Draft["stop"], spec: string): string[] {
 	if (!stop) return ["stop: give the stop point's `words` from the spec and the `evidence` that it is met."];
 	const problems: string[] = [];
-	if (!stop.evidence.trim()) problems.push("stop.evidence: say what you saw that meets the stop point.");
+	if (SAYS_NOTHING.test(stop.evidence)) problems.push("stop.evidence: say what you saw that meets the stop point.");
 	if (!inSpec(stop.words, spec)) problems.push(NOT_IN_SPEC);
 	return problems;
 }

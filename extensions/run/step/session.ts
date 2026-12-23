@@ -7,7 +7,7 @@ import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.t
 import { branchRef } from "../io/git.ts";
 import { laneEnv } from "../io/launch.ts";
 import { liveSubagents } from "../io/subagents.ts";
-import { checkReport, type Draft, type Snapshot, snapshot } from "./report.ts";
+import { checkReport, type Draft, SAYS_NOTHING, type Snapshot, snapshot } from "./report.ts";
 
 export const MAX_REFUSALS = 5;
 export const MAX_REMINDERS = 3;
@@ -154,7 +154,7 @@ function stopIn(sent: unknown): StepState["refused_stop"] {
 	const isObject = typeof said === "object" && said !== null && !Array.isArray(said);
 	const { words, evidence } = (isObject ? said : { evidence: said }) as { words?: unknown; evidence?: unknown };
 	const saw = asText(evidence);
-	return saw.trim() ? { words: asText(words), evidence: saw } : null;
+	return SAYS_NOTHING.test(saw) ? null : { words: asText(words), evidence: saw };
 }
 
 /** The text itself when it is no JSON. */
