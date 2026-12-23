@@ -14,7 +14,11 @@ export function apply(state: RunState, event: RunEvent): RunState {
 	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
 	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
 	endPlansOfHalt(s);
-	if (s.decision && !isDue(s, s.decision.decision)) s.decision = null;
+	if (s.decision && !isDue(s, s.decision.decision)) {
+		s.decision = null;
+		// Nobody tries to reach the model any more. After a fallback the outage still counts for the next decision.
+		if (event.type !== "fell_back") s.outage = null;
+	}
 	return s;
 }
 
@@ -139,6 +143,7 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "call_refused":
 			if (!s.decision || !sameDecision(s.decision.decision, e.decision)) return false;
 			s.decision.refused++;
+			s.outage = null; // the model answers
 			return true;
 
 		case "decided":

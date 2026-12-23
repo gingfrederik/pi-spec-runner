@@ -70,6 +70,26 @@ test("a model that answers again ends the outage", () => {
 	assert.equal(h.state.outage, null);
 });
 
+test("a refused call shows that the model answers, so the 8 days start again", () => {
+	const h = asked();
+	turn(h, q1, "outage");
+	h.t += 7 * DAY;
+	h.send({ type: "asked_model", decision: q1 });
+	h.send({ type: "call_refused", decision: q1 });
+	h.send({ type: "turn_ended", decision: q1, ending: "outage" });
+	h.t += 2 * DAY;
+	assert.deepEqual(h.next(), ["ask answer"]);
+});
+
+test("an outage does not go on when its decision is dropped, so a later one is sent before it falls back", () => {
+	const h = asked();
+	turn(h, q1, "outage");
+	h.report("p1-plan");
+	h.t += 9 * DAY;
+	ask(h, "q2", "p1-execute");
+	assert.deepEqual(h.next(), ["ask answer"]);
+});
+
 test("a turn that is silent for 30 minutes is aborted and counts, unless the owner is there", () => {
 	const h = asked();
 	h.send({ type: "asked_model", decision: q1 });
