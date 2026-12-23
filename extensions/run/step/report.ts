@@ -44,6 +44,8 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 
 	const problems: string[] = [];
 	if (!draft.summary.trim()) problems.push("summary: say what the step did and how it ended.");
+	if (draft.stop && !SAYS_NOTHING.test(draft.stop.evidence))
+		problems.push(`stop: it has evidence, but the status is ${draft.status}. If the stop point is met, report with status \`stop\`. If it is not, leave \`stop\` out.`);
 	const on = runGit(["-C", at.worktree, "branch", "--show-current"]).trim();
 	if (on !== at.branch) problems.push(`The worktree is on ${on || "no branch"}, not on ${at.branch}. Switch back to ${at.branch}: only commits that are on it count.`);
 	for (const hash of draft.commits) {

@@ -120,7 +120,7 @@ function reportSchema(kind: StepKind) {
 					words: Type.String({ description: "The stop point, copied from the spec." }),
 					evidence: Type.String({ description: "What you saw that meets it." }),
 				},
-				{ description: "Required when status is stop." },
+				{ description: "Required when status is stop. Leave it out otherwise." },
 			),
 		),
 		...OF_KIND[kind],

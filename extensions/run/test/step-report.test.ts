@@ -161,3 +161,11 @@ test("a stop is asked for its evidence and the spec's words only", (t) => {
 	refuses(stop("when the price is over 200 dollars", " "), at(repo), /evidence/);
 	refuses(aDraft({ status: "stop" }), at(repo), /evidence/);
 });
+test("a stop point that is met is not told in passing", (t) => {
+	const repo = makeRepo(t);
+	const stop = { words: "when the price is over 200 dollars", evidence: "it costs 250" };
+	for (const status of ["done", "blocked", "failed"] as const) {
+		refuses(aDraft({ status, stop }), at(repo), new RegExp(`status is ${status}.*status .stop.*leave .stop. out`));
+		for (const evidence of ["", " ", "n/a", "None"]) refuses(aDraft({ status, stop: { ...stop, evidence } }), at(repo));
+	}
+});
