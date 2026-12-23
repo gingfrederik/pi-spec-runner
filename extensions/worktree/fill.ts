@@ -311,8 +311,8 @@ export async function fillWorktree(
 
 /**
  * The report as tool-result text. The last line is the one rule for skipping an install: a `kept`
- * directory was not checked, and a path that is not listed was not cloned. spec-runner's SKILL.md
- * restates it as "warm" and keys on `cloned`, `unfilled`, `kept` and `No .worktreeinclude`.
+ * directory was not checked, and a path that is not listed was not cloned. The run engine applies the
+ * same rule to the report's lines (`isWarm` in `run/io/work.ts`).
  */
 export function formatFill(report: FillReport): string {
 	if (report.includeFile === null) {

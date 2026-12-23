@@ -90,6 +90,14 @@ test("the session is trusted only when the owner's was, and the repo can replace
 	assert.deepEqual([args.includes("--no-approve"), args.includes("--approve"), env.PATH], [true, false, PATH]);
 });
 
+test("lane 0 gets the repo's variables and none of the second lane's", async (t) => {
+	const s = setUp(t, {}, { env: { A: "repo" }, lane_env: [{}, { A: "second", B: "second" }] });
+	await launchStep(s.run, s.dir, s.launch, s.tools);
+	s.start();
+	const { env } = s.pi()!;
+	assert.deepEqual([env.A, env.B], ["repo", undefined]);
+});
+
 for (const [mux, handle] of [["tmux", "@7"], ["rex", "block:b"]] as const)
 	test(`${mux}: the launch file records its window and how pi ended`, async (t) => {
 		const s = setUp(t, { mux });
