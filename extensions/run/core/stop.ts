@@ -19,6 +19,7 @@ const plain = (text: string) =>
 		.normalize("NFKC")
 		.toLowerCase()
 		.replace(QUOTE_MARKS, "")
+		.replace(/!==?/g, "≠")
 		.replace(/[−–]/g, "-")
 		.replace(/(?<![\p{sc=Latin}\p{N}])-(?=\p{N})/gu, "−") // the minus of -5, not the hyphen of 5-10 or phase-2
 		.replace(/[^\p{L}\p{N}<>=≤≥≦≧≠−]+/gu, (marks, at, all) => {

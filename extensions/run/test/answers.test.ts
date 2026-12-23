@@ -41,6 +41,15 @@ test("a number that is cut off, or loses its minus sign, is not the spec's numbe
 	assert.equal(inSpec("Stop when fps < 3", `${spec}Stop when fps < 3.`), true);
 });
 
+test("an unequal sign is not an equal sign", () => {
+	const spec = "Stop when the count != 10 rows. Stop when the exit code !== 0 twice. Stop when the total ≠ 5 files.\n";
+	const found = ["when the count != 10 rows", "when the count ≠ 10 rows", "when the exit code !== 0 twice", "when the total != 5 files"];
+	for (const words of found) assert.equal(inSpec(words, spec), true, words);
+	const other = ["when the count = 10 rows", "when the count 10 rows", "when the exit code == 0 twice", "when the total = 5 files"];
+	for (const words of other) assert.equal(inSpec(words, spec), false, words);
+	assert.equal(inSpec("when the count != 10 rows", "Stop when the count = 10 rows"), false);
+});
+
 test("a line that starts with `>` is quoted, unless a sentence goes on there with \"greater than\"", () => {
 	const spec = [
 		"# Demo", "", "Stop when the p95 latency is", "> 200 ms after the change.", "",
