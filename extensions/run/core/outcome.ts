@@ -56,17 +56,22 @@ function openFindings({ plans }: RunState): OpenItem[] {
 
 /**
  * Red the last time it ran: in the baseline, or before a merge. Also when the baseline was red for
- * the same reason. A check of the setup that never ran counts as red.
+ * the same reason. A check of the setup that never ran counts as red, and so does one without `paths`
+ * that the last merge has no result of: it has to run before every merge.
  */
 function redChecks({ setup, baseline, plans }: RunState): OpenItem[] {
 	const last = new Map<string, { plan: number | null; ok: boolean }>();
-	for (const { name } of setup?.checks ?? []) last.set(name, { plan: null, ok: false });
+	const checks = setup?.checks ?? [];
+	for (const { name } of checks) last.set(name, { plan: null, ok: false });
 	const take = (plan: number | null, results: CheckResult[]) => {
 		for (const { check, ok } of results) last.set(check, { plan, ok });
 	};
 	take(null, baseline?.results ?? []);
 	const when = (at: string | undefined) => Date.parse(at ?? "");
 	const merged = plans.filter((p) => p.merged).sort((a, b) => when(a.merged?.at) - when(b.merged?.at));
-	for (const plan of merged) take(plan.n, plan.check_runs.at(-1)?.results ?? []);
+	for (const plan of merged) {
+		for (const { name, paths } of checks) if (!paths.length) last.set(name, { plan: plan.n, ok: false });
+		take(plan.n, plan.check_runs.at(-1)?.results ?? []);
+	}
 	return [...last].filter(([, { ok }]) => !ok).map(([check, { plan }]) => ({ kind: "check", plan, text: check }));
 }

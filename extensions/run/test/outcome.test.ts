@@ -49,11 +49,26 @@ test("a check that never ran is an open item, and one that ran only in the basel
 	h.results = (key) => results(key).filter((x) => x.check === "test"); // the diff touches nothing lint looks at
 	h.answer = (d) => {
 		const a = h.answerDefault(d);
-		if (a.kind === "setup") a.setup.checks.push({ ...a.setup.checks[0], name: "db" });
+		if (a.kind === "setup") {
+			a.setup.checks[1].paths = ["src"];
+			a.setup.checks.push({ ...a.setup.checks[1], name: "db" });
+		}
 		return a;
 	};
 	h.finish();
 	assert.deepEqual(of(h), ["complete with open items", "check: db"]);
+});
+
+test("a check that has to run before every merge is an open item when the last merge has no result of it", () => {
+	const without = (key: string) => {
+		const h = new Host({ plans: [draft("a"), draft("b")], checks: ["test", "lint"] });
+		const results = h.results.bind(h);
+		h.results = (k) => results(k).filter((x) => k !== key || x.check !== "lint");
+		h.finish();
+		return of(h);
+	};
+	assert.deepEqual(without("p2 merge"), ["complete with open items", "check p2: lint"]);
+	assert.deepEqual(without("p1 merge"), ["complete"]);
 });
 
 test("a stop point, and a run that could not start, are halted", () => {

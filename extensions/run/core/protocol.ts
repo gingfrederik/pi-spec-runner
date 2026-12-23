@@ -55,7 +55,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "baseline_failed"; reason: string }
 	| { type: "plan_started"; plan: number; branch: string; worktree: string }
 	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
-	| { type: "checked"; plan: number; results: CheckResult[] } // only the checks that ran
+	| { type: "checked"; plan: number; results: CheckResult[] } // of every check that applies, a reused green result too; none of a check whose paths the diff does not touch
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }
