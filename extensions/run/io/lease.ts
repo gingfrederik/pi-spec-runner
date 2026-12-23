@@ -14,7 +14,7 @@ let boot: string | null = null;
 
 /** Tells one start of the machine from the next: a pid means nothing after a reboot. "" when unknown. */
 export function bootId(): string {
-	boot ??= readBootId();
+	boot ||= readBootId(); // asked again after a failure
 	return boot;
 }
 
@@ -27,8 +27,13 @@ function readBootId(): string {
 	}
 }
 
+/** Unknown on either side counts as the same boot: a live process must never be taken for a dead one. */
+export function isThisBoot(boot_id: string): boolean {
+	return !boot_id || !bootId() || boot_id === bootId();
+}
+
 export function isAlive({ pid, boot_id }: Proc): boolean {
-	if (boot_id !== bootId()) return false;
+	if (!isThisBoot(boot_id)) return false;
 	try {
 		process.kill(pid, 0);
 		return true;
@@ -37,7 +42,7 @@ export function isAlive({ pid, boot_id }: Proc): boolean {
 	}
 }
 
-const isMine = (owner: Owner) => owner.pid === process.pid && owner.boot_id === bootId();
+const isMine = (owner: Owner) => owner.pid === process.pid && isThisBoot(owner.boot_id);
 
 /**
  * Only a dead holder loses its lease, never one with an old beat: the computer may have slept.

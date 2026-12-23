@@ -18,6 +18,7 @@ test("a process is alive only in the boot it started in", () => {
 	assert.ok(bootId());
 	assert.deepEqual([owner({}), owner({ pid: dead }), owner({ boot_id: "earlier" })].map(isAlive), [true, false, false]);
 	assert.equal(isAlive(owner({ pid: 1 })), true); // not ours: the signal is refused, the process lives
+	assert.deepEqual([owner({ boot_id: "" }), owner({ pid: dead, boot_id: "" })].map(isAlive), [true, false]); // unknown: only the pid tells
 });
 
 test("a live holder keeps the lease, however old its beat", async (t) => {
