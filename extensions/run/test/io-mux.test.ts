@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
 import { currentMux, type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
-import { makeTmp, type T } from "./repo.ts";
+import { makeTmp, ownTmux, type T } from "./repo.ts";
 
 /** out: a string, or an object sent as JSON; dies: the runner rejects. */
 type Reply = { code?: number; out?: unknown; dies?: true };
@@ -194,8 +194,7 @@ async function useReal(t: T, mux: Multiplexer, kind: Mux, session: string, gone:
 const has = (cmd: string) => spawnSync(cmd, [cmd === "tmux" ? "-V" : "--help"]).status === 0;
 
 test("real tmux, on a server of its own; the session's name has a dot", { skip: !has("tmux") && "no tmux" }, async (t) => {
-	const own = ["-f", "/dev/null", "-S", path.join(makeTmp(t), "s")];
-	t.after(() => spawnSync("tmux", [...own, "kill-server"]));
+	const own = ownTmux(t);
 	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
 	const session = "run-io-1.2";
 	await useReal(t, mux, "tmux", session, async () => spawnSync("tmux", [...own, "has-session", "-t", `=${session}:`]).status !== 0);

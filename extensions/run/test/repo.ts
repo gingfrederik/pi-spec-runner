@@ -1,5 +1,5 @@
 /** Temporary folders and git repositories for the tests of `io/`. */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,15 @@ export function makeTmp(t: T): string {
 	const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "run-io-")));
 	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 	return dir;
+}
+
+/** The arguments for a tmux server of its own, which ends with the test. */
+export function ownTmux(t: T): string[] {
+	const args = ["-f", "/dev/null", "-S"];
+	// Hooks run in this order: without its socket's folder the server could not be reached any more.
+	t.after(() => void spawnSync("tmux", [...args, "kill-server"]));
+	args.push(path.join(makeTmp(t), "s"));
+	return args;
 }
 
 export function git(cwd: string, ...args: string[]): string {

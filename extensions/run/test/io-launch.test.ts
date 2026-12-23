@@ -9,7 +9,7 @@ import { readJson, runDir, writeJson } from "../io/dir.ts";
 import { contractText, launchStep, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
-import { aRun, makeTmp, type T, write } from "./repo.ts";
+import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
 const template = "Step `{{STEP}}`. {{ROLE}}\nAsk {{ORCHESTRATOR}}, {{ORCHESTRATOR}}.\n";
 const values = { STEP: "p1-plan", ROLE: "a/b & c \\1 $& $x `y` {{STEP}} 's' \"q\"", ORCHESTRATOR: "demo-orchestrator" };
@@ -157,8 +157,7 @@ const noTmux = spawnSync("tmux", ["-V"]).status !== 0 && "no tmux";
 test("real tmux: the recorded window is the one that was opened", { skip: noTmux }, async (t) => {
 	const s = setUp(t);
 	for (const name of ["tmux", "sleep"]) fs.rmSync(path.join(s.bin, name));
-	const own = ["-f", "/dev/null", "-S", path.join(makeTmp(t), "s")];
-	t.after(() => spawnSync("tmux", [...own, "kill-server"]));
+	const own = ownTmux(t);
 	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
 	const handle = await launchStep(s.run, s.dir, s.launch, { ...s.tools, mux, PATH: `${s.bin}:${process.env.PATH}` });
 	let text = "";
