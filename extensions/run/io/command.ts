@@ -1,7 +1,7 @@
 /** Runs one of the repo's commands to its end, with a time limit and its output in a log. */
 import fs from "node:fs";
 import path from "node:path";
-import { type JobResult, JobTable } from "../../jobs/jobs.ts";
+import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
 
 export type Jobs = Pick<JobTable, "start" | "wait" | "stop">;
 export type CommandRun = {
@@ -14,7 +14,10 @@ export type CommandRun = {
 
 const PIECE_MS = 30_000;
 
-/** Rejects only when `signal` was aborted: the command is ended then, and there is no log. */
+/**
+ * Rejects only when `signal` was aborted: the command is ended then, and there is no log. Ends what
+ * the command started and left running, too: a forgotten server would keep its port.
+ */
 export async function runCommand(
 	command: string,
 	{ cwd, env, log, limit_min, signal, jobs: given }: {
@@ -39,6 +42,7 @@ export async function runCommand(
 		}
 		const timed_out = result.state === "running";
 		if (timed_out) result = await jobs.stop(job.id);
+		else if (job.pid) await endGroup(job.pid);
 		signal?.throwIfAborted();
 
 		const ending = timed_out ? `stopped after ${limit_min} minutes` : endingOf(result);

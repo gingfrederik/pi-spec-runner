@@ -55,6 +55,13 @@ test("at its limit a command ends with everything it started", async (t) => {
 	assert.equal(isRunning(Number(logged().split("\n")[0])), false);
 });
 
+test("what a command started and forgot ends with it", async (t) => {
+	const { o, logged } = setUp(t);
+	const result = await runCommand("sleep 60 & echo $!", o);
+	assert.deepEqual([result.ok, result.ending], [true, "exit 0"]);
+	assert.equal(isRunning(Number(logged().split("\n")[0])), false);
+});
+
 test("an abort ends the command and leaves no result", async (t) => {
 	const { cwd, log, o } = setUp(t);
 	const pid = path.join(cwd, "pid");
@@ -72,7 +79,7 @@ test("time that the computer sleeps does not count: the limit is a number of sho
 	const waits: number[] = [];
 	let results: JobResult[] = [];
 	const jobs: Jobs = {
-		start: () => ({ id: "job-1", log: "/no/such.log" }),
+		start: () => ({ id: "job-1", log: "/no/such.log", pid: undefined }),
 		wait: async (_id, ms) => (waits.push(ms), results.shift() ?? { state: "running", tail: "" }),
 		stop: async () => ({ state: "signaled", signal: "SIGTERM", tail: "" }),
 	};
