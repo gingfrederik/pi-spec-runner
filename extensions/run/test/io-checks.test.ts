@@ -1,0 +1,165 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import type { Check } from "../core/state.ts";
+import { type Place, runBaseline, runChecks } from "../io/checks.ts";
+import { runDir } from "../io/dir.ts";
+import { touches, treeOf } from "../io/tree.ts";
+import { commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+
+const check = (name: string, command: string, x: Partial<Check> = {}): Check => ({
+	name, source: "AGENTS.md", command, paths: [], fresh: false, timeout_min: 1, ...x,
+});
+
+function setUp(t: T, x: Partial<Place> = {}) {
+	const worktree = makeRepo(t);
+	git(worktree, "switch", "-q", "-c", "plan");
+	const tmp = makeTmp(t);
+	const counter = path.join(tmp, "count");
+	const place: Place = { dir: runDir(path.join(tmp, "run")), worktree, env: {}, put_back: true, ...x };
+	return {
+		worktree, place,
+		ran: `printf x >> ${counter}`, // counts its runs outside the repo
+		count: () => (fs.existsSync(counter) ? fs.readFileSync(counter, "utf8").length : 0),
+		run: (...checks: Check[]) => runChecks(checks, "main", place),
+	};
+}
+
+test("a tree has a hash only while the worktree is clean, and the same content has the same one", (t) => {
+	const { worktree } = setUp(t);
+	const tree = treeOf(worktree);
+	assert.match(tree!, /^[0-9a-f]{40}$/);
+	write(worktree, { "new.txt": "n" });
+	assert.equal(treeOf(worktree), null);
+	commit(worktree, {});
+	assert.notEqual(treeOf(worktree), tree);
+	git(worktree, "rm", "-q", "new.txt");
+	git(worktree, "commit", "-q", "-m", "back");
+	assert.equal(treeOf(worktree), tree);
+	assert.equal(treeOf("/no/such"), null);
+});
+
+test("paths: a file, a folder or a pattern, in commits and in files not committed yet", (t) => {
+	const { worktree } = setUp(t);
+	const hit = (...paths: string[]) => paths.filter((p) => touches(worktree, "main", [p]));
+	assert.deepEqual(hit("."), []);
+	commit(worktree, { "db/x/1.sql": "s", "top.sql": "s" });
+	commit(worktree, { "docs/a.md": "d" });
+	write(worktree, { "src/new.ts": "n" });
+	const yes = ["db", "db/", "./db/x", "db/**", "*.sql", "**/*.sql", "docs/a.md", "src", "."];
+	assert.deepEqual(hit(...yes, "d", "sql", "app/**", "a.txt"), yes);
+	git(worktree, "branch", "-f", "main", "plan"); // main moved on: only the plan's own diff counts
+	git(worktree, "reset", "-q", "--hard", "HEAD~1");
+	assert.deepEqual(hit("docs"), []);
+});
+
+test("paths that git cannot read run the check", (t) => {
+	const { worktree } = setUp(t);
+	for (const p of ["/etc", ":(bad)x", "src/*.{ts,sql}", "!docs"]) assert.equal(touches(worktree, "main", [p]), true, p);
+	assert.equal(touches(worktree, "no-such-branch", ["db"]), true);
+});
+
+test("every check that applies has a result, a red one and a reused one too", async (t) => {
+	const { worktree, run, ran, count } = setUp(t);
+	commit(worktree, { "db/1.sql": "s" });
+	const checks = [check("test", ran), check("lint", "exit 1"), check("db", ran, { paths: ["db"] }), check("ios", ran, { paths: ["ios"] })];
+	const first = await run(...checks);
+	assert.deepEqual(first.map((r) => [r.check, r.ok, r.timed_out, r.limit_min]),
+		[["test", true, false, null], ["lint", false, false, null], ["db", true, false, null]]);
+	assert.equal(count(), 1); // db has the same command as test
+	const again = await run(...checks);
+	assert.deepEqual([again.map((r) => r.ok), count()], [[true, false, true], 1]);
+	assert.equal(again[0].log, first[0].log);
+	assert.notEqual(again[1].log, first[1].log); // the two red logs can be compared
+	assert.ok([...first, ...again].every((r) => fs.existsSync(r.log)));
+});
+
+type SetUp = ReturnType<typeof setUp>;
+for (const [name, between, count, fresh] of [
+	["the same content, command and environment", () => {}, 1, false],
+	["other content", (s: SetUp) => commit(s.worktree, { "b.txt": "b" }), 2, false],
+	["another lane's environment", (s: SetUp) => (s.place.env = { DEVICE: "2" }), 2, false],
+	["a fresh check", () => {}, 2, true],
+	["a worktree that is not clean", (s: SetUp) => write(s.worktree, { "b.txt": "b" }), 2, false],
+] as [string, (s: SetUp) => unknown, number, boolean][])
+	test(`a green result, then ${name}: the command runs ${count === 1 ? "once" : "twice"}`, async (t) => {
+		const s = setUp(t);
+		await s.run(check("test", s.ran, { fresh }));
+		between(s);
+		assert.equal((await s.run(check("test", s.ran, { fresh })))[0].ok, true);
+		assert.equal(s.count(), count);
+	});
+
+test("a worktree that is not clean stores nothing", async (t) => {
+	const { worktree, run, ran, count } = setUp(t);
+	write(worktree, { "b.txt": "b" });
+	await run(check("test", ran));
+	assert.ok(fs.existsSync(path.join(worktree, "b.txt")));
+	commit(worktree, {});
+	await run(check("test", ran));
+	assert.equal(count(), 2);
+});
+
+test("what a command changes in a clean worktree is put back, and its result is kept", async (t) => {
+	const { worktree, run, ran, count } = setUp(t);
+	commit(worktree, { ".gitignore": "node_modules/\n" });
+	const command = `${ran}; echo x > a.txt; git add a.txt; mkdir -p out node_modules; touch out/x node_modules/y`;
+	for (let i = 0; i < 2; i++) assert.equal((await run(check("test", command)))[0].ok, true);
+	assert.deepEqual([count(), git(worktree, "status", "--porcelain")], [1, ""]);
+	assert.ok(fs.existsSync(path.join(worktree, "node_modules/y")));
+});
+
+test("a check that is aborted puts back what it changed", async (t) => {
+	const { worktree, place, run } = setUp(t);
+	const stop = new AbortController();
+	place.signal = stop.signal;
+	const running = run(check("test", "echo x > a.txt; touch started; sleep 60"));
+	while (!fs.existsSync(path.join(worktree, "started"))) await new Promise((resolve) => setTimeout(resolve, 10));
+	stop.abort();
+	await assert.rejects(running, { name: "AbortError" });
+	assert.equal(git(worktree, "status", "--porcelain"), "");
+});
+
+test("in a step's own session nothing is put back, and content that changed meanwhile stores nothing", async (t) => {
+	const { worktree, run, ran, count } = setUp(t, { put_back: false });
+	const edits = check("test", `${ran}; printf edited > a.txt`);
+	await run(edits);
+	assert.equal(fs.readFileSync(path.join(worktree, "a.txt"), "utf8"), "edited");
+	git(worktree, "checkout", "-q", "a.txt");
+	await run(edits);
+	assert.equal(count(), 2);
+});
+
+test("a check over its limit is red", async (t) => {
+	const { run } = setUp(t);
+	const [{ ok, timed_out, limit_min }] = await run(check("test", "sleep 60", { timeout_min: 0.005 }));
+	assert.deepEqual([ok, timed_out, limit_min], [false, true, null]);
+});
+
+test("the baseline runs every check, whatever its paths, and stores the green ones", async (t) => {
+	const { place, run, ran, count } = setUp(t);
+	const done = await runBaseline([check("ios", ran, { paths: ["ios"] }), check("lint", "exit 1")], place);
+	assert.ok("results" in done);
+	assert.deepEqual(done.results.map((r) => [r.check, r.ok, r.limit_min]), [["ios", true, null], ["lint", false, null]]);
+	await run(check("test", ran));
+	assert.equal(count(), 1);
+});
+
+test("a command that times out in the baseline gets one more try with 4 times the limit, which it keeps", async (t) => {
+	const { place } = setUp(t);
+	const checks = [check("slow", "sleep 1", { timeout_min: 0.01 }), check("stuck", "sleep 60", { timeout_min: 0.002 })];
+	const done = await runBaseline(checks, place);
+	assert.ok("results" in done);
+	assert.deepEqual(done.results.map((r) => [r.check, r.ok, r.timed_out, r.limit_min]), [["slow", true, false, 0.04], ["stuck", false, true, 0.008]]);
+	// Repeated after a crash, or for another check with the same command: the stored result knows the longer limit.
+	const again = await runBaseline([checks[0], check("same", "sleep 1", { timeout_min: 0.02 }), check("patient", "sleep 1")], place);
+	assert.ok("results" in again);
+	assert.deepEqual(again.results.map((r) => [r.log, r.limit_min]), [0.04, 0.04, null].map((limit) => [done.results[0].log, limit]));
+});
+
+test("a baseline command that cannot run at all ends the baseline", async (t) => {
+	const { place } = setUp(t);
+	const done = await runBaseline([check("lint", "exit 1"), check("test", "no-such-tool-x --all")], place);
+	assert.match("reason" in done ? done.reason : "", /test.*no-such-tool-x --all/s);
+});

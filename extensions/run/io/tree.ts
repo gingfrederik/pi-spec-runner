@@ -1,0 +1,39 @@
+/** What is in a worktree. */
+import { runGit } from "../../worktree/git.ts";
+
+const git = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).trim();
+
+/** The tree hash of HEAD: the same content has the same one. Null when the worktree is not clean or not there. */
+export function treeOf(worktree: string): string | null {
+	try {
+		if (git(worktree, "status", "--porcelain", "--untracked-files=normal")) return null;
+		return git(worktree, "rev-parse", "HEAD^{tree}");
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The changes since the branch left `base` touch one of the paths, not committed ones included. A
+ * path is a file, a folder or a pattern. One that git cannot read counts as touched, so that its
+ * check runs and never stays out unnoticed.
+ */
+export function touches(worktree: string, base: string, paths: string[]): boolean {
+	// git has no braces and no "!": it would look for a file with that name.
+	if (paths.some((p) => /^!|[{}]/.test(p))) return true;
+	// Without `:(glob)` only `*.sql` matches files at the top, with it only `**/*.sql` does.
+	const specs = ["--", ...paths.flatMap((p) => [p, `:(glob)${p}`])];
+	try {
+		const from = git(worktree, "merge-base", base, "HEAD");
+		if (git(worktree, "diff", "--name-only", from, ...specs)) return true;
+		return git(worktree, "ls-files", "--others", "--exclude-standard", ...specs) !== "";
+	} catch {
+		return true;
+	}
+}
+
+/** Undoes every change that is not committed. Ignored files stay. */
+export function putBack(worktree: string): void {
+	git(worktree, "reset", "-q", "--hard");
+	git(worktree, "clean", "-fdq");
+}
