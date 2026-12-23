@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import { stepOf } from "../core/plans.ts";
 import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
+import { inSpec } from "../core/stop.ts";
 import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
 import { laneEnv } from "../io/launch.ts";
@@ -69,20 +70,17 @@ export class StepSession {
 		const open = plan?.findings.filter((f) => !f.answer) ?? [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
 		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, spec });
+		if (problems.length) return this.refuse(problems.join("\n"), draft);
 		const { stop, ...rest } = report;
-		const met = rest.status === "stop" ? stop : undefined;
-		if (problems.length) {
-			// Whatever the step does next, the orchestrator has to hear of it.
-			if (met?.evidence.trim()) this.state.refused_stop = met;
-			return this.refuse(problems.join("\n"));
-		}
-		this.store(met ? { ...rest, stop: { ...met, in_spec: true } } : rest);
+		this.store(rest.status === "stop" && stop ? { ...rest, stop: { ...stop, in_spec: true } } : rest);
 		return null;
 	}
 
-	refuse(why: string): string | null {
+	/** sent: what the model sent, which can be anything when it broke the schema. */
+	refuse(why: string, sent?: unknown): string | null {
 		this.problems = why;
-		this.seen({ refusals: this.state.refusals + 1 });
+		// Whatever the step does next, the orchestrator has to hear of a stop.
+		this.seen({ refusals: this.state.refusals + 1, refused_stop: stopIn(sent) ?? this.state.refused_stop });
 		const { refusals } = this.state;
 		if (refusals < MAX_REFUSALS) return `Refused (${refusals} of ${MAX_REFUSALS}). Fix this and call report_step again:\n${why}`;
 		return this.giveUp(`${refusals} reports were refused.`);
@@ -116,12 +114,28 @@ export class StepSession {
 			decisions: [],
 			manual_checks: [],
 			notes: "",
-			...(stop && { stop: { ...stop, in_spec: false } }),
+			...(stop && { stop: { ...stop, in_spec: this.hasWords(stop.words) } }),
 		});
 		return null;
+	}
+
+	/** Of a call that broke the schema nobody has looked at the words. Unknown counts as no: then the orchestrator looks. */
+	private hasWords(words: string): boolean {
+		try {
+			return inSpec(words, fs.readFileSync(this.dir.spec, "utf8"));
+		} catch {
+			return false;
+		}
 	}
 
 	private store(report: Omit<StepReport, "step">): void {
 		writeJson(this.dir.step(this.name).report, { ...report, step: this.name } satisfies StepReport); // last: the model can send a `step` too
 	}
+}
+
+/** The stop in what the model sent, when it says what it saw. */
+function stopIn(sent: unknown): StepState["refused_stop"] {
+	const { status, stop } = (sent ?? {}) as { status?: unknown; stop?: { words?: unknown; evidence?: unknown } | null };
+	if (status !== "stop" || typeof stop?.evidence !== "string" || !stop.evidence.trim()) return null;
+	return { words: typeof stop.words === "string" ? stop.words : "", evidence: stop.evidence };
 }

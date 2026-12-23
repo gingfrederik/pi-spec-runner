@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { test } from "node:test";
 import type { StepReport } from "../core/state.ts";
 import { readJson } from "../io/dir.ts";
@@ -55,6 +56,35 @@ for (const [name, rest] of [
 	assert.match(step.report(wrongStop)!, /not in the spec/);
 	rest(step);
 	assert.equal(stored(s)?.status, "stop");
+	assert.deepEqual(stored(s)?.stop, { ...wrongStop.stop, in_spec: false });
+});
+test("a stop in a call that nothing could check goes to the orchestrator", (t) => {
+	for (const [stop, kept] of [
+		[{ words: "the moon is full tonight", evidence: "seen" }, { words: "the moon is full tonight", evidence: "seen", in_spec: false }],
+		[{ words: "the price is over 200 dollars", evidence: "250" }, { words: "the price is over 200 dollars", evidence: "250", in_spec: true }],
+		[{ evidence: "250" }, { words: "", evidence: "250", in_spec: false }],
+	] as const) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		step.refuse("no commits", { status: "stop", stop });
+		for (let i = 0; i < 4; i++) step.remind();
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["stop", kept]);
+	}
+});
+test("a call that nothing could check and that says no stop with evidence ends as failed", (t) => {
+	for (const sent of [undefined, null, "stop", {}, { status: "stop" }, { status: "stop", stop: "250" }, { status: "stop", stop: { words: "x", evidence: " " } },
+		{ status: "stop", stop: { words: "x", evidence: 250 } }, { status: "failed", stop: { words: "x", evidence: "250" } }]) {
+		const s = makeStep(t, "execute");
+		const step = open(s);
+		for (let i = 0; i < 5; i++) step.refuse("no commits", sent);
+		assert.deepEqual([stored(s)?.status, stored(s)?.stop], ["failed", undefined], JSON.stringify(sent));
+	}
+});
+test("a stop is stored also when the spec cannot be read", (t) => {
+	const s = makeStep(t, "execute");
+	const step = open(s);
+	fs.rmSync(s.dir.spec);
+	for (let i = 0; i < 5; i++) step.refuse("no spec", wrongStop);
 	assert.deepEqual(stored(s)?.stop, { ...wrongStop.stop, in_spec: false });
 });
 test("a stop without evidence is no stop", (t) => {

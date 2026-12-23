@@ -46,6 +46,17 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		const ran = await runStep(t, s, Array(7).fill(report()));
 		assert.deepEqual([ran.exit, ran.report?.status, ran.state?.refusals, ran.seen.length], [0, "failed", 5, 5]);
 	});
+	const stop = { words: "the price is over 200 dollars", evidence: "it costs 250" };
+	it("a stop in a call that breaks the schema is kept", async (t) => {
+		const ran = await runStep(t, makeStep(t, "execute"), [[["report_step", { status: "stop", summary: "too dear", stop }]], "a", "b", "c", "d"]);
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop], [0, "stop", { ...stop, in_spec: true }]);
+	});
+	it("a stop in a report that cannot be checked is kept", async (t) => {
+		const s = makeStep(t, "execute");
+		fs.rmSync(s.dir.spec);
+		const ran = await runStep(t, s, Array(7).fill(report({ status: "stop", stop })));
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop, ran.state?.refusals], [0, "stop", { ...stop, in_spec: false }, 5]);
+	});
 
 	it("a session that only talks fails after 3 reminders", async (t) => {
 		const ran = await runStep(t, makeStep(t, "execute"), ["a", "b", "c", "d", "e"]);

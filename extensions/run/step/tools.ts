@@ -16,6 +16,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 	const step = new StepSession(role.run, role.step, { session_id, session_file: ctx.sessionManager.getSessionFile() ?? null });
 	const checks = new Checks(step);
 	let judged = false; // the running report_step call was looked at, and counted when it was refused
+	let sent: unknown; // its arguments, as the model wrote them
 
 	// "model-only": `terminate` has no effect in a codemode script.
 	pi.registerTool({
@@ -62,7 +63,8 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		// `terminate` of the report alone does not end a turn in which the model called another tool.
 		if (step.reported) return { block: true, terminate: true, reason: "This step has reported and is over. Do nothing more." };
 	});
-	pi.on("tool_execution_start", ({ toolCallId: id, toolName: name }) => {
+	pi.on("tool_execution_start", ({ toolCallId: id, toolName: name, args }) => {
+		if (name === "report_step") sent = args;
 		step.seen({ tools: [...step.state.tools, { id, name, since: new Date().toISOString() }] });
 	});
 	pi.on("tool_execution_update", () => step.seen({}, true));
@@ -74,7 +76,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		if (counted || !isError || step.reported || ctx.signal?.aborted) return;
 		// Pi refused the call, because it breaks the schema, or it could not be looked at.
 		const why = result.content.map((part: { text?: string }) => part.text ?? "").join("\n");
-		if (step.refuse(why) !== null) return;
+		if (step.refuse(why, sent) !== null) return;
 		ctx.shutdown();
 		ctx.abort(); // calls that break the schema do not reach `tool_call` and cannot be blocked
 	});
