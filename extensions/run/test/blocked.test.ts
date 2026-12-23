@@ -28,6 +28,13 @@ test("a planner that names no plan file blocks its plan", () => {
 	assert.equal(h.plan(1).status, "blocked");
 });
 
+test("a review that does not say what it found blocks its plan", () => {
+	const h = four();
+	for (const step of ["p1-plan", "p1-execute"]) h.report(step);
+	assert.equal(h.report("p1-review1", { findings: undefined })[0], "start p4 lane 0");
+	assert.deepEqual(h.plan(1).why, { by: "step", reason: "p1-review1 does not say what it found" });
+});
+
 test("a step that does not open is launched once more, then it is failed", () => {
 	const h = four();
 	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });

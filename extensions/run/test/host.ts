@@ -166,6 +166,7 @@ export class Host {
 		const report = {
 			step, status: "done", summary: "ok", commits: [], decisions: [], manual_checks: [], notes: "",
 			...(step.endsWith("-plan") ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
+			...(step.includes("-review") ? { findings: [] } : {}),
 			...(step.startsWith("audit") ? { audit_file: `/a/${step}.md`, gaps: [] } : {}),
 			...x,
 		};

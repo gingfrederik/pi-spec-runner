@@ -51,7 +51,7 @@ export type StepReport = {
 	plan_path?: string; // plan
 	recommended_executor?: Executor; // plan
 	recommended_executor_reason?: string; // plan
-	findings?: { text: string; category: string; blocking: boolean }[]; // review
+	findings?: { text: string; category: string; blocking: boolean }[]; // review; [] when it found nothing
 	answers?: ({ id: string } & FindingAnswer)[]; // fix; id: Finding.id
 	audit_file?: string; // audit
 	gaps?: string[]; // audit

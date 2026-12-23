@@ -22,7 +22,8 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 		case "plan":
 			return takePlan(s, plan, name, report);
 		case "review":
-			for (const { text, category, blocking } of report.findings ?? [])
+			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
+			for (const { text, category, blocking } of report.findings)
 				plan.findings.push({ id: `F${plan.findings.length + 1}`, by: name, text, category, blocking, answer: null });
 			return;
 		case "fix":
