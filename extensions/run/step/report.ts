@@ -40,11 +40,12 @@ export function snapshot(worktree: string): Snapshot {
 }
 
 /**
- * `report`: the draft with absolute real paths, because the engine works in another folder. One problem
- * per string, each says what to change.
+ * `report`: the draft with absolute real paths, because the engine works in another folder, and without
+ * list entries that say nothing: Pi makes ["[]"] of "[]". One problem per string, each says what to change.
  */
 export function checkReport(draft: Draft, at: StepPlace): { report: Draft; problems: string[] } {
-	const report = { ...draft };
+	const said = (list: string[]) => list.filter((entry) => !SAYS_NOTHING.test(entry));
+	const report = { ...draft, commits: said(draft.commits), decisions: said(draft.decisions), manual_checks: said(draft.manual_checks) };
 	if (draft.plan_path !== undefined) report.plan_path = realPath(at.worktree, draft.plan_path);
 	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
 	if (draft.status === "stop") return { report, problems: aboutStop(draft.stop, at.spec) };
@@ -55,7 +56,7 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 		problems.push(`stop: it has evidence, but the status is ${draft.status}. If the stop point is met, report with status \`stop\`. If it is not, leave \`stop\` out.`);
 	const on = runGit(["-C", at.worktree, "branch", "--show-current"]).trim();
 	if (on !== at.branch) problems.push(`The worktree is on ${on || "no branch"}, not on ${at.branch}. Switch back to ${at.branch}: only commits that are on it count.`);
-	for (const hash of draft.commits) {
+	for (const hash of report.commits) {
 		if (!onBranch(at.worktree, hash)) problems.push(`commits: ${hash} is not the hash of a commit on this branch. Give hashes of 7 to 40 digits, or [].`);
 	}
 	for (const name of ["plan_path", "audit_file"] as const) {
@@ -125,7 +126,7 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 		case "audit":
 			need(report.audit_file !== undefined, "audit_file: name the file you wrote the audit to.");
 			need(report.gaps !== undefined, "gaps: list the gaps you found, [] for none.");
-			// Each gap starts work, and Pi makes [""] of "" and ["[]"] of "[]".
+			// Each gap starts work, so one that is not clear is asked for again.
 			need(!report.gaps?.some(namesNothing), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
 			return problems;
 		case "fix":

@@ -24,6 +24,15 @@ test("a report names the step that wrote it, also when the model names another o
 	assert.equal(open(s).report(sent), null);
 	assert.equal(stored(s)?.step, "p1-execute");
 });
+test("what says nothing does not get into the lists of a report", (t) => {
+	for (const x of [{}, { status: "stop", stop: { words: "the price is over 200 dollars", evidence: "250" } }] as const) {
+		const s = makeStep(t, "execute");
+		// Pi makes a list of a single value: "[]" arrives as ["[]"].
+		const sent = aDraft({ ...x, commits: ["[]"], decisions: ["None", "Kept the old name, none of the callers changes."], manual_checks: ["[]", ""] });
+		assert.equal(open(s).report(sent), null);
+		assert.deepEqual([stored(s)?.commits, stored(s)?.decisions, stored(s)?.manual_checks], [[], ["Kept the old name, none of the callers changes."], []]);
+	}
+});
 test("a stop of the spec is marked as one", (t) => {
 	const s = makeStep(t, "execute");
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };
