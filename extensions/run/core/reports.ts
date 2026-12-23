@@ -1,6 +1,6 @@
 /** What a step's report means. */
 import { MAX_ROUNDS } from "./decide.ts";
-import { foundBy, stepOf } from "./plans.ts";
+import { block, foundBy, stepOf } from "./plans.ts";
 import type { Plan, RunState, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
@@ -11,9 +11,10 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	step.report = report;
 	step.ended = at;
 	if (!plan) return;
+	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
 	switch (step.kind) {
 		case "plan":
-			return takePlan(s, plan, report);
+			return takePlan(s, plan, name, report);
 		case "review":
 			for (const { text, category, blocking } of report.findings ?? [])
 				plan.findings.push({ id: `F${plan.findings.length + 1}`, by: name, text, category, blocking, answer: null });
@@ -32,8 +33,9 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	}
 }
 
-function takePlan(s: RunState, plan: Plan, report: StepReport): void {
-	plan.plan_path = report.plan_path ?? null;
+function takePlan(s: RunState, plan: Plan, name: string, report: StepReport): void {
+	if (!report.plan_path) return block(s, plan, "step", `${name} names no plan file`);
+	plan.plan_path = report.plan_path;
 	plan.executor = report.recommended_executor ?? "executing-plans";
 	if (!report.recommended_executor)
 		s.choices.push({

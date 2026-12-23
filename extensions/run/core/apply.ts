@@ -1,7 +1,7 @@
 /** What an event means for the state. The only place that changes it. */
 import { blockWhenRed } from "./checks.ts";
 import { isDue, sameDecision } from "./decisions.ts";
-import { isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
+import { block, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -13,6 +13,7 @@ export function apply(state: RunState, event: RunEvent): RunState {
 	const s = structuredClone(state);
 	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
 	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
+	endPlansOfHalt(s);
 	if (s.decision && !isDue(s, s.decision.decision)) s.decision = null;
 	return s;
 }
@@ -32,9 +33,20 @@ function change(s: RunState, e: RunEvent): boolean {
 			}
 			return true;
 
+		case "baseline_failed":
+			if (!finished(s, "baseline")) return false;
+			haltAt(s, { why: "baseline", plan: null, words: null, evidence: e.reason, at: e.at });
+			return true;
+
 		case "plan_started":
 			if (!finished(s, `start_plan ${e.plan}`)) return false;
 			Object.assign(planOf(s, e.plan), { branch: e.branch, worktree: e.worktree });
+			return true;
+
+		case "start_failed":
+			if (!finished(s, `start_plan ${e.plan}`)) return false;
+			block(s, planOf(s, e.plan), "start", e.reason);
+			if (e.leftover) haltAt(s, { why: "leftover_branch", plan: e.plan, words: null, evidence: e.reason, at: e.at });
 			return true;
 
 		case "checked": {
@@ -53,6 +65,17 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 		}
 
+		case "launch_failed": {
+			const step = stepOf(s, e.step)?.step;
+			if (!step || !finished(s, e.step)) return false;
+			step.launch_failures++;
+			if (step.launch_failures > 1)
+				takeReport(s, e.step, {
+					step: e.step, status: "failed", summary: e.reason, commits: [], decisions: [], manual_checks: [], notes: "",
+				}, e.at);
+			return true;
+		}
+
 		case "reported":
 			if (!finished(s, e.step)) return false;
 			takeReport(s, e.step, e.report, e.at);
@@ -66,6 +89,11 @@ function change(s: RunState, e: RunEvent): boolean {
 			});
 			s.head = e.commit;
 			s.integrating = null;
+			return true;
+
+		case "merge_failed":
+			if (!finished(s, `merge ${e.plan}`)) return false;
+			block(s, planOf(s, e.plan), "merge", e.reason);
 			return true;
 
 		case "asked_model":

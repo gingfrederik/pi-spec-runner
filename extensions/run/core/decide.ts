@@ -15,7 +15,7 @@ export function decide(state: RunState, facts: Facts): Action[] {
 }
 
 function nextWorks(state: RunState, facts: Facts): Work[] {
-	if (!state.setup) return [];
+	if (!state.setup || state.halt) return [];
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
 
 	const works: Work[] = [];

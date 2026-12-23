@@ -1,6 +1,6 @@
 /** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
 import type { PlanDraft, Work } from "./protocol.ts";
-import type { Audit, Finding, Plan, RunState, Step } from "./state.ts";
+import type { Audit, Finding, Halt, Plan, RunState, Step } from "./state.ts";
 
 export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
 	return {
@@ -47,6 +47,20 @@ export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"
 			p.why = { by: "dependency", reason: `plan ${from.n} is ${from.status}` };
 			lost.push(p);
 		}
+}
+
+/** Changes `s`: nothing new starts from now on. The first halt stays. */
+export function haltAt(s: RunState, halt: Halt): void {
+	s.halt ??= halt;
+}
+
+/** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
+export function endPlansOfHalt(s: RunState): void {
+	if (!s.halt || s.doing.length) return;
+	const { why, plan, evidence } = s.halt;
+	const reason = why === "stop_point" ? `run halted at plan ${plan}'s stop point` : `run halted: ${evidence}`;
+	for (const p of s.plans.filter((p) => p.status === "pending")) Object.assign(p, { status: "skipped", why: { by: "halt", reason } });
+	for (const p of s.plans.filter((p) => p.status === "running")) block(s, p, "halt", reason);
 }
 
 /** A step by its name, with the plan or the audit it belongs to. */
