@@ -19,7 +19,7 @@ import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
 import { behind, branchRef, lacks, takePlan } from "../io/git.ts";
-import { closeStep, launchStep, pauseDir, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -512,7 +512,7 @@ export class RunHost {
 
 	/** Opens the step's session, watches it, or takes its report. Whatever it finds, the step's own report comes first. */
 	private async lookAfter(work: Launch): Promise<Unsent | null> {
-		const { step } = stepOf(this.state, work.step)!;
+		const { step, plan } = stepOf(this.state, work.step)!;
 		const files = this.dir.step(step.name);
 		if (fs.existsSync(files.report)) return this.takeReport(work);
 		if (step.handle === null) return this.openStep(work, step);
@@ -520,7 +520,7 @@ export class RunHost {
 		const runs = await sessionRuns(files, this.options.mux);
 		this.end.signal.throwIfAborted();
 		if (fs.existsSync(files.report)) return this.takeReport(work); // it came meanwhile, and that is why its pi has ended
-		const care = this.careFor(step, runs);
+		const care = this.careFor(step, plan?.lane ?? 0, runs);
 		if (care.do === "wait") return null;
 		if (care.do === "reopen") {
 			this.closed_because.set(step.name, care.why);
@@ -531,11 +531,12 @@ export class RunHost {
 	}
 
 	/** runs: null while its launch file has written no record. Without an `await`: what it looks at is from one moment. */
-	private careFor({ name, session_id, started, opened, reopened }: Step, runs: boolean | null) {
+	private careFor({ name, session_id, started, opened, reopened }: Step, lane: number, runs: boolean | null) {
 		const now = this.clock();
 		const { awake_since } = this;
 		const state = readIntact<StepState>(this.dir.step(name).state);
-		const subagents = liveSubagents(session_id, { ...process.env, ...this.options.env });
+		const env = { ...process.env, ...laneEnv(this.state.setup, lane), ...this.options.env }; // as the step's launch file sets it
+		const subagents = liveSubagents(session_id, env);
 		return careOf({
 			now,
 			awake_since,

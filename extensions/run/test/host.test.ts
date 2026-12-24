@@ -14,7 +14,7 @@ import { bootId, isAlive } from "../io/lease.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { blockers, draft } from "./host.ts";
-import { aDraft, git, type T, write } from "./repo.ts";
+import { aDraft, git, makeTmp, type T, write } from "./repo.ts";
 import { atEnd, isOpen, Sim, simRun, until } from "./sim.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -183,6 +183,19 @@ test("a quiet step is closed, and opened only when its pi has ended", async (t) 
 	await s.minutes(31);
 	await until(() => s.sim.opened.length === 2, "the second window");
 	assert.deepEqual([lived, s.step("p1-plan")!.reopened], [[false], 1]);
+});
+
+test("a step whose subagents work in a folder that the setup names is not quiet", async (t) => {
+	const tmp = makeTmp(t);
+	const s = setUp(t, { setup: { ...withChecks(), env: { TMPDIR: "/not/there" }, lane_env: [{ TMPDIR: tmp }] } });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	const status = { state: "running", pid: process.pid, bootId: bootId(), sessionId: s.step("p1-plan")!.session_id };
+	write(tmp, { "pi-subagents-uid-1/async-subagent-runs/r1/status.json": JSON.stringify(status) });
+	await s.minutes(40);
+	await ticks(5);
+	assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened], [["p1-plan"], 0]);
 });
 
 for (const [name, tick_ms, sleep] of [

@@ -22,3 +22,11 @@ for (const [name, status, found] of [
 	assert.deepEqual(liveSubagents("s1", { PI_SUBAGENTS_TEMP_ROOT: root }), found ? [folder] : []);
 });
 test("no pi-subagents on this machine", (t) => assert.deepEqual(liveSubagents("s1", { PI_SUBAGENTS_TEMP_ROOT: makeTmp(t) }), []));
+
+test("a subagent run in the temporary folder that a session's own variables name", (t) => {
+	const tmp = makeTmp(t);
+	const folder = path.join(tmp, "pi-subagents-uid-1", "async-subagent-runs", "r1");
+	write(folder, { "status.json": JSON.stringify(live) });
+	for (const env of [{ TMPDIR: tmp }, { TMPDIR: "", TMP: tmp }, { TEMP: tmp }]) assert.deepEqual(liveSubagents("s1", env), [folder]);
+	assert.deepEqual(liveSubagents("s1", { TMPDIR: makeTmp(t), TMP: tmp }), []);
+});
