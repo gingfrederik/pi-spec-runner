@@ -122,7 +122,8 @@ or push.
   that it must not be. A skill's check runs again only when your main branch has new commits, and one for the end
   never does: the merge goes on even when that one is red in the report.
 - Blocked and skipped plans are not in the merge. When there are some, or when the run halted, the
-  orchestrator says so first. Say it again, and it merges what is there.
+  orchestrator is told to say so first, and to merge what is there when you say it again. Only its instructions
+  make it wait, so look at the plans in the report before you type it.
 
 The merge is refused, and your main branch stays where it is, when for example:
 
