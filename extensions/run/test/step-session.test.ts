@@ -58,6 +58,25 @@ for (const kind of ["review", "audit", "check"] as const)
 		// A review may not have read that commit, so the next round has to look at it.
 		assert.equal(stored(s)?.head, kind === "review" ? s.commit : undefined);
 	});
+test("a step that takes back its own commit as told is not asked about it again, and the report does not name it", (t) => {
+	const s = makeStep(t, "review");
+	const step = open(s);
+	const theirs = commit(s.repo, { "owner.txt": "mine" }, "the owner's");
+	const own = commit(s.repo, { "step.txt": "x" }, "the step's");
+	assert.match(step.report(aDraft({ findings: [] }))!, new RegExp(`commit ${own} the step's\n`));
+	git(s.repo, "revert", "--no-edit", own);
+	assert.equal(step.report(aDraft())!.split("\n")[1].split(":")[0], "findings"); // refused for something else, it still knows
+	assert.equal(step.report(aDraft({ findings: [] })), null);
+	assert.deepEqual([stored(s)?.decisions, saved(s).refusals], [[`Changed in the worktree meanwhile, by the step's word not by it: commit ${theirs} the owner's`], 2]);
+});
+test("a refused stop does not make the step forget what it was told", (t) => {
+	const s = makeStep(t, "review");
+	const step = open(s);
+	commit(s.repo, { "owner.txt": "mine" }, "the owner's");
+	assert.match(step.report(aDraft({ findings: [] }))!, /the owner's/);
+	assert.match(step.report(wrongStop)!, /not in the spec/);
+	assert.equal(step.report(aDraft({ findings: [] })), null);
+});
 test("a stop of the spec is marked as one", (t) => {
 	const s = makeStep(t, "execute");
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };

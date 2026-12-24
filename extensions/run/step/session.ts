@@ -29,7 +29,7 @@ export type StepState = {
 	reminders: number;
 	refused_stop: { words: string; evidence: string } | null; // the last one that said what it saw
 	start: Snapshot; // the worktree when the step first began
-	told: string[]; // the changes that the last refused report was told about
+	told: string[]; // the changes that the last refused report was told about; a refused stop is told about none, and leaves them
 };
 
 export class StepSession {
@@ -86,10 +86,11 @@ export class StepSession {
 		const recheck = plan && step.kind === "review" ? toRecheck(plan) : [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
 		const subagents = liveSubagents(this.state.session_id);
-		const { start, told } = this.state;
-		const { report, problems, changes } = checkReport(draft, { kind: step.kind, worktree, branch, start, told, open, recheck, subagents, spec });
+		const { start, told: before } = this.state;
+		const at = { kind: step.kind, worktree, branch, start, told: before, open, recheck, subagents, spec };
+		const { report, problems, told } = checkReport(draft, at);
 		if (problems.length) {
-			this.state.told = changes; // saved with the refusal
+			this.state.told = told; // saved with the refusal
 			return this.refuse(problems.join("\n"), draft);
 		}
 		const { stop, ...rest } = report;

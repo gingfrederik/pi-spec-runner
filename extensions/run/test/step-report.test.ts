@@ -74,7 +74,7 @@ test("work on another branch than the plan's does not count", (t) => {
 test("only a done report needs a clean worktree", (t) => {
 	const repo = makeRepo(t);
 	write(repo, { "a.txt": "changed", "new/b.txt": "b" });
-	refuses(aDraft(), at(repo), /not clean.* remove what else you made\. What is not yours stays: commit it[\s\S]* M a\.txt[\s\S]*new\/b\.txt/);
+	refuses(aDraft(), at(repo), /not clean.* remove what else you made\. What is not yours stays: commit it by itself, and say so under `decisions`[\s\S]* M a\.txt[\s\S]*new\/b\.txt/);
 	refuses(aDraft({ status: "blocked" }), at(repo));
 	write(repo, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`many/${i}`, "x"])));
 	refuses(aDraft(), at(repo), /… and 12 more$/);
@@ -176,11 +176,11 @@ for (const kind of ["review", "audit", "check"] as const)
 		commit(repo, { "b.txt": "b" });
 		write(repo, { "before.txt": "left by the install" });
 		const place = at(repo, kind);
-		const sent = aDraft({ status: "blocked", notes: "n" });
+		const sent = aDraft({ status: "blocked", decisions: ["d"] });
 		refuses(sent, place);
 
 		write(repo, { "a.txt": "edited", "note.txt": "x" });
-		const { problems, changes } = checkReport(sent, place);
+		const { problems, told: changes } = checkReport(sent, place);
 		assert.deepEqual(changes, [" M a.txt", "?? note.txt"]);
 		assert.equal(problems.length, 1);
 		assert.match(problems[0], new RegExp(`^${kind}: it must change nothing[^]*\n M a\\.txt\n\\?\\? note\\.txt\n`));
@@ -188,10 +188,13 @@ for (const kind of ["review", "audit", "check"] as const)
 		assert.doesNotMatch(problems[0], /go back|undo what/i);
 		const told = { ...place, told: changes };
 		const taken = checkReport(sent, told);
-		assert.deepEqual([taken.problems, taken.report.notes], [[], "n\nChanged in the worktree meanwhile, by the step's word not by it: M a.txt; ?? note.txt"]);
+		// The owner's report lists the decisions of the steps, and not their notes.
+		assert.deepEqual([taken.problems, taken.report], [
+			[], { ...sent, decisions: ["d", "Changed in the worktree meanwhile, by the step's word not by it: M a.txt, ?? note.txt"] },
+		]);
 
 		const theirs = commit(repo, {}, "the owner's");
-		assert.deepEqual(checkReport(sent, told).changes, [`commit ${theirs} the owner's`, "no longer: ?? before.txt"]);
+		assert.deepEqual(checkReport(sent, told).told, [`commit ${theirs} the owner's`, "no longer: ?? before.txt"]);
 		refuses(sent, told, new RegExp(theirs)); // it was not told about this one
 		git(repo, "reset", "-q", "--hard", "HEAD~2");
 		refuses(sent, place, new RegExp(`${place.start.head}, where you started, is not in this branch any more`));
@@ -200,10 +203,53 @@ test("a step that took back its own change is not asked again about the owner's"
 	const repo = makeRepo(t);
 	const place = at(repo, "review", { told: [" M a.txt", "?? note.txt"] });
 	const sent = aDraft({ findings: [] });
-	assert.deepEqual(checkReport(sent, place), { report: sent, problems: [], changes: [] });
+	assert.deepEqual(checkReport(sent, place), { report: sent, problems: [], told: [] });
 	write(repo, { "a.txt": "edited by the owner" });
-	const { problems, changes } = checkReport(sent, place);
-	assert.deepEqual([problems, changes], [[], [" M a.txt"]]);
+	const { problems, told } = checkReport(sent, place);
+	assert.deepEqual([problems, told], [[], [" M a.txt"]]);
+});
+test("a commit that the step took back is no change, until somebody brings it back", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review");
+	const sent = aDraft({ findings: [] });
+	const revert = (...args: string[]) => (git(repo, "revert", "--no-edit", ...args), git(repo, "rev-parse", "HEAD"));
+	const own = commit(repo, { "own.txt": "x" }, "own / mine");
+	const back = revert("--reference", own);
+	const first = checkReport(sent, place);
+	assert.match(first.problems.join("\n"), new RegExp(`\ncommit ${back} .*\ncommit ${own} own / mine\n`)); // the owner's can have been taken back, too
+	const only_own = [`commit ${own} own / mine`]; // told before it took the commit back
+	for (const told of [first.told, only_own]) {
+		const { report, problems } = checkReport(sent, { ...place, told });
+		assert.deepEqual([problems, report], [[], sent]);
+	}
+
+	const again = revert(back);
+	refuses(sent, { ...place, told: only_own }, new RegExp(`:\\ncommit ${again} .*\\nSomebody else`));
+	const { problems, report } = checkReport(sent, { ...place, told: first.told });
+	assert.deepEqual([problems, report.decisions], [[], [`Changed in the worktree meanwhile, by the step's word not by it: ${only_own}`]]);
+});
+test("of many changes the step is told the folders, and each file on its own that is in none", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review");
+	const sent = aDraft({ findings: [] });
+	write(repo, Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`build/${i % 7}/${i}.js`, "x"])));
+	write(repo, { "a.txt": "edited", "src/one.ts": "1", "zz-own.txt": "the step's" });
+	write(repo, { "docs/x.md": "x" });
+	const { problems, told } = checkReport(sent, place);
+	assert.equal(problems.length, 1);
+	assert.match(problems[0], /:\n M a\.txt\n\?\? build\/ \(300 files\)\n\?\? docs\/x\.md\n\?\? src\/one\.ts\n\?\? zz-own\.txt\nSomebody else/);
+	const { report, problems: none } = checkReport(sent, { ...place, told });
+	assert.deepEqual([none, report.decisions], [[], [
+		"Changed in the worktree meanwhile, by the step's word not by it: M a.txt, ?? build/ (300 files), ?? docs/x.md, ?? src/one.ts, ?? zz-own.txt",
+	]]);
+	write(repo, { "build/more.js": "x" });
+	refuses(sent, { ...place, told }, /build\/ \(301 files\)/); // it was not told about this one
+
+	fs.rmSync(path.join(repo, "build"), { recursive: true });
+	write(repo, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}.js`, "x"])));
+	const many = checkReport(sent, place);
+	assert.doesNotMatch(many.problems[0], /more/);
+	assert.match(checkReport(sent, { ...place, told: many.told }).report.decisions[0], /10\.js, .* and 24 more$/);
 });
 test("a check says what it found", (t) => {
 	const repo = makeRepo(t);
