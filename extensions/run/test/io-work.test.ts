@@ -262,6 +262,16 @@ test("files that are not committed in the integration worktree: the checks at th
 	assert.deepEqual(list(), []);
 });
 
+test("a file that a check itself writes holds neither its plan nor the checks at the end", async (t) => {
+	const { at, go, plan, check } = setUp(t);
+	at.run.setup!.checks = [{ ...check, at: ["plan", "end"], command: "echo x > coverage.txt" }];
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	for (let i = 0; i < 2; i++) assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
+	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merged"]);
+	for (let i = 0; i < 2; i++) assert.deepEqual(oks(await doWork({ do: "verify", plan: "end" }, at)), [["test", true]]);
+});
+
 test("a worktree that git cannot read does not stop the look at the run, and is not merged", async (t) => {
 	const { repo, at, go, plan } = setUp(t);
 	await go(start);
