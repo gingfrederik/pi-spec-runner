@@ -10,14 +10,16 @@ export type Draft = Omit<StepReport, "step" | "stop" | "head"> & { stop?: { word
 /** dirty: git status, "" when clean. */
 export type Snapshot = { head: string; dirty: string };
 /**
- * branch: the one the engine goes on with. start: as the step found it. open: the findings without an
- * answer. recheck: the answered ones that a review has to confirm. subagents: the folders of the step's live ones.
+ * branch: the one the engine goes on with. start: as the step found it. told: the changes since then that the last
+ * refused report was told about. open: the findings without an answer. recheck: the answered ones that a review has
+ * to confirm. subagents: the folders of the step's live ones.
  */
 export type StepPlace = {
 	kind: StepKind;
 	worktree: string;
 	branch: string;
 	start: Snapshot;
+	told: string[];
 	open: Finding[];
 	recheck: Finding[];
 	subagents: string[];
@@ -51,8 +53,10 @@ export function snapshot(worktree: string): Snapshot {
 /**
  * `report`: the draft with absolute real paths, because the engine works in another folder, and without
  * list entries that say nothing: Pi makes ["[]"] of "[]". One problem per string, each says what to change.
+ * `changes`: what is different since the start, for a step that may change nothing. Git cannot tell who did it, so
+ * they are a problem only until the step was told: then it has taken back its own, and the rest is somebody else's.
  */
-export function checkReport(sent: Draft, at: StepPlace): { report: Draft; problems: string[] } {
+export function checkReport(sent: Draft, at: StepPlace): { report: Draft; problems: string[]; changes: string[] } {
 	const draft = ofKind(sent, at.kind);
 	const said = (list: string[]) => list.filter((entry) => !SAYS_NOTHING.test(entry));
 	const report = { ...draft, commits: said(draft.commits), decisions: said(draft.decisions), manual_checks: said(draft.manual_checks) };
@@ -62,7 +66,7 @@ export function checkReport(sent: Draft, at: StepPlace): { report: Draft; proble
 	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
 	if (draft.status === "stop") {
 		if (report.evidence) report.evidence = report.evidence.filter((file) => isFile(file) && isReadable(file)); // a stop is not held back over a file
-		return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)] };
+		return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)], changes: [] };
 	}
 
 	const problems = aboutFindings(report);
@@ -83,7 +87,12 @@ export function checkReport(sent: Draft, at: StepPlace): { report: Draft; proble
 		else if (!isReadable(file)) problems.push(`evidence: the file ${file} cannot be read. Make it readable, or leave it out.`);
 	}
 	const reads = at.kind === "review" || at.kind === "audit" || at.kind === "check";
-	if (reads) problems.push(...aboutChanges(at));
+	const changes = reads ? changesSince(at.worktree, at.start) : [];
+	if (changes.some((change) => !at.told.includes(change))) problems.push(aboutChanges(at.kind, changes));
+	else if (changes.length) {
+		const said = `Changed in the worktree meanwhile, by the step's word not by it: ${changes.map((change) => change.trim()).join("; ")}`;
+		report.notes = report.notes ? `${report.notes}\n${said}` : said;
+	}
 	if (draft.status === "done") {
 		if (at.subagents.length) {
 			const names = at.subagents.map((folder) => path.basename(folder)).join(", ");
@@ -92,7 +101,7 @@ export function checkReport(sent: Draft, at: StepPlace): { report: Draft; proble
 		if (!reads) problems.push(...aboutLeftovers(at, report.plan_path));
 		problems.push(...aboutKind(report, at));
 	}
-	return { report, problems };
+	return { report, problems, changes };
 }
 
 /** Without the fields of another kind's schema. Pi lets them through, in any shape. */
@@ -123,16 +132,26 @@ function aboutFindings({ findings }: Draft): string[] {
 	return ["findings: the text of one names nothing. Say what is wrong and where, or send an empty list, [], when you found nothing."];
 }
 
-/** It may not remove what was there before it either, so it is not asked for a clean worktree. */
-function aboutChanges({ kind, worktree, start }: StepPlace): string[] {
-	const now = snapshot(worktree);
-	const problems: string[] = [];
-	if (now.head !== start.head) problems.push(`${kind}: it must change nothing, and HEAD is ${now.head}. Go back to ${start.head}, where you started.`);
-	if (now.dirty !== start.dirty)
-		problems.push(
-			`${kind}: it must change nothing, and git status is different. Undo what you changed. When you started:\n${shown(start.dirty)}\nNow:\n${shown(now.dirty)}`,
-		);
-	return problems;
+/** One line for each difference from the start: commits, and files that are not committed. */
+function changesSince(worktree: string, { head, dirty }: Snapshot): string[] {
+	const log = runGit(["-C", worktree, "log", "--first-parent", "--no-show-signature", "--format=commit %H %s", `${head}..HEAD`]);
+	const [before, now] = [dirty, statusOf(worktree)].map(linesOf);
+	return [
+		...linesOf(log),
+		...(onBranch(worktree, head) ? [] : [`${head}, where you started, is not in this branch any more`]),
+		...now.filter((line) => !before.includes(line)),
+		...before.filter((line) => !now.includes(line)).map((line) => `no longer: ${line}`),
+	];
+}
+
+/** For a step that may change nothing. It must not throw away somebody else's work, so it is never asked to go back to its start. */
+function aboutChanges(kind: StepKind, changes: string[]): string {
+	return (
+		`${kind}: it must change nothing, and the worktree is not as you found it:\n${shown(changes.join("\n"))}\n` +
+		"Somebody else can have done this, and their work must stay. Take back only what you did yourself: `git restore <file>` for your edit, " +
+		"delete a file that you made, `git revert` for your commit. Never use `git reset`, `git clean` or `git stash` here. When nothing is " +
+		"left to take back, send the report again: what is still different then counts as not yours."
+	);
 }
 
 function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undefined): string[] {
@@ -140,7 +159,10 @@ function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undef
 	// Until the planner names its plan, that file would count as left over, and it would commit or move it. `done` is refused then
 	// all the same: the loop over the named files and `aboutKind` ask for a file in the worktree.
 	const left = kind === "plan" && own === null ? "" : statusOf(worktree, own);
-	const problems = left ? [`The worktree is not clean. Commit what belongs to the step and remove the rest:\n${shown(left)}`] : [];
+	const ask =
+		"The worktree is not clean. Commit what belongs to the step, and remove what else you made. What is not yours stays: commit it by itself, " +
+		"and say so under `notes`.";
+	const problems = left ? [`${ask}\n${shown(left)}`] : [];
 	// The status is clean when everything was settled the way HEAD has it.
 	const git_dir = runGit(["-C", worktree, "rev-parse", "--absolute-git-dir"]).trim();
 	const open = UNFINISHED.find(([file]) => fs.existsSync(path.join(git_dir, file)));
@@ -227,8 +249,9 @@ function statusOf(worktree: string, without: string | null = null): string {
 	return runGit(["-C", worktree, "-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=all", ...only]).trimEnd();
 }
 
+const linesOf = (text: string) => text.split("\n").filter(Boolean);
+
 function shown(status: string): string {
-	if (!status) return "(clean)";
 	const lines = status.split("\n");
 	return lines.length > MAX_LINES ? [...lines.slice(0, MAX_LINES), `… and ${lines.length - MAX_LINES} more`].join("\n") : status;
 }

@@ -29,6 +29,7 @@ export type StepState = {
 	reminders: number;
 	refused_stop: { words: string; evidence: string } | null; // the last one that said what it saw
 	start: Snapshot; // the worktree when the step first began
+	told: string[]; // the changes that the last refused report was told about
 };
 
 export class StepSession {
@@ -44,7 +45,7 @@ export class StepSession {
 		const { worktree, step } = this.place();
 		if (step.kind === "check") fs.mkdirSync(this.dir.step(name).evidence, { recursive: true }); // its prompt sends the model there
 		const old = readIntact<StepState>(this.dir.step(name).state);
-		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
+		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, told: [] };
 		this.state = {
 			// fresh first: an older state file does not have every field
 			...(old?.session_id === who.session_id ? { ...fresh, ...old } : { ...fresh, start: old?.start ?? snapshot(worktree) }),
@@ -85,11 +86,16 @@ export class StepSession {
 		const recheck = plan && step.kind === "review" ? toRecheck(plan) : [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
 		const subagents = liveSubagents(this.state.session_id);
-		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, recheck, subagents, spec });
-		if (problems.length) return this.refuse(problems.join("\n"), draft);
+		const { start, told } = this.state;
+		const { report, problems, changes } = checkReport(draft, { kind: step.kind, worktree, branch, start, told, open, recheck, subagents, spec });
+		if (problems.length) {
+			this.state.told = changes; // saved with the refusal
+			return this.refuse(problems.join("\n"), draft);
+		}
 		const { stop, ...rest } = report;
 		if (rest.evidence) rest.evidence = this.keep(rest.evidence);
-		const reviewed = step.kind === "review" && { head: snapshot(worktree).head };
+		// Not HEAD: a commit that somebody made meanwhile may not have been read, and the next round looks at what came after this one.
+		const reviewed = step.kind === "review" && { head: start.head };
 		this.store({ ...rest, ...(rest.status === "stop" && stop && { stop: { ...stop, in_spec: true } }), ...reviewed });
 		return null;
 	}
