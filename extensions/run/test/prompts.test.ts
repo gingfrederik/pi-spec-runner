@@ -455,7 +455,10 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 	after(["p3-plan", "p3-execute", "p3-review1"], h);
 	const { prompt } = launchOf(h, "audit1");
 	assert.ok(prompt.startsWith("Audit the spec `/runs/demo/spec.md` against `git diff main...HEAD` on this branch"), prompt);
-	assert.ok(prompt.includes("Leave out requirements of these blocked or skipped plans: plan 1 `a`, plan 2 `b`. "), prompt);
+	const left_out =
+		"Leave out what belongs to these blocked or skipped plans, in the spec and in the notes: plan 1 `a`, plan 2 `b`. None of it is a " +
+		"gap: do not list it under `gaps`, not even as out of scope. Write";
+	assert.ok(prompt.includes(left_out), prompt);
 	assert.ok(prompt.endsWith("Write `/runs/demo/steps/audit1/audit.md`."), prompt);
 	assert.ok(prompt.includes("`manual_checks`"), prompt);
 	assert.equal(
