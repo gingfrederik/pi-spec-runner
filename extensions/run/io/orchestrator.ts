@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { RunInfo } from "../core/state.ts";
 import { readIntact, readJson, type RunDir, writeAtomic, writeJson } from "./dir.ts";
-import { closeStep, exportLines, launchHeader, type StepProcess } from "./launch.ts";
+import { closeRunning, exportLines, launchHeader, type StepProcess } from "./launch.ts";
 import { holds, type Owner } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
 
@@ -100,7 +100,8 @@ export async function openOrchestrator(
 		await mux.focus(old.handle);
 		return { handle: old.handle, how: "shown" };
 	}
-	await closeStep(files, mux); // a tab that waits to start its pi again, or one whose pi hangs
+	// A tab that waits to start its pi again, or one whose pi hangs. Not one whose shell has ended: the owner may work in it.
+	await closeRunning(files, mux);
 	writeAtomic(files.contract, launch.contract);
 	writeAtomic(files.launch, orchestratorFile(run, dir, { ...launch, session_id: old?.session_id ?? randomUUID() }, at));
 	fs.chmodSync(files.launch, 0o755);

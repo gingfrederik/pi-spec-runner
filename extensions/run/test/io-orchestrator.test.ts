@@ -326,6 +326,15 @@ test("in Rex the orchestrator's tab runs the entry script with the launch file",
 	assert.ok(fs.statSync(REX_TAB).mode & 0o100);
 });
 
+test("the orchestrator's old Rex tab is left alone", async (t) => {
+	const s = setUp(t);
+	leftBy(s, deadPid()!, deadPid()!);
+	writeJson(s.files.process, { ...readJson<StepProcess>(s.files.process), handle: "block:9" });
+	const { calls, mux } = recording();
+	await openOrchestrator({ ...s.run, mux: "rex" }, s.dir, given, mux);
+	assert.deepEqual(calls, [["open", "rex", "demo", "orchestrator", s.main, REX_TAB, s.files.launch]]);
+});
+
 test("a tab that does not open keeps the session for the next try", async (t) => {
 	const s = setUp(t);
 	leftBy(s, deadPid(), deadPid());
