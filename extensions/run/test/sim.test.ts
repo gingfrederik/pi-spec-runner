@@ -381,6 +381,22 @@ test("a repair in a plan's worktree that nobody committed makes no check green, 
 	assert.deepEqual([outcome(run).result, git(repo, "show", "demo:health.txt")], ["complete", "good"]);
 });
 
+test("a file that nobody committed is no old failure of a check that was red in the baseline: the plan does not merge unchecked", async (t) => {
+	const { run, repo } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "exit 1" })],
+		play: (step, _, sim) => {
+			if (step !== "p1-review1") return {};
+			leave(sim, step, { "mine.txt": "mine\n" });
+			return stopAt(STOP);
+		},
+		then: [{ do: "rule", ruling: "Go on." }],
+	});
+	assert.deepEqual(steps(run, 1).slice(2), ["p1-review1", "p1-review1-2", "p1-redfix"]);
+	assert.deepEqual(planOf(run, 1).check_runs.map(({ commit, not_done }) => [commit !== undefined, not_done !== undefined]), [[false, false], [false, true], [true, false]]);
+	assert.deepEqual([statuses(run), git(repo, "show", "demo:mine.txt")], [["merged"], "mine"]); // the redfix took it along
+});
+
 test("an edit that nobody committed after the redfix blocks the plan, and stays", async (t) => {
 	const ended = await simulate(t, {
 		plans: [draft("a")],

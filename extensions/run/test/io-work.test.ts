@@ -218,7 +218,7 @@ test("files that are not committed in a plan's worktree: no check is green, and 
 	const before = structuredClone(at.run);
 	write(worktree!, { "mine.txt": "" });
 	const checked = await go(verify);
-	assert.deepEqual([oks(checked), "commit" in checked, stale(at.run)], [[["test", false]], false, []]); // a redfix is next
+	assert.deepEqual([oks(checked), "commit" in checked], [[["test", false]], false]);
 	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), files);
 
 	at.run = before;
@@ -231,6 +231,22 @@ test("files that are not committed in a plan's worktree: no check is green, and 
 	assert.deepEqual([refused.type, "stale" in refused && refused.stale, plan().status], ["merge_failed", true, "running"]);
 	assert.match(reason(refused), files);
 	fs.rmSync(path.join(worktree!, "mine.txt"));
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("a plan whose last checks could not be done is not merged", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	const demo = git(repo, "rev-parse", "demo");
+	const run = { stage: "merge" as const, results: [], prompts: [], compared: [], after: null };
+	at.run.plans[0].check_runs = [{ ...run, not_done: "no room on the disk" }];
+	assert.deepEqual(stale(at.run), [1]); // so they are tried again
+	assert.deepEqual(await go(merge), {
+		type: "merge_failed", plan: 1, reason: "the last checks of demo-1-core could not be done: no room on the disk", stale: true,
+	});
+	assert.equal(git(repo, "rev-parse", "demo"), demo);
+	await go({ do: "verify", plan: 1, stage: "merge" });
 	assert.equal((await go(merge)).type, "merged");
 });
 

@@ -51,7 +51,8 @@ export function promptDue(run: CheckRun, steps: Step[]): string | null {
 }
 
 /**
- * `failing`: red, and green or unknown in the baseline, or red there for another reason.
+ * `failing`: red, and green or unknown in the baseline, or red there for another reason. All that is red when the
+ * checks could not be done: nothing is known then, and no log of a check is there to compare.
  * `undecided`: red here and in the baseline, and nobody compared the two yet.
  * `missing`: a prompt check without a result.
  */
@@ -61,7 +62,7 @@ export function verdict(state: RunState, run: CheckRun): { green: boolean; faili
 	for (const { check, step } of run.results.filter((r) => !r.ok)) {
 		const redBefore = !step && state.baseline?.results.some((r) => r.check === check && !r.ok);
 		const compared = run.compared.find((c) => c.check === check);
-		if (!redBefore || compared?.new_reason) failing.push(check);
+		if (!redBefore || run.not_done !== undefined || compared?.new_reason) failing.push(check);
 		else if (!compared) undecided.push(check);
 	}
 	const missing = run.prompts.filter((name) => !hasResult(run, name));

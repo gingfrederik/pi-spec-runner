@@ -189,7 +189,8 @@ function unchecked(run: RunState, plan: PlanId): string | null {
 	const branch = branchOf(slug, plan);
 	if (!branchExists(main_checkout, branch) || isIn(main_checkout, branchRef(branch), branchRef(slug))) return null;
 	const known = planOf(run, plan.n);
-	const { commit, results = [], prompts = [] } = lastRun(known) ?? {};
+	const { commit, not_done, results = [], prompts = [] } = lastRun(known) ?? {};
+	if (not_done !== undefined) return `the last checks of ${branch} could not be done: ${not_done}`;
 	if (!commit) return null;
 	if (tipOf(main_checkout, branch) !== commit) return `${branch} is no longer at the commit that the checks saw (${commit})`;
 	if (!results.length && !prompts.length) return null; // no check that a file could have made green

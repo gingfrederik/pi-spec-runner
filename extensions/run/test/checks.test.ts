@@ -71,6 +71,15 @@ test("red now and red in the baseline is compared; the same reason counts as gre
 	assert.deepEqual(h.plan(1).check_runs[1].compared, [{ check: "lint", new_reason: false, why: "same" }]);
 });
 
+test("checks that could not be done are red without a comparison, also one that was red in the baseline", () => {
+	const h = toReview({ checks: ["test", "lint"], baselineRed: ["lint"] });
+	const run: CheckRun = { ...h.plan(1).check_runs[0], results: h.results("p1 merge").map((r) => ({ ...r, ok: false })), compared: [], not_done: "files" };
+	assert.deepEqual(verdict(h.state, run), { green: false, failing: ["test", "lint"], undecided: [], missing: [] });
+	assert.deepEqual(verdict(h.state, { ...run, compared: [{ check: "lint", new_reason: false, why: "" }] }).failing, ["test", "lint"]);
+	const { not_done: _, ...done } = run;
+	assert.deepEqual(verdict(h.state, done).undecided, ["lint"]);
+});
+
 test("every such check is compared before redfix, and a new reason counts as red", () => {
 	const h = toReview({ checks: ["test", "lint", "types"], baselineRed: ["lint", "types"] });
 	h.red["p1 merge"] = ["test", "lint", "types"];
