@@ -4,14 +4,17 @@ import path from "node:path";
 import { test } from "node:test";
 import { newPlan } from "../core/plans.ts";
 import type { Plan, RunState } from "../core/state.ts";
-import { runDir } from "../io/dir.ts";
+import { type RunDir, runDir } from "../io/dir.ts";
 import {
 	behind, branchOf, excludeWorktrees, lacks, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
 } from "../io/git.ts";
-import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
 
 type Open = { branch: string; worktree: string };
-type WithPlans = { repo: string; run: RunState; worktrees: string[]; merge(plan: Pick<Plan, "n" | "slug">, signal?: AbortSignal): ReturnType<typeof mergePlan> };
+type WithPlans = {
+	repo: string; run: RunState; dir: RunDir; worktrees: string[];
+	merge(plan: Pick<Plan, "n" | "slug">, signal?: AbortSignal): ReturnType<typeof mergePlan>;
+};
 
 /** A run in a repository of its own, with an open worktree for the integration branch and for each plan. */
 function withPlans(t: T, ...slugs: string[]): WithPlans {
@@ -22,7 +25,7 @@ function withPlans(t: T, ...slugs: string[]): WithPlans {
 		return { ...plan, status: "running", ...(openPlan(run, plan) as Open) };
 	});
 	const dir = runDir(makeTmp(t));
-	return { repo, run, worktrees: run.plans.map((p) => p.worktree!), merge: (plan, signal) => mergePlan(run, plan, { dir, signal }) };
+	return { repo, run, dir, worktrees: run.plans.map((p) => p.worktree!), merge: (plan, signal) => mergePlan(run, plan, { dir, signal }) };
 }
 
 test("the main branch is origin's, else main, else master", (t) => {
@@ -291,7 +294,7 @@ test("a conflict is undone, also one that a crash left behind", async (t) => {
 
 for (const [name, draft] of [["a clean worktree", {}], ["one with someone's file", { "draft.md": "not committed" }]] as [string, Record<string, string>][])
 	test(`a merge that is aborted while a hook runs leaves nothing of it in ${name}, and is done again`, async (t) => {
-		const { repo, run, worktrees, merge } = withPlans(t, "a", "b");
+		const { repo, run, dir, worktrees, merge } = withPlans(t, "a", "b");
 		const { integration_worktree: demo } = run;
 		const began = path.join(repo, ".git/began");
 		write(repo, { ".git/hooks/pre-merge-commit": `#!/bin/bash\n[ -e ${began} ] && exit 0\ntouch ${began}\nsleep 60\n` });
@@ -304,8 +307,11 @@ for (const [name, draft] of [["a clean worktree", {}], ["one with someone's file
 		const stop = new AbortController();
 		const merging = merge(run.plans[0], stop.signal);
 		while (!fs.existsSync(began)) await new Promise((resolve) => setTimeout(resolve, 10));
+		write(demo, { "mine.txt": "mine" });
+		git(demo, "add", "mine.txt");
 		stop.abort();
 		await assert.rejects(merging, { name: "AbortError" });
+		assert.deepEqual(undone(dir, demo), { "mine.txt": "mine" }); // git has the files that the merge brought
 		assert.deepEqual([git(demo, "rev-parse", "HEAD"), git(demo, "status", "--porcelain")], before);
 		for (const plan of run.plans) assert.ok("commit" in (await merge(plan)));
 		assert.equal(git(demo, "status", "--porcelain"), before[1]);

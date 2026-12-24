@@ -13,7 +13,7 @@ import { type RunDir, writeAtomic } from "./dir.ts";
 import { branchOf, branchRef, changedFiles, git, leftByGit, mergePlan, notCommitted, openPlan, removePlan, tipOf } from "./git.ts";
 import { cleanUp, mergeMain, syncMain } from "./integrate.ts";
 import { laneEnv } from "./launch.ts";
-import { treeOf } from "./tree.ts";
+import { treeOf, undoneIn } from "./tree.ts";
 
 export type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
 type Result =
@@ -55,6 +55,14 @@ export async function doWork(work: RepoWork, at: WorkContext): Promise<WorkEvent
 	} catch (e) {
 		at.signal?.throwIfAborted();
 		return failed(work, (e as Error).message, at);
+	} finally {
+		// From the disk: a host that died or was stopped could not say it. The same text each time, because the run keeps a warning once.
+		for (const folder of undoneIn(at.dir.verify)) {
+			at.warn(
+				`Files changed in ${path.basename(folder)} while a command of the run worked there, and the run undid that. ` +
+					`If a change was yours, its copy is in ${folder}`,
+			);
+		}
 	}
 }
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -8,8 +8,8 @@ import { type Place, runBaseline, runChecks } from "../io/checks.ts";
 import type { Running } from "../io/command.ts";
 import { runDir, writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
-import { touches, treeOf } from "../io/tree.ts";
-import { commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+import { putBack, touches, treeOf } from "../io/tree.ts";
+import { commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
 
 const check = (name: string, command: string, x: Partial<Check> = {}): Check => ({
 	name, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1, ...x,
@@ -127,6 +127,78 @@ test("what a command changes in a clean worktree is put back, and its result is 
 	for (let i = 0; i < 2; i++) assert.equal((await run(check("test", command)))[0].ok, true);
 	assert.deepEqual([count(), git(worktree, "status", "--porcelain")], [1, ""]);
 	assert.ok(fs.existsSync(path.join(worktree, "node_modules/y")));
+});
+
+test("what someone saves while a check runs is copied before it goes", async (t) => {
+	const { worktree, place, run } = setUp(t);
+	const tmp = makeTmp(t);
+	const [runs, saved] = [path.join(tmp, "runs"), path.join(tmp, "saved")];
+	const running = run(check("test", `touch ${runs}; until [ -e ${saved} ]; do sleep 0.05; done`));
+	while (!fs.existsSync(runs)) await new Promise((resolve) => setTimeout(resolve, 10));
+	write(worktree, { "a.txt": "edited", "new/b.txt": "b", "staged.txt": "s" });
+	git(worktree, "add", "staged.txt");
+	fs.writeFileSync(saved, "");
+	assert.equal((await running)[0].ok, true);
+	assert.equal(git(worktree, "status", "--porcelain"), "");
+	assert.deepEqual(undone(place.dir, worktree), { "a.txt": "edited", "new/b.txt": "b", "staged.txt": "s" });
+});
+
+test("each time has copies of its own, and a command that writes nothing leaves none", async (t) => {
+	const { worktree, place, run } = setUp(t);
+	const root = path.join(place.dir.verify, "undone");
+	await run(check("test", "true"), check("lint", "rm a.txt; exit 1")); // git has a file that is only gone
+	assert.deepEqual([fs.existsSync(root), git(worktree, "status", "--porcelain")], [false, ""]);
+	await run(check("one", "echo 1 > a.txt"), check("two", "echo 2 > a.txt"));
+	const own = path.join(root, path.basename(worktree));
+	assert.deepEqual(fs.readdirSync(own).sort().map((time) => fs.readFileSync(path.join(own, time, "a.txt"), "utf8")), ["1\n", "2\n"]);
+});
+
+test("whatever git undoes has a copy: odd names, links and repositories, but no pipe", (t) => {
+	const { worktree, place } = setUp(t);
+	commit(worktree, { ".gitignore": "ignored\n", "模 ä.txt": "n" });
+	write(worktree, { "模 ä.txt": "e", "two\nlines.txt": "l", "new/ignored": "i", "new/c.txt": "c" });
+	fs.symlinkSync("/no/such", path.join(worktree, "link"));
+	execFileSync("git", ["init", "-q", path.join(worktree, "own")]);
+	write(worktree, { "own/d.txt": "d" });
+	fs.symlinkSync("/no/such", path.join(worktree, "own/link"));
+	execFileSync("mkfifo", [path.join(worktree, "own/pipe")]);
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	const copies = Object.entries(undone(place.dir, worktree)).filter(([name]) => !name.startsWith("own/.git/"));
+	assert.deepEqual(Object.fromEntries(copies), {
+		"模 ä.txt": "e", "two\nlines.txt": "l", "new/c.txt": "c", link: "/no/such", "own/d.txt": "d", "own/link": "/no/such",
+	});
+	assert.equal(git(worktree, "status", "--porcelain"), "");
+});
+
+test("what took the place of a tracked file or folder has a copy, and so has a repository that is staged", (t) => {
+	const { worktree, place } = setUp(t);
+	const elsewhere = makeTmp(t);
+	write(elsewhere, { "f.txt": "not in the worktree" });
+	fs.symlinkSync("/no/such", path.join(worktree, "link"));
+	commit(worktree, { "linked/f.txt": "f", "file/f.txt": "f" });
+	for (const folder of ["linked", "file"]) fs.rmSync(path.join(worktree, folder), { recursive: true });
+	fs.symlinkSync(elsewhere, path.join(worktree, "linked"));
+	write(worktree, { file: "a file now" });
+	git(worktree, "rm", "-q", "--cached", "link"); // two entries of git status, one path
+	const own = path.join(worktree, "own");
+	execFileSync("git", ["clone", "-q", worktree, own], { stdio: "pipe" });
+	write(own, { "d.txt": "d" });
+	git(worktree, "add", "own"); // `reset` and `clean` delete it: HEAD does not have it
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	const copies = Object.entries(undone(place.dir, worktree)).filter(([name]) => !name.startsWith("own/.git/"));
+	assert.deepEqual(Object.fromEntries(copies), {
+		linked: elsewhere, file: "a file now", link: "/no/such", "own/d.txt": "d",
+		"own/a.txt": "a\n", "own/link": "/no/such", "own/linked/f.txt": "f", "own/file/f.txt": "f",
+	});
+	assert.deepEqual([git(worktree, "status", "--porcelain"), fs.existsSync(own), fs.readdirSync(elsewhere)], ["", false, ["f.txt"]]);
+});
+
+test("what cannot be copied is not undone", (t) => {
+	const { worktree, place } = setUp(t);
+	write(worktree, { "a.txt": "edited", "secret.txt": "s" });
+	fs.chmodSync(path.join(worktree, "secret.txt"), 0);
+	assert.throws(() => putBack(worktree, true, { logs: place.dir.verify, brings: [] }), /secret\.txt/);
+	assert.equal(git(worktree, "status", "--porcelain"), "M a.txt\n?? secret.txt");
 });
 
 test("a check that is aborted puts back what it changed", async (t) => {

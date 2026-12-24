@@ -10,7 +10,7 @@ import { runDir } from "../io/dir.ts";
 import { mergePlan, openIntegration, openPlan, removePlan } from "../io/git.ts";
 import { beforeMerge, cleanUp, mergeMain, syncMain } from "../io/integrate.ts";
 import { doWork, type RepoWork, type WorkContext } from "../io/work.ts";
-import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
 import { until } from "./sim.ts";
 
 const anOrder = (d: number): Delivery => ({ d, moved: null, conflict: null, steps: [], checks: null, result: null });
@@ -570,7 +570,9 @@ test("only the commit that was checked is merged", async (t) => {
 });
 
 test("what a check of a host that died has changed is put back, and refuses nothing", async (t) => {
-	const { run, demo, go, dir } = await ended(t);
+	const { run, demo, go, dir, at } = await ended(t);
+	const warnings: string[] = [];
+	at.warn = (text) => warnings.push(text);
 	const began = path.join(makeTmp(t), "began");
 	const checks = (command: string): Check[] => [{ name: "test", source: "AGENTS.md", at: ["plan"], paths: [], command, fresh: false, timeout_min: 1 }];
 	run.setup!.checks = checks(`echo x > a.txt; touch ${began}; sleep 60`);
@@ -591,6 +593,7 @@ test("what a check of a host that died has changed is put back, and refuses noth
 	const checked = await go(verifying);
 	assert.ok(checked.type === "checked", reason(checked));
 	assert.deepEqual([checked.results.map((r) => r.ok), look(demo).status], [[true], ""]);
+	assert.deepEqual([warnings.length, undone(dir, demo)], [1, { "a.txt": "x\n" }]);
 });
 
 test("the checks for the main branch are all commands, and the prompts for a plan when there is something that no plan's checks saw", async (t) => {
