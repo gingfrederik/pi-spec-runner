@@ -680,13 +680,21 @@ for (const [name, set, why] of [
 		assert.deepEqual(see(), before);
 	});
 
-test("the unfinished merge of a session that died is dropped, and the conflict is told again", async (t) => {
-	const { repo, demo, go } = await ended(t);
-	commit(repo, { "a.txt": "owner" });
-	assert.throws(() => git(demo, "merge", "-q", "main"));
-	assert.equal((await go(syncing)).type, "sync_conflict");
-	assert.equal(look(demo).status, "");
-});
+for (const [whose, resolved] of [["of a session that died", false], ["that the owner resolved and did not commit", true]] as [string, boolean][])
+	test(`the merge ${whose} is dropped with a copy that the report names, and the conflict is told again`, async (t) => {
+		const { repo, dir, at, demo, go } = await ended(t);
+		const warnings: string[] = [];
+		at.warn = (text) => warnings.push(text);
+		commit(repo, { "a.txt": "owner" });
+		assert.throws(() => git(demo, "merge", "-q", "main"));
+		if (resolved) write(demo, { "a.txt": "both" });
+		if (resolved) git(demo, "add", "a.txt");
+		const text = read(demo, "a.txt");
+		assert.equal((await go(syncing)).type, "sync_conflict");
+		assert.deepEqual([look(demo).status, undone(dir, demo)], ["", { "a.txt": text }]);
+		assert.equal(warnings.length, 1);
+		assert.match(warnings[0], /a merge there was not finished.*verify\/undone\/demo$/);
+	});
 
 test("whatever goes wrong in a delivery's work, it is refused with the reason", async (t) => {
 	const { repo, run, go } = await ended(t);

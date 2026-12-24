@@ -57,7 +57,8 @@ async function runCheck(check: CommandCheck, limit_min: number, place: Place): P
 
 	const log = path.join(dir.verify, `${key}-${randomUUID().slice(0, 8)}.log`); // a new one each time: two red logs get compared
 	const run = await runCommand(check.command, { cwd: worktree, env, log, limit_min, put_back: put_back && tree !== null, signal });
-	// The content can have changed while the command ran.
+	// The content can have changed while the command ran, by a commit or where nothing is put back. An edit that was put back
+	// goes unnoticed, also when it made the check green: git cannot tell it from what the command wrote.
 	if (run.ok && tree && !check.fresh && treeOf(worktree) === tree) {
 		writeJson(file, { check: check.name, command: check.command, tree, log, limit_min, at: new Date().toISOString() } satisfies Stored);
 	}

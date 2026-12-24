@@ -226,6 +226,20 @@ test("a file that only a changed .gitignore ignored has a copy, too", (t) => {
 	assert.deepEqual(fs.readdirSync(worktree).sort(), [".git", ".gitignore", "a.txt", "ignored"]);
 });
 
+for (const what of [true, "staged"] as const)
+	test(`an edit in a submodule stays, also when git is set to go into submodules (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
+		const { worktree, place } = setUp(t);
+		const other = makeRepo(t);
+		git(worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", other, "sub");
+		commit(worktree, {});
+		git(worktree, "config", "submodule.recurse", "true");
+		write(worktree, { "sub/a.txt": "mine", "a.txt": "edited" });
+		git(worktree, "add", "a.txt");
+		putBack(worktree, what, { logs: place.dir.verify, brings: [] });
+		assert.deepEqual(undone(place.dir, worktree), { "a.txt": "edited" });
+		assert.deepEqual([git(worktree, "status", "--porcelain"), fs.readFileSync(path.join(worktree, "sub/a.txt"), "utf8")], ["M sub", "mine"]);
+	});
+
 test("what cannot be copied is not undone", (t) => {
 	const { worktree, place } = setUp(t);
 	write(worktree, { "a.txt": "edited", "secret.txt": "s" });

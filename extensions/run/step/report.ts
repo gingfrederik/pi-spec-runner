@@ -98,6 +98,7 @@ export function checkReport(sent: Draft, at: StepPlace): { report: Draft; proble
 		const them = named(byFolder(left).map((change) => change.trim()));
 		report.decisions.push(`Changed in the worktree meanwhile, by the step's word not by it: ${them}`); // the owner's report has no notes
 	}
+	if (back.size) report.decisions.push(`Committed in the worktree meanwhile and taken back: ${named(changes.filter((change) => back.has(change)))}`);
 	if (draft.status === "done") {
 		if (at.subagents.length) {
 			const names = at.subagents.map((folder) => path.basename(folder)).join(", ");
@@ -150,7 +151,10 @@ function commitsSince(worktree: string, head: string): Commit[] {
 	});
 }
 
-/** The lines of the commits that the step was told about and that are reverted, and of their reverts: together they change nothing. */
+/**
+ * The lines of the commits that the step was told about and that are reverted, and of their reverts. By git's message
+ * together they change nothing, but the revert can have more in it, or take back somebody else's commit.
+ */
 function takenBack(commits: Commit[], told: Set<string>): Set<string> {
 	const back = new Set<string>();
 	// The newest first: a revert that is itself reverted takes nothing back.

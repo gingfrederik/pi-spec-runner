@@ -208,7 +208,7 @@ test("a step that took back its own change is not asked again about the owner's"
 	const { problems, told } = checkReport(sent, place);
 	assert.deepEqual([problems, told], [[], [" M a.txt"]]);
 });
-test("a commit that the step took back is no change, until somebody brings it back", (t) => {
+test("a commit that the step took back is asked about no more, but the report names it, until somebody brings it back", (t) => {
 	const repo = makeRepo(t);
 	const place = at(repo, "review");
 	const sent = aDraft({ findings: [] });
@@ -218,15 +218,20 @@ test("a commit that the step took back is no change, until somebody brings it ba
 	const first = checkReport(sent, place);
 	assert.match(first.problems.join("\n"), new RegExp(`\ncommit ${back} .*\ncommit ${own} own / mine\n`)); // the owner's can have been taken back, too
 	const only_own = [`commit ${own} own / mine`]; // told before it took the commit back
+	const line = (hash: string) => git(repo, "log", "-1", "--format=commit %H %s", hash);
+	const taken = (...lines: string[]) => `Committed in the worktree meanwhile and taken back: ${lines.join(", ")}`;
 	for (const told of [first.told, only_own]) {
 		const { report, problems } = checkReport(sent, { ...place, told });
-		assert.deepEqual([problems, report], [[], sent]);
+		// It can have been the owner's, and the revert can have more in it.
+		assert.deepEqual([problems, report], [[], { ...sent, decisions: [taken(line(back), line(own))] }]);
 	}
 
 	const again = revert(back);
 	refuses(sent, { ...place, told: only_own }, new RegExp(`:\\ncommit ${again} .*\\nSomebody else`));
 	const { problems, report } = checkReport(sent, { ...place, told: first.told });
-	assert.deepEqual([problems, report.decisions], [[], [`Changed in the worktree meanwhile, by the step's word not by it: ${only_own}`]]);
+	assert.deepEqual([problems, report.decisions], [
+		[], [`Changed in the worktree meanwhile, by the step's word not by it: ${only_own}`, taken(line(again), line(back))],
+	]);
 });
 test("of many changes the step is told the folders, and each file on its own that is in none", (t) => {
 	const repo = makeRepo(t);

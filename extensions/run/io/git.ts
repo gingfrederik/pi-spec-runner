@@ -12,7 +12,7 @@ import type { At } from "../core/protocol.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
-import { treeOf } from "./tree.ts";
+import { hasMerge, putBack, treeOf } from "./tree.ts";
 
 type PlanId = Pick<Plan, "n" | "slug">;
 
@@ -239,7 +239,10 @@ export async function readyToMerge({ integration_worktree: at, slug }: RunInfo, 
 	await endLeftovers(dir.verify, at, true); // a merge that outlived its host, or the install after one
 	const on = git(at, "branch", "--show-current");
 	if (on !== slug) return `the integration worktree ${at} is on ${on || "no branch"}, not on ${slug}`;
-	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
+	if (!hasMerge(at)) return null;
+	if (lockOf(at)) return `the index of ${at} is locked, and a merge there is not finished`;
+	// Not the run's own, which ended above. It can be the owner's, with the conflicts resolved: so no file counts as one that it brought.
+	putBack(at, "staged", { logs: dir.verify, brings: [] });
 	return null;
 }
 

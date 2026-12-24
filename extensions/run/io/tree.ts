@@ -80,16 +80,29 @@ export function putBack(worktree: string, what: true | "staged", { logs, brings 
 	// git has what a merge brought. Accepted: an edit of such a file, saved during a merge that then fails, has no copy.
 	const brought = new Set(brings.flatMap((commit) => broughtBy(worktree, commit)));
 	copyChanges(worktree, what, brought, folder);
-	if (what === "staged") return void git(worktree, "reset", "-q", "--merge"); // also ends a merge
-	git(worktree, "reset", "-q", "--hard");
+	const undo = (...args: string[]) => git(worktree, "-c", "submodule.recurse=false", ...args); // else git resets what is in submodules, too
+	if (what === "staged") {
+		// Both end a merge. Only `--abort` brings back what git had put aside for one, and it knows of none while a hook runs before the commit.
+		return void (hasMerge(worktree) ? undo("merge", "--abort") : undo("reset", "-q", "--merge"));
+	}
+	undo("reset", "-q", "--hard");
 	copyChanges(worktree, what, brought, folder); // the old .gitignore is back: what only the changed one ignored goes now, too
 	git(worktree, "clean", "-ffdq"); // twice "f": also a git repository that a command made
 }
 
-/** The files that a merge of the commit changes, by the names that they get in the worktree. None after the merge. */
+/** A merge is not finished there. */
+export function hasMerge(worktree: string): boolean {
+	return fs.existsSync(git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"));
+}
+
+/**
+ * The files that a merge of the commit changes, by the names that they get in the worktree. None after the merge.
+ * With the conflicts: where git keeps our version of a file, it does not differ from HEAD.
+ */
 function broughtBy(worktree: string, commit: string): string[] {
 	try {
-		return entries(worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD", triedMerge(worktree, commit).tree);
+		const { tree, conflicts } = triedMerge(worktree, commit);
+		return [...conflicts, ...entries(worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD", tree)];
 	} catch {
 		return []; // git does not merge the two, so nothing came from there
 	}
@@ -107,7 +120,7 @@ function copyChanges(worktree: string, what: true | "staged", brought: Set<strin
 		const [from, to] = [path.join(root, name), path.join(folder, name)];
 		const stats = statsOf(from);
 		if (!stats || !canCopy(stats)) continue; // git has a file that is gone
-		// git leaves a submodule's content alone. But a folder in the place of a file (T, D) goes with everything in it, and
+		// `putBack` leaves a submodule's content alone. But a folder in the place of a file (T, D) goes with everything in it, and
 		// `clean` removes a repository that HEAD does not have, also when it is staged.
 		if (stats.isDirectory() && !(what === true ? /[?ATD]/ : /[TD]/).test(state)) continue;
 		if (fs.lstatSync(to, { throwIfNoEntry: false })) continue;

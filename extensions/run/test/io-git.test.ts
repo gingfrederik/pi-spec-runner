@@ -295,16 +295,48 @@ test("a conflict is undone, also one that a crash left behind", async (t) => {
 test("a merge that fails leaves no copy of what it brought, also where git gave it another name", async (t) => {
 	const { run, dir, worktrees: [worktree], merge } = withPlans(t, "a");
 	const { integration_worktree: demo } = run;
-	commit(demo, { "old.txt": "1\n2\n3\n4\n5\n", "file.txt": "f" });
+	const lines = (n: number) => Array.from({ length: n }, (_, i) => `${i}\n`).join("");
+	commit(demo, {
+		"old.txt": "1\n2\n3\n4\n5\n", "file.txt": "f", "deleted.txt": "d", "lock.bin": "l", "ours.txt": lines(9), ".gitattributes": "*.bin -merge\n",
+	});
 	git(worktree, "merge", "-q", "demo");
 	git(demo, "mv", "old.txt", "new.txt");
-	commit(demo, { "a.txt": "integration", "thing/x.txt": "x" });
-	fs.rmSync(path.join(worktree, "file.txt"));
+	git(demo, "mv", "ours.txt", "renamed.txt");
+	// Of the last three git keeps our version, so that they do not differ from HEAD.
+	commit(demo, { "a.txt": "integration", "thing/x.txt": "x", "deleted.txt": "changed", "lock.bin": "ours" });
+	for (const name of ["file.txt", "deleted.txt", "ours.txt"]) fs.rmSync(path.join(worktree, name));
 	write(worktree, { "file.txt/now": "a folder" });
-	commit(worktree, { "a.txt": "plan", "old.txt": "1\n2\n3\n4\n5\n6\n", thing: "in the way of a folder" });
+	commit(worktree, { "a.txt": "plan", "old.txt": "1\n2\n3\n4\n5\n6\n", "lock.bin": "theirs", thing: "in the way of a folder" });
 	const result = await merge(run.plans[0]);
 	assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
 	assert.deepEqual([undone(dir, demo), git(demo, "status", "--porcelain")], [{}, ""]);
+});
+
+test("a merge that somebody did not finish in the integration worktree has a copy before the run ends it", async (t) => {
+	const { run, dir, worktrees: [worktree], merge } = withPlans(t, "a");
+	const { integration_worktree: demo } = run;
+	commit(demo, { "o.txt": "o" });
+	git(demo, "switch", "-q", "-c", "side", "HEAD~1");
+	commit(demo, { "a.txt": "side", "side.txt": "s" });
+	git(demo, "switch", "-q", "demo");
+	const head = commit(demo, { "a.txt": "integration" });
+	commit(worktree, { "b.txt": "b" });
+	write(demo, { "o.txt": "edited before" });
+	git(demo, "config", "merge.autoStash", "true");
+	assert.throws(() => git(demo, "merge", "side"));
+	write(demo, { "a.txt": "both", "extra.txt": "x" });
+	git(demo, "add", "-A");
+
+	const lock = git(demo, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+	fs.writeFileSync(lock, ""); // another git may still be at work on that merge
+	assert.deepEqual(await merge(run.plans[0]), { reason: `the index of ${demo} is locked, and a merge there is not finished` });
+	assert.deepEqual([fs.existsSync(lock), undone(dir, demo), git(demo, "rev-parse", "HEAD")], [true, {}, head]);
+	fs.rmSync(lock);
+
+	assert.ok("commit" in (await merge(run.plans[0])));
+	assert.deepEqual(undone(dir, demo), { "a.txt": "both", "extra.txt": "x", "side.txt": "s" });
+	assert.throws(() => git(demo, "rev-parse", "--verify", "side.txt"));
+	assert.deepEqual([git(demo, "status", "--porcelain"), git(demo, "stash", "list")], ["M o.txt", ""]); // what git had put aside is back
 });
 
 for (const [name, draft] of [["a clean worktree", {}], ["one with someone's file", { "draft.md": "not committed" }]] as [string, Record<string, string>][])

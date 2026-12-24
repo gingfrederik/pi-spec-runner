@@ -59,8 +59,8 @@ export async function doWork(work: RepoWork, at: WorkContext): Promise<WorkEvent
 		// From the disk: a host that died or was stopped could not say it. The same text each time, because the run keeps a warning once.
 		for (const folder of undoneIn(at.dir.verify)) {
 			at.warn(
-				`Files changed in ${path.basename(folder)} while a command of the run worked there, and the run undoes such changes. ` +
-					`If one of yours is gone, its copy is in ${folder}`,
+				`Files changed in ${path.basename(folder)} while a command of the run worked there, or a merge there was not finished. ` +
+					`The run undoes such changes. If one of yours is gone, its copy is in ${folder}`,
 			);
 		}
 	}
