@@ -10,7 +10,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
-import { branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mendHalfRemoved, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
+import { branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mendHalfRemoved, mergeHere, named, NOT_COMMITTED, orNothing, readyToMerge, readyToRemove, removePlan } from "./git.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
 
@@ -41,8 +41,11 @@ export async function syncMain(
 	return reason ? { reason } : { moved };
 }
 
-/** Moves the main branch to a merge commit with the content of the integration branch. Safe to repeat. */
-export function mergeMain(run: RunState): { commit: string } | { reason: string } {
+/**
+ * Moves the main branch to a merge commit with the content of the integration branch. Safe to repeat.
+ * `busy`: only another git command, which may still be running, was in the way, and nothing was tried.
+ */
+export function mergeMain(run: RunState): { commit: string } | { reason: string; busy?: true } {
 	const { main_checkout: repo, main_branch, slug } = run;
 	const lost = lostWork(run);
 	if (lost) return { reason: lost };
@@ -61,8 +64,8 @@ export function mergeMain(run: RunState): { commit: string } | { reason: string 
 	const lock = checkout && lockOf(checkout);
 	if (lock) {
 		// Also the merge of a host that died: it goes on, and still moves the main branch.
-		const busy = `a merge or another git command may still be running in ${checkout} (${lock})`;
-		return { reason: `${busy}: order the merge again when it has ended. When no git runs there, remove that file first` };
+		const running = `a merge or another git command may still be running in ${checkout} (${lock})`;
+		return { reason: `${running}: order the merge again when it has ended. When no git runs there, remove that file first`, busy: true };
 	}
 
 	const commit = git(repo, "commit-tree", "-p", main, "-p", tip, "-m", `Merge ${slug}`, `${tip}^{tree}`);
@@ -106,11 +109,8 @@ function removeIntegration(run: RunState): string | null {
 		}
 		if (worktree.branch !== slug) return stays(`the worktree is on ${worktree.branch ?? "no branch"}`);
 		mendHalfRemoved(repo, root);
-		// git asks the owner's settings whether files that are not committed count.
-		const changes = fs.existsSync(root) ? runGit(["-C", root, "status", "--porcelain", "--untracked-files=normal"]).split("\n").filter(Boolean) : [];
-		// Files that are only missing are committed: a git that died while it removed the worktree had begun with them.
-		if (changes.some((line) => !line.startsWith(" D "))) return stays("the worktree has files that are not committed");
-		const { branchError } = removeWorktree({ root, branch: slug, mainRoot: repo, baseSha, managed: true }, changes.length > 0);
+		if (!readyToRemove(root)) return stays(NOT_COMMITTED);
+		const { branchError } = removeWorktree({ root, branch: slug, mainRoot: repo, baseSha, managed: true }, false);
 		return branchError ? `the integration branch ${slug} is still there: ${branchError}` : null;
 	} catch (e) {
 		return stays((e as Error).message);

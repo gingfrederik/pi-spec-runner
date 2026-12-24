@@ -362,6 +362,7 @@ test("a git command that may still be at work in the owner's checkout refuses th
 	const main = tip(repo);
 	assert.deepEqual(mergeMain(run), {
 		reason: `a merge or another git command may still be running in ${repo} (${lock}): order the merge again when it has ended. When no git runs there, remove that file first`,
+		busy: true,
 	});
 	assert.deepEqual([tip(repo), read(repo, "a.txt"), fs.existsSync(lock)], [main, "a\n", true]);
 	fs.rmSync(lock);
@@ -447,13 +448,45 @@ for (const [name, end] of [
 		assert.deepEqual([fs.existsSync(demo), read(repo, "c.txt")], [false, "mine"]);
 	});
 
-test("someone's file in what a killed clean-up left of the integration worktree stays there", async (t) => {
+test("someone's file in what a killed clean-up left of a worktree stays there", async (t) => {
+	const { repo, run, demo } = await ended(t);
+	const plan = run.plans[0].worktree!;
+	mergeMain(run);
+	for (const worktree of [demo, plan]) {
+		halfRemoved(worktree, ".git", "a.txt");
+		write(worktree, { "draft.md": "mine" });
+	}
+	for (const time of ["first", "second"]) {
+		const stayed = cleanUp(run);
+		assert.deepEqual(stayed.map((text) => /files that are not committed/.test(text)), [true, true], `${time}: ${stayed.join("\n")}`);
+	}
+	assert.deepEqual([read(demo, "draft.md"), read(plan, "draft.md"), branches(repo)], ["mine", "mine", ["demo", "demo-1-core", "main"]]);
+});
+
+test("a file that someone writes while a half removed integration worktree is removed stays there", async (t) => {
 	const { repo, run, demo } = await ended(t);
 	mergeMain(run);
+	halfRemoved(demo, "a.txt");
+	// git runs it while it looks for changes; the first look is the host's own, and the file comes after it.
+	const [hook, looked] = [path.join(makeTmp(t), "hook"), path.join(makeTmp(t), "looked")];
+	fs.writeFileSync(hook, `#!/bin/bash\n[ -e '${looked}' ] && echo mine > '${demo}/draft.md'\ntouch '${looked}'\nprintf 'token\\0/\\0'\n`, { mode: 0o755 });
+	git(repo, "config", "core.fsmonitor", hook);
+	const stayed = cleanUp(run);
+	assert.equal(stayed.length, 1);
+	assert.equal(read(demo, "draft.md"), "mine\n");
+});
+
+test("a clean-up that ended half way is finished without a change to the worktrees of others", async (t) => {
+	const { repo, run, demo } = await ended(t);
+	const original = makeRepo(t);
+	const theirs = path.join(makeTmp(t), "theirs");
+	git(original, "worktree", "add", "-q", "-b", "theirs", theirs);
+	const pointer = read(theirs, ".git");
+	// As after `cp -R original repo`: the copy's record names the worktree of the original.
+	fs.cpSync(path.join(original, ".git/worktrees/theirs"), path.join(repo, ".git/worktrees/theirs"), { recursive: true });
+	mergeMain(run);
 	halfRemoved(demo, ".git", "a.txt");
-	write(demo, { "draft.md": "mine" });
-	assert.match(cleanUp(run).join(), /files that are not committed/);
-	assert.deepEqual([read(demo, "draft.md"), branches(repo)], ["mine", ["demo", "main"]]);
+	assert.deepEqual([cleanUp(run), fs.existsSync(demo), read(theirs, ".git")], [[], false, pointer]);
 });
 
 // As works of the run

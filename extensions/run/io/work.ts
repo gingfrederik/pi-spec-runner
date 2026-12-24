@@ -113,7 +113,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		}
 		case "merge_main": {
 			const merged = mergeMain(run);
-			if ("reason" in merged) return failed(work, merged.reason, at);
+			if ("reason" in merged) return { type: "refused", ...merged };
 			return { type: "delivered", commit: merged.commit, stayed: cleanUp(run) };
 		}
 	}

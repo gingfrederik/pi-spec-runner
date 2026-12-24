@@ -497,13 +497,16 @@ export class RunHost {
 		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn: (text) => this.warn(text) });
 	}
 
-	/** After a crash git of the host before may still be at work on it, or may have left something that goes in a moment. */
+	/**
+	 * After a crash git of the host before may still be at work on it, or may have left something that goes in a moment.
+	 * Any other refusal of a merge stands: a second one would hide its reason, which names the files that it changed.
+	 */
 	private async workOnAgain(work: Extract<Work, { do: "start_plan" | "merge_main" }>): Promise<Unsent> {
 		for (let more = this.inherited.delete(workKey(work)) ? MORE_TRIES : 0; ; more--) {
 			const begun = performance.now();
 			const event = await this.workOn(work);
-			const failed = event.type === "refused" || (event.type === "start_failed" && !event.leftover);
-			if (!failed || !more || performance.now() - begun >= FAILS_FAST_MS) return event;
+			const again = (event.type === "refused" && event.busy) || (event.type === "start_failed" && !event.leftover);
+			if (!again || !more || performance.now() - begun >= FAILS_FAST_MS) return event;
 			await pause(this.options.retry_ms ?? 10_000, undefined, { signal: this.end.signal });
 		}
 	}

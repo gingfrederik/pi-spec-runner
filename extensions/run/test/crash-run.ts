@@ -69,25 +69,37 @@ const RUNS = {
 
 const stepsOf = (steps: Step[]) => steps.map((s) => [s.name, s.report?.status, s.reopened]);
 const checksOf = (run: CheckRun | null) =>
-	run && [run.stage, run.after, run.prompts, run.results.map((r) => [r.check, r.ok, r.step])];
+	run && [run.stage, run.after, run.prompts, run.compared, run.results.map((r) => [r.check, r.ok, r.step])];
 const deliveryOf = ({ moved, conflict, steps, checks, result }: Delivery) =>
 	[moved, conflict, stepsOf(steps), checksOf(checks), result && "commit" in result ? { stayed: result.stayed } : result];
 const lines = (repo: string, ...args: string[]) => git(repo, ...args).split("\n");
 
+/** The report without what no two runs have in common: paths, commits, times and durations. */
+const reportOf = (text: string) =>
+	text
+		.replace(/(?<=[\s`(])\/[^\s`)]+\/[^\s`)]+/g, "<path>")
+		.replace(/\b[0-9a-f]{40}\b/g, "<commit>")
+		.replace(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/g, "<time>")
+		.replace(/(\d+ h )?\d+ min\b/g, "<duration>");
+
+/** An event's type, and the step or plan that it is about. */
+const named = (e: RunEvent) => [e.type, "step" in e ? e.step : "plan" in e ? e.plan : ""].join(" ").trim();
+
 /** What must be the same whenever the host was stopped: no times, ids, handles, commits and logs. */
-function essence({ run, sim, repo }: Awaited<ReturnType<typeof simulate>>) {
+function essence({ run, sim, repo, report }: Awaited<ReturnType<typeof simulate>>) {
 	const demo = run.deliveries.length ? "main^2" : "demo"; // that merge removes the branch
 	return {
 		outcome: outcome(run),
 		plans: run.plans.map((p) => [
 			p.slug, p.status, stepsOf(p.steps), p.findings.map((f) => [f.id, f.by, f.answer?.result, f.rechecked]), p.check_runs.map(checksOf),
 		]),
-		audits: run.audits.map((a) => [a.g, a.gaps, a.gap_plan, stepsOf(a.steps), checksOf(a.checks)]),
+		audits: run.audits.map((a) => [a.g, a.gaps, a.gap_plan, a.closed, a.incomplete, stepsOf(a.steps), checksOf(a.checks)]),
 		orders: run.resumed.map(({ by, text }) => [by, text]),
 		deliveries: run.deliveries.map(deliveryOf),
 		warnings: run.warnings,
 		choices: run.choices,
 		doing: run.doing,
+		report: reportOf(report),
 		opened: sim.opened,
 		merges: lines(repo, "log", "--first-parent", "--merges", "--reverse", "--format=%s", demo),
 		files: lines(repo, "ls-tree", "-r", "--name-only", demo),
@@ -101,7 +113,7 @@ function essence({ run, sim, repo }: Awaited<ReturnType<typeof simulate>>) {
 
 export type RunName = keyof typeof RUNS;
 type Asked = { name: RunName } & Pick<Simulated, "stop_after" | "stop_in" | "then">;
-type Told = { essence: ReturnType<typeof essence>; events: RunEvent["type"][] };
+type Told = { essence: ReturnType<typeof essence>; events: string[] };
 
 /** Rejects with what went wrong in the thread. */
 export async function runInThread(name: RunName, stop: Omit<Asked, "name"> = {}): Promise<Told> {
@@ -115,7 +127,7 @@ if (!isMainThread) {
 	const ends: (() => unknown)[] = [];
 	try {
 		const all = await simulate({ after: (fn) => void ends.push(fn) }, { ...RUNS[name], ...stop });
-		parentPort!.postMessage({ essence: essence(all), events: all.events.map((e) => e.type) } satisfies Told);
+		parentPort!.postMessage({ essence: essence(all), events: all.events.map(named) } satisfies Told);
 	} finally {
 		for (const end of ends) await end();
 	}

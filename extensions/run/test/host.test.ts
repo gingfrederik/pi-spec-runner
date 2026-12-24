@@ -500,10 +500,15 @@ function mergingMain(t: T, retry_ms: number) {
 }
 
 test("a merge into the main branch that git of the host before was still doing is waited for", async (t) => {
-	const s = mergingMain(t, 100);
+	const s = mergingMain(t, 1);
 	const lock = path.join(s.repo, ".git/index.lock");
 	fs.writeFileSync(lock, "");
-	setTimeout(() => fs.rmSync(lock), 150);
+	const workOn = s.host["workOn"].bind(s.host);
+	s.host["workOn"] = async (work) => {
+		const event = await workOn(work);
+		fs.rmSync(lock, { force: true }); // that git ends after the first try
+		return event;
+	};
 	s.host.start();
 	await until(() => s.host.state.deliveries[0].result !== null, "the end of the merge");
 	const { result } = s.host.state.deliveries[0];
@@ -511,9 +516,12 @@ test("a merge into the main branch that git of the host before was still doing i
 	assert.deepEqual([result.commit, fs.readFileSync(path.join(s.repo, "a.txt"), "utf8")], [git(s.repo, "rev-parse", "main"), "run"]);
 });
 
-test("a merge into the main branch is tried again only when the host before had begun it", async (t) => {
+for (const [name, file, first] of [
+	["that git's lock refuses is tried again only when the host before had begun it", ".git/index.lock", 6],
+	["that the owner's own file refuses is not tried again", "a.txt", 1],
+] as const) test(`a merge into the main branch ${name}`, async (t) => {
 	const s = mergingMain(t, 1);
-	write(s.repo, { "a.txt": "mine" });
+	write(s.repo, { [file]: "mine" });
 	const workOn = s.host["workOn"].bind(s.host);
 	let tries = 0;
 	s.host["workOn"] = (work) => {
@@ -522,11 +530,11 @@ test("a merge into the main branch is tried again only when the host before had 
 	};
 	s.host.start();
 	await until(() => s.host.state.ended !== null, "the refusal");
-	assert.equal(tries, 6);
+	assert.equal(tries, first);
 	s.host.ownerSpoke();
 	assert.deepEqual(s.host.order({ do: "integrate" }), []);
 	await until(() => s.host.state.ended !== null, "the next refusal");
-	assert.equal(tries, 7);
+	assert.equal(tries, first + 1);
 });
 
 const halted = (status: "blocked" | "merged", findings: null | []): Partial<RunState> => ({
