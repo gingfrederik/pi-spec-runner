@@ -1,6 +1,7 @@
 /** The ledger of a plan's findings, and the review rounds that it brings. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { toRecheck } from "../core/plans.ts";
 import { blockers, draft, Host } from "./host.ts";
 
 /** Plan 1 with its execute step running. */
@@ -46,6 +47,13 @@ test("a recheck that does not hold opens the finding again", () => {
 	assert.deepEqual([finding.answer, finding.rechecked], [null, { by: "p1-review2", holds: false, why: "it does hold" }]);
 	assert.deepEqual(h.report("p1-fix2"), ["p1-review3"]);
 	assert.equal(h.plan(1).findings[0].rechecked, null); // the new answer is not rechecked yet
+});
+
+test("a deferred finding is not rechecked", () => {
+	const h = reviewing();
+	h.report("p1-review1", blockers(1, 1));
+	h.report("p1-fix1", { answers: [{ id: "F1", result: "fixed", detail: "abc" }, { id: "F2", result: "deferred", detail: "later" }] });
+	assert.deepEqual(toRecheck(h.plan(1)).map((f) => f.id), ["F1"]);
 });
 
 test("a rejection that a recheck accepts is settled", () => {

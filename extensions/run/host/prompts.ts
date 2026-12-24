@@ -4,7 +4,7 @@ import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
 import { lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { foundBy, planOf, stepOf } from "../core/plans.ts";
+import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
 import type { Finding, Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
@@ -15,6 +15,10 @@ type StepText = { role: string; prompt: string };
 
 const CONTRACT = new URL("../text/contract.md", import.meta.url);
 const LOG_LINES = 80;
+/** For a fix and a redfix. */
+const ANSWER_FINDINGS =
+	"Fix every finding that holds, blocking or not, test first where a test can show the bug. Answer every finding under `answers` by its " +
+	"`id`: `result` is `fixed` with the commit as `detail`, `rejected` with the reason, or `deferred` for one that is not blocking.";
 
 /** The prompt that starts the step, and its line in the contract. */
 export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[] = []): StepText {
@@ -25,19 +29,24 @@ export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[]
 		case "execute": return executeText(plan);
 		case "sync": return syncText(run, plan, lacks);
 		case "review": return reviewText(dir, plan, work.round!);
-		case "fix": return fixText(dir, plan, work.round!);
-		case "redfix": return redfixText(run, plan);
+		case "fix": return fixText(dir, plan, work);
+		case "redfix": return redfixText(run, dir, plan, work.step);
 	}
 }
 
-/** What the fixer reads: a review's findings, each with its id, category and whether it blocks. */
-export function findingsText(plan: Plan, review: string): string {
-	const blocks = foundBy(plan, review).map((f) => `## ${f.id}\ncategory: ${f.category}\nblocking: ${f.blocking}\n\n${f.text}\n`);
-	return `# Findings of ${review}\n\n${blocks.join("\n")}`;
+/** The open findings, for a fix or a redfix. */
+export function findingsText(plan: Plan): string {
+	const blocks = openFindings(plan).map((f) => {
+		// An open finding that was rechecked is one whose answer the recheck did not accept.
+		const refused = f.rechecked ? `not accepted by ${f.rechecked.by}: ${oneLine(f.rechecked.why)}\n` : "";
+		return `## ${f.id}\ncategory: ${f.category}\nblocking: ${f.blocking}\nfiled by: ${f.by}\n${refused}\n${f.text}\n`;
+	});
+	return `# Open findings of plan ${plan.n}\n\n${blocks.join("\n")}`;
 }
 
-export function findingsFile(dir: RunDir, review: string): string {
-	return path.join(dir.step(review).root, "findings.md");
+/** `findings.md` in the folder of the step that reads it. */
+export function findingsFile(dir: RunDir, step: string): string {
+	return path.join(dir.step(step).root, "findings.md");
 }
 
 /** first: the session has no conversation yet. Otherwise `why` it was closed goes into the message to go on. */
@@ -111,40 +120,58 @@ function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
 	};
 }
 
-export const disposition = ({ answer }: Finding) => (answer ? `${answer.result}: ${oneLine(answer.detail)}` : "not answered");
+export function findingLine({ id, blocking, text, answer }: Finding): string {
+	const answered = answer ? `${answer.result}: ${oneLine(answer.detail)}` : "not answered";
+	return `- ${id} (${blocking ? "blocking" : "not blocking"}) — ${oneLine(text)} — ${answered}`;
+}
 
 function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
-	const earlier = plan.findings.map((f) => `${f.id} — ${oneLine(f.text)} — ${disposition(f)}`);
+	const since = lastReview(plan)?.report?.head;
+	const confirm = toRecheck(plan);
+	// What is confirmed as fixed is gone. Everything else is on file already.
+	const known = plan.findings.filter((f) => !confirm.includes(f) && f.answer?.result !== "fixed");
+	const listed = (title: string, findings: Finding[]) => (findings.length ? [title, ...findings.map(findingLine)] : []);
+	const scope = since ? `Look for new problems only in \`git diff ${since}..HEAD\`.` : "The review scope is `git diff @{upstream}...HEAD`.";
+	const recheck = confirm.length
+		? "Confirm each finding listed under To confirm in the code as it is now, and report it under `rechecked` with its `id`, `holds` " +
+			"and `why`: `holds` is true when it is fixed, or when the reason of its rejection is right. "
+		: "";
 	return {
 		role:
-			`Reviewer, round \`${round}\`, for plan \`${plan.n}\`. The review scope is \`git diff @{upstream}...HEAD\`. Edit nothing. ` +
+			`Reviewer, round \`${round}\`, for plan \`${plan.n}\`. ${scope} Edit nothing. ${recheck}` +
 			"After the review, tag each finding with `category` (`correctness`, `simplification`, `efficiency`, `reuse`, `altitude`, " +
 			"`conventions`, or a narrower slug) and `blocking` (true for `correctness`, or when the code fails a requirement or a " +
 			`Done-when item of the spec at \`${dir.spec}\` or of the plan \`${plan.plan_path}\`; false otherwise). Report every finding ` +
 			"with `report_step`.",
-		prompt: ["/skill:code-review high", ...(earlier.length ? ["Earlier rounds:", ...earlier] : [])].join("\n"),
+		prompt: [reviewStart(plan, since), ...listed("To confirm:", confirm), ...listed("Known, not to be reported again:", known)].join("\n"),
 	};
 }
 
-function fixText(dir: RunDir, plan: Plan, round: number): StepText {
+/** `since`: the commit that the last review looked at, when there was one. */
+function reviewStart(plan: Plan, since: string | undefined): string {
+	if (!since) return "/skill:code-review high";
+	const newer = plan.steps.slice(plan.steps.indexOf(lastReview(plan)!) + 1);
+	if (!newer.some((s) => s.report?.commits.length)) return "Nothing has changed since the last round. Only confirm these findings.";
+	return `/skill:code-review high ${since}..HEAD`;
+}
+
+function fixText(dir: RunDir, plan: Plan, { step, round }: Launch): StepText {
 	return {
-		role:
-			`Fixer, round \`${round}\`, for plan \`${plan.n}\`. Fix every finding that holds, blocking or not, test first where a test ` +
-			"can show the bug. Answer every finding by its id: `fixed` with the commit, `rejected` with the reason, or `deferred` for " +
-			"one that is not blocking.",
-		prompt: `/skill:receiving-code-review ${findingsFile(dir, `p${plan.n}-review${round}`)}`,
+		role: `Fixer, round \`${round}\`, for plan \`${plan.n}\`. ${ANSWER_FINDINGS}`,
+		prompt: `/skill:receiving-code-review ${findingsFile(dir, step)}`,
 	};
 }
 
-function redfixText(run: RunState, plan: Plan): StepText {
+function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepText {
 	const checked = lastRun(plan)!;
 	const blocks = verdict(run, checked).failing.map((name) => {
 		const { command } = run.setup!.checks.find((c) => c.name === name)!;
 		const { log } = checked.results.find((r) => r.check === name)!;
 		return `Verification fails: ${command}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 	});
+	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";
 	return {
-		role: `Fixer for plan \`${plan.n}\` after a red verification. Make the listed command pass without weakening tests.`,
+		role: `Fixer for plan \`${plan.n}\` after a red verification. Make the listed command pass without weakening tests.${findings}`,
 		prompt: `/skill:systematic-debugging ${blocks.join("\n")}`,
 	};
 }

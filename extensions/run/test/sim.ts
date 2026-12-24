@@ -5,7 +5,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { apply } from "../core/apply.ts";
-import { newPlan, stepOf, workKey } from "../core/plans.ts";
+import { newPlan, openFindings, stepOf, toRecheck, workKey } from "../core/plans.ts";
 import type { Answer, Decision, PlanDraft, RunEvent } from "../core/protocol.ts";
 import type { Check, RunState, StepReport } from "../core/state.ts";
 import { type Model, RunHost } from "../host/host.ts";
@@ -104,18 +104,19 @@ export class Sim implements Multiplexer {
 					return { plan_path: path.join(cwd, file), recommended_executor: "executing-plans", recommended_executor_reason: "small" };
 				}
 				case "execute":
-				case "redfix":
 					return { commits: [commit(cwd, { [`${name}.txt`]: `${time}\n` }, name)] };
-				case "fix": {
+				case "fix":
+				case "redfix": {
 					const hash = commit(cwd, { [`${name}.txt`]: `${time}\n` }, name);
-					const open = plan!.findings.filter((f) => !f.answer);
-					return { commits: [hash], answers: open.map(({ id }) => ({ id, result: "fixed", detail: hash })) };
+					return { commits: [hash], answers: openFindings(plan!).map(({ id }) => ({ id, result: "fixed", detail: hash })) };
 				}
 				case "sync":
 					git(cwd, "merge", "-q", "--no-edit", run.slug);
 					return { commits: [git(cwd, "rev-parse", "HEAD")] };
-				case "review":
-					return { findings: [] };
+				case "review": {
+					const rechecked = toRecheck(plan!).map(({ id }) => ({ id, holds: true, why: "" }));
+					return { findings: [], rechecked, head: git(cwd, "rev-parse", "HEAD") };
+				}
 				case "audit": {
 					const { root } = this.dir.step(name);
 					write(root, { "audit.md": "# Audit\n" });

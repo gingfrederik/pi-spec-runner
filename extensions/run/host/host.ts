@@ -10,7 +10,7 @@ import { decide } from "../core/decide.ts";
 import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
 import { outcome } from "../core/outcome.ts";
-import { isDoing, planOf, stepOf, workKey } from "../core/plans.ts";
+import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { reportText } from "../core/report.ts";
 import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
@@ -582,10 +582,8 @@ export class RunHost {
 	private launchOf(work: Launch): StepLaunch {
 		const run = this.state;
 		const plan = work.plan === null ? null : planOf(run, work.plan);
-		if (plan && work.kind === "fix") {
-			const review = `p${plan.n}-review${work.round}`;
-			writeAtomic(findingsFile(this.dir, review), findingsText(plan, review));
-		}
+		if (plan && (work.kind === "fix" || work.kind === "redfix") && openFindings(plan).length)
+			writeAtomic(findingsFile(this.dir, work.step), findingsText(plan));
 		const session_file = readIntact<StepState>(this.dir.step(work.step).state)?.session_file;
 		const launch = stepLaunch(run, this.dir, work, {
 			first: !session_file || !fs.existsSync(session_file),

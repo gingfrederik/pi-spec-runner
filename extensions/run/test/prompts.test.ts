@@ -89,6 +89,10 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 		"`manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does " +
 		"itself is never in it: its own reviews, its merges, the other plans, the check of a stop point.";
 	assert.ok(contract.includes(left), contract);
+	const findings =
+		"**Findings.** Something broken, or much worse than before, that you see and do not fix goes into `findings` where `report_step` has " +
+		"that field. `blocking`: a correctness problem, or a failed requirement of the spec or the plan. A blocking one holds the merge.";
+	assert.ok(contract.includes(findings), contract);
 	assert.ok(contract.trimEnd().split("\n").length <= 30, contract);
 });
 
@@ -144,43 +148,122 @@ test("the merger is told of exactly the plans its branch lacks", () => {
 	assert.doesNotMatch(launchOf(h, "p3-sync", []).prompt, /these plans merged/);
 });
 
-test("a later review round lists what was found before and what was answered", () => {
+const answer = (id: string, result: "fixed" | "rejected" | "deferred", detail: string) => ({ id, result, detail });
+
+test("round 2 confirms the answered findings and reviews only what is new", () => {
 	const h = after(["p1-plan", "p1-execute"]);
-	assert.doesNotMatch(launchOf(h, "p1-review1").prompt, /Earlier rounds/);
 	assert.equal(launchOf(h, "p1-review1").prompt, "/skill:code-review high");
-	h.report("p1-review1", blockers(1, 3));
+	const first = textOf(h, "p1-review1").role;
+	assert.match(first, /The review scope is `git diff @\{upstream\}\.\.\.HEAD`/);
+	assert.doesNotMatch(first, /rechecked|To confirm/);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1, 3) });
 	h.report("p1-fix1", {
-		answers: [
-			{ id: "F1", result: "fixed", detail: "abc1234" },
-			{ id: "F2", result: "rejected", detail: "it is\nintended" },
-			{ id: "F3", result: "deferred", detail: "cosmetic" },
-		],
+		commits: ["def5678"],
+		answers: [answer("F1", "fixed", "def5678"), answer("F2", "rejected", "it is\nintended"), answer("F3", "deferred", "cosmetic")],
 	});
 	assert.equal(
 		launchOf(h, "p1-review2").prompt,
 		[
-			"/skill:code-review high",
-			"Earlier rounds:",
-			"F1 — f0 — fixed: abc1234",
-			"F2 — f1 — rejected: it is intended",
-			"F3 — f2 — deferred: cosmetic",
-			"F4 — f3 — not answered",
+			"/skill:code-review high abc1234..HEAD",
+			"To confirm:",
+			"- F1 (blocking) — f0 — fixed: def5678",
+			"- F2 (not blocking) — f1 — rejected: it is intended",
+			"Known, not to be reported again:",
+			"- F3 (not blocking) — f2 — deferred: cosmetic",
+			"- F4 (not blocking) — f3 — not answered",
 		].join("\n"),
 	);
 	const { role } = textOf(h, "p1-review2");
-	assert.ok(role.startsWith("Reviewer, round `2`, for plan `1`."), role);
-	assert.match(role, /The review scope is `git diff @\{upstream\}\.\.\.HEAD`/);
+	assert.ok(role.startsWith("Reviewer, round `2`, for plan `1`. Look for new problems only in `git diff abc1234..HEAD`."), role);
+	assert.doesNotMatch(role, /upstream/);
+	assert.ok(role.includes("in the code as it is now"), role);
+	assert.ok(role.includes("under `rechecked` with its `id`, `holds` and `why`"), role);
+	assert.ok(role.includes("`holds` is true when it is fixed, or when the reason of its rejection is right."), role);
 	assert.ok(role.includes("spec at `/runs/demo/spec.md` or of the plan `/plans/p1-plan.md`"), role);
 });
 
-test("the fixer reads the review's findings, each with its id, category and whether it blocks", () => {
+test("round 1 is told what earlier steps have filed", () => {
+	const h = after(["p1-plan"]);
+	h.report("p1-execute", blockers(1));
+	assert.equal(
+		launchOf(h, "p1-review1").prompt,
+		"/skill:code-review high\nKnown, not to be reported again:\n- F1 (blocking) — f0 — not answered",
+	);
+});
+
+test("a round after which nothing was committed only confirms", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1, 1) });
+	h.report("p1-fix1", { answers: [answer("F1", "rejected", "no"), answer("F2", "rejected", "no")] });
+	assert.equal(
+		launchOf(h, "p1-review2").prompt,
+		[
+			"Nothing has changed since the last round. Only confirm these findings.",
+			"To confirm:",
+			"- F1 (blocking) — f0 — rejected: no",
+			"- F2 (not blocking) — f1 — rejected: no",
+		].join("\n"),
+	);
+});
+
+test("a commit from before the last round is not new, and what a recheck accepted is not confirmed again", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1, 1) });
+	h.report("p1-fix1", { commits: ["def5678"], answers: [answer("F1", "fixed", "def5678"), answer("F2", "rejected", "no")] });
+	h.report("p1-review2", { head: "def5678", ...blockers(1) });
+	h.report("p1-fix2", { answers: [answer("F3", "rejected", "never")] });
+	// F1 is confirmed as fixed, so it is not listed at all.
+	assert.equal(
+		launchOf(h, "p1-review3").prompt,
+		[
+			"Nothing has changed since the last round. Only confirm these findings.",
+			"To confirm:",
+			"- F3 (blocking) — f0 — rejected: never",
+			"Known, not to be reported again:",
+			"- F2 (not blocking) — f1 — rejected: no",
+		].join("\n"),
+	);
+});
+
+test("the fixer reads the open findings, each with its id, category, whether it blocks and who filed it", () => {
+	const h = after(["p1-plan"]);
+	h.report("p1-execute", blockers(1));
+	h.report("p1-review1", blockers(0, 1));
+	assert.equal(findingsFile(dir, "p1-fix1"), path.join("/runs/demo/steps/p1-fix1/findings.md"));
+	assert.equal(launchOf(h, "p1-fix1").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-fix1")}`);
+	assert.ok(textOf(h, "p1-fix1").role.includes("Answer every finding under `answers` by its `id`"));
+	assert.equal(
+		findingsText(h.plan(1)),
+		"# Open findings of plan 1\n\n" +
+			"## F1\ncategory: correctness\nblocking: true\nfiled by: p1-execute\n\nf0\n\n" +
+			"## F2\ncategory: correctness\nblocking: false\nfiled by: p1-review1\n\nf0\n",
+	);
+});
+
+test("a reopened finding says why", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.report("p1-review1", blockers(1, 1));
-	assert.equal(findingsFile(dir, "p1-review1"), path.join("/runs/demo/steps/p1-review1/findings.md"));
-	assert.equal(launchOf(h, "p1-fix1").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-review1")}`);
-	const text = findingsText(h.plan(1), "p1-review1");
-	assert.match(text, /## F1\ncategory: correctness\nblocking: true\n\nf0\n/);
-	assert.match(text, /## F2\ncategory: correctness\nblocking: false\n\nf1\n/);
+	h.report("p1-fix1");
+	h.report("p1-review2", { rechecked: [{ id: "F1", holds: false, why: "it still\nfails" }, { id: "F2", holds: true, why: "" }] });
+	assert.equal(launchOf(h, "p1-fix2").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-fix2")}`);
+	assert.equal(
+		findingsText(h.plan(1)),
+		"# Open findings of plan 1\n\n## F1\ncategory: correctness\nblocking: true\nfiled by: p1-review1\n" +
+			"not accepted by p1-review2: it still fails\n\nf0\n",
+	);
+});
+
+test("a redfix is told of findings only when one is open", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1", blockers(0, 1));
+	h.report("p1-fix1", blockers(0, 1));
+	const { role, prompt } = textOf(h, "p1-redfix");
+	assert.ok(role.includes(`\`${findingsFile(dir, "p1-redfix")}\` lists the open findings.`), role);
+	assert.ok(role.includes("Answer every finding under `answers` by its `id`"), role);
+	assert.match(prompt, /^\/skill:systematic-debugging Verification fails: test\n/);
+	const plain = textOf(atRedfix(), "p1-redfix");
+	assert.doesNotMatch(plain.role + plain.prompt, /finding|answers/);
 });
 
 test("the fixer of a red check gets each failing command with its log, fenced", (t) => {

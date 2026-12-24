@@ -1,6 +1,7 @@
 /** Whole runs in a real repo with a real check: only the sessions and the model are fakes. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import { outcome } from "../core/outcome.ts";
 import { isTail, planOf, stepOf } from "../core/plans.ts";
@@ -62,6 +63,15 @@ test("one lane, two plans, one finding, and a later plan that is revised", async
 	assert.deepEqual(stages(run, 1), [["start", null, true], ["merge", "p1-fix1", true]]);
 	assert.deepEqual(outcome(run), { result: "complete", items: [] });
 	assert.match(report, /^# demo: complete\n/);
+});
+
+test("a finding of the executor holds the merge", async (t) => {
+	const { run, sim, dir } = await simulate(t, { plans: [draft("a")], play: (step) => (step === "p1-execute" ? blockers(1) : {}) });
+	assert.deepEqual(sim.opened, ["p1-plan", "p1-execute", "p1-review1", "p1-fix1", "p1-review2", "audit1"]);
+	assert.match(fs.readFileSync(path.join(dir.step("p1-fix1").root, "findings.md"), "utf8"), /## F1\n[\s\S]*filed by: p1-execute\n\nf0\n/);
+	const { head } = stepOf(run, "p1-review1")!.step.report!;
+	assert.match(fs.readFileSync(dir.step("p1-review2").launch, "utf8"), new RegExp(`/skill:code-review high ${head}\\.\\.HEAD\n`));
+	assert.deepEqual(planOf(run, 1).unresolved_blocking, []);
 });
 
 test("two lanes, three plans", async (t) => {
@@ -177,11 +187,26 @@ test("a check that stays red after redfix", async (t) => {
 	assertKept(ended, 1);
 });
 
+test("a redfix gets the finding that is still open, and answers it", async (t) => {
+	const x = redAfterExecute({ "health.txt": "good\n" });
+	const { run, dir } = await simulate(t, {
+		...x,
+		play: async (step, time, sim) => {
+			await x.play!(step, time, sim);
+			return step === "p1-execute" || step === "p1-fix1" ? blockers(0, 1) : {};
+		},
+	});
+	assert.deepEqual(steps(run, 1), ["p1-plan", "p1-execute", "p1-review1", "p1-fix1", "p1-redfix"]);
+	assert.match(fs.readFileSync(path.join(dir.step("p1-redfix").root, "findings.md"), "utf8"), /## F2\n[\s\S]*filed by: p1-fix1\n/);
+	assert.deepEqual(planOf(run, 1).findings.map((f) => f.answer?.by), ["p1-fix1", "p1-redfix"]);
+});
+
 test("a check that redfix repairs", async (t) => {
 	const { run, repo, dir } = await simulate(t, redAfterExecute({ "health.txt": "good\n" }));
 	assert.deepEqual(stages(run, 1), [["start", null, true], ["merge", "p1-review1", false], ["merge", "p1-redfix", true]]);
 	assert.deepEqual([outcome(run).result, git(repo, "show", "demo:health.txt")], ["complete", "good"]);
 	assert.match(fs.readFileSync(dir.step("p1-redfix").launch, "utf8"), /Verification fails: sh check\.sh[\s\S]*bad/);
+	assert.ok(!fs.existsSync(path.join(dir.step("p1-redfix").root, "findings.md")));
 });
 
 for (const [name, files] of [["the old", {}], ["a new", { "reason.txt": "worse\n" }]] as const)

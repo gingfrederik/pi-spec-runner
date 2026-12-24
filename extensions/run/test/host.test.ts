@@ -91,7 +91,7 @@ test("a fix gets the findings in a file, and a sync is told what merged", async 
 	s.host.start();
 	await until(() => s.host.state.plans[0].status === "merged", "the first merge");
 	assert.ok(both());
-	assert.match(fs.readFileSync(path.join(s.dir.step("p1-review1").root, "findings.md"), "utf8"), /## F1[\s\S]*f0/);
+	assert.match(fs.readFileSync(path.join(s.dir.step("p1-fix1").root, "findings.md"), "utf8"), /## F1[\s\S]*f0/);
 	s.say("p2-execute");
 	await until(() => s.host.state.plans[1].status === "merged", "the second merge");
 	assert.ok(s.sim.opened.includes("p2-sync"));

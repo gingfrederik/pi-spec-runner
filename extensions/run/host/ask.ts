@@ -9,7 +9,7 @@ import { cut, isEnglish, LABELS } from "../core/report.ts";
 import type { Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
-import { bullets, disposition, planName } from "./prompts.ts";
+import { bullets, findingLine, planName } from "./prompts.ts";
 
 type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
@@ -181,9 +181,7 @@ function compareFacts(run: RunState, { plan: n, run: at, check }: DecisionOf<"co
 
 function reviseFacts(run: RunState, dir: RunDir, { plan: n }: DecisionOf<"revise">): string {
 	const merged = planOf(run, n);
-	const open = merged.findings
-		.filter((f) => f.answer?.result !== "fixed")
-		.map((f) => `- ${f.id} (${f.blocking ? "blocking" : "not blocking"}) — ${oneLine(f.text)} — ${disposition(f)}`);
+	const open = merged.findings.filter((f) => f.answer?.result !== "fixed").map(findingLine);
 	return [
 		`The merged ${planName(merged)}, as \`${merged.merged!.commit}\`. Its scope: ${oneLine(merged.scope)}`,
 		"Read the reports of its steps for deferred items and deviations:",
