@@ -193,6 +193,39 @@ test("what took the place of a tracked file or folder has a copy, and so has a r
 	assert.deepEqual([git(worktree, "status", "--porcelain"), fs.existsSync(own), fs.readdirSync(elsewhere)], ["", false, ["f.txt"]]);
 });
 
+for (const what of [true, "staged"] as const)
+	test(`a folder that took the place of a tracked file has a copy, whatever is in it (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
+		const { worktree, place } = setUp(t);
+		commit(worktree, { ".gitignore": "ignored\n", "repo.txt": "r", "empty-repo.txt": "e", "folder.txt": "f" });
+		const inPlaceOf = (name: string, files: Record<string, string>, own: boolean) => {
+			fs.rmSync(path.join(worktree, name));
+			if (own) execFileSync("git", ["init", "-q", path.join(worktree, name)]);
+			write(path.join(worktree, name), files);
+		};
+		inPlaceOf("repo.txt", {}, true);
+		commit(path.join(worktree, "repo.txt"), { "c.txt": "c" });
+		inPlaceOf("folder.txt", { ignored: "i" }, false);
+		if (what === true) inPlaceOf("empty-repo.txt", { "d.txt": "d" }, true); // git says no more of it than that the file is gone
+		else execFileSync("git", ["-C", worktree, "add", "-A"], { stdio: "pipe" });
+		putBack(worktree, what, { logs: place.dir.verify, brings: [] });
+		const copies = Object.entries(undone(place.dir, worktree)).filter(([name]) => !name.includes("/.git/"));
+		assert.deepEqual(Object.fromEntries(copies), {
+			"repo.txt/c.txt": "c", "folder.txt/ignored": "i", ...(what === true && { "empty-repo.txt/d.txt": "d" }),
+		});
+		assert.equal(git(worktree, "status", "--porcelain"), "");
+		assert.equal(fs.readFileSync(path.join(worktree, "repo.txt"), "utf8"), "r");
+	});
+
+test("a file that only a changed .gitignore ignored has a copy, too", (t) => {
+	const { worktree, place } = setUp(t);
+	commit(worktree, { ".gitignore": "ignored\n" });
+	write(worktree, { ".gitignore": "ignored\n.env.local\n", ".env.local": "a key", ignored: "i", "new.txt": "n" });
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	assert.deepEqual(undone(place.dir, worktree), { ".gitignore": "ignored\n.env.local\n", ".env.local": "a key", "new.txt": "n" });
+	assert.equal(fs.readdirSync(path.join(place.dir.verify, "undone", path.basename(worktree))).length, 1);
+	assert.deepEqual(fs.readdirSync(worktree).sort(), [".git", ".gitignore", "a.txt", "ignored"]);
+});
+
 test("what cannot be copied is not undone", (t) => {
 	const { worktree, place } = setUp(t);
 	write(worktree, { "a.txt": "edited", "secret.txt": "s" });

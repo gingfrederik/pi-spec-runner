@@ -400,6 +400,16 @@ test("the copies of an earlier host are named with the next work, whatever becom
 	assert.deepEqual([warnings.length, warnings[0].includes(path.join(at.dir.verify, "undone/demo"))], [1, true]);
 });
 
+test("what could not be copied is still there, and the warning does not say that it was undone", async (t) => {
+	const { demo, go, warnings, check, at } = setUp(t);
+	at.run.setup!.checks = [{ ...check, command: "echo x > a.txt; echo s > secret.txt; chmod 0 secret.txt" }];
+	assert.match(reason(await go({ do: "baseline" })), /secret\.txt/);
+	assert.equal(git(demo, "status", "--porcelain"), "M a.txt\n?? secret.txt");
+	assert.equal(warnings.length, 1);
+	assert.doesNotMatch(warnings[0], /undid/);
+	assert.match(warnings[0], /If one of yours is gone, its copy is in /);
+});
+
 test("an aborted work reports nothing", async (t) => {
 	const { at, go } = setUp(t);
 	at.signal = AbortSignal.abort();

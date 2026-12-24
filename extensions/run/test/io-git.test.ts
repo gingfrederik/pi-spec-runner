@@ -292,6 +292,21 @@ test("a conflict is undone, also one that a crash left behind", async (t) => {
 	assert.ok("commit" in (await merge(run.plans[1])));
 });
 
+test("a merge that fails leaves no copy of what it brought, also where git gave it another name", async (t) => {
+	const { run, dir, worktrees: [worktree], merge } = withPlans(t, "a");
+	const { integration_worktree: demo } = run;
+	commit(demo, { "old.txt": "1\n2\n3\n4\n5\n", "file.txt": "f" });
+	git(worktree, "merge", "-q", "demo");
+	git(demo, "mv", "old.txt", "new.txt");
+	commit(demo, { "a.txt": "integration", "thing/x.txt": "x" });
+	fs.rmSync(path.join(worktree, "file.txt"));
+	write(worktree, { "file.txt/now": "a folder" });
+	commit(worktree, { "a.txt": "plan", "old.txt": "1\n2\n3\n4\n5\n6\n", thing: "in the way of a folder" });
+	const result = await merge(run.plans[0]);
+	assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
+	assert.deepEqual([undone(dir, demo), git(demo, "status", "--porcelain")], [{}, ""]);
+});
+
 for (const [name, draft] of [["a clean worktree", {}], ["one with someone's file", { "draft.md": "not committed" }]] as [string, Record<string, string>][])
 	test(`a merge that is aborted while a hook runs leaves nothing of it in ${name}, and is done again`, async (t) => {
 		const { repo, run, dir, worktrees, merge } = withPlans(t, "a", "b");

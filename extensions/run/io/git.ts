@@ -257,11 +257,12 @@ export async function mergeHere(
 	if (lockOf(at)) return `${name} does not merge into ${slug}: the index of ${at} is locked`;
 	const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
 	// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
-	const command = ["git", "merge", "--no-ff", "--no-autostash", commit, "-m", subject].map(shellQuote).join(" ");
+	// The hash: a branch can move or go before the next host reads the record, and git names some conflicted files after it.
+	const brings = git(at, "rev-parse", commit);
+	const command = ["git", "merge", "--no-ff", "--no-autostash", brings, "-m", subject].map(shellQuote).join(" ");
 	const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
 	// `git merge --abort` would not do: while the pre-merge-commit hook runs, git has staged the merge and knows of none.
 	const put_back = treeOf(at) !== null || (!staged && "staged");
-	const brings = git(at, "rev-parse", commit); // the hash: a branch can move or go before the next host reads it
 	const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, brings, signal }).then(
 		({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
 		(e: Error) => e.message,

@@ -1,4 +1,5 @@
 /** What is in a worktree. */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { runGit } from "../../worktree/git.ts";
@@ -39,6 +40,18 @@ export function touches(worktree: string, base: string, paths: string[]): boolea
 }
 
 /**
+ * What git makes of a merge of `commit` into HEAD: the tree, and the files in which the two conflict. Changes nothing.
+ * Throws when git does not merge them at all.
+ */
+export function triedMerge(cwd: string, commit: string): { tree: string; conflicts: string[] } {
+	const args = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "HEAD", commit];
+	const { status, stdout, stderr, error } = spawnSync("git", ["-C", cwd, ...args], { maxBuffer: 64 << 20 });
+	const [tree, ...conflicts] = status === 0 || status === 1 ? stdout.toString().split("\0").filter(Boolean) : [];
+	if (!tree || (status === 1 && !conflicts.length)) throw new Error(stderr?.toString().trim() || error?.message || "git merge-tree failed");
+	return { tree, conflicts };
+}
+
+/**
  * What is undone of a command's changes. true: all of them, in a clean worktree. "staged": what it
  * staged, in a worktree with someone's changes, but none of them staged. false: nothing.
  */
@@ -58,35 +71,48 @@ export function undoneIn(logs: string): string[] {
 /**
  * Undoes changes that are not committed. Ignored files stay. To be called when the command that made them has ended.
  * Somebody else can have made some of them meanwhile, and git cannot tell whose they are: so it copies every file
- * first, and undoes nothing when it cannot.
+ * first, to `<logs>/undone/<name of the worktree>/<time>/<path in the worktree>`, and stops when it cannot.
  */
-export function putBack(worktree: string, what: true | "staged", undoing: Undoing): void {
+export function putBack(worktree: string, what: true | "staged", { logs, brings }: Undoing): void {
 	// A git that was killed leaves its lock, and every later one would refuse to work.
 	fs.rmSync(git(worktree, "rev-parse", "--path-format=absolute", "--git-path", "index.lock"), { force: true });
-	copyChanges(worktree, what, undoing);
+	const folder = path.join(logs, UNDONE, path.basename(worktree), new Date().toISOString().replaceAll(":", "-"));
+	// git has what a merge brought. Accepted: an edit of such a file, saved during a merge that then fails, has no copy.
+	const brought = new Set(brings.flatMap((commit) => broughtBy(worktree, commit)));
+	copyChanges(worktree, what, brought, folder);
 	if (what === "staged") return void git(worktree, "reset", "-q", "--merge"); // also ends a merge
 	git(worktree, "reset", "-q", "--hard");
+	copyChanges(worktree, what, brought, folder); // the old .gitignore is back: what only the changed one ignored goes now, too
 	git(worktree, "clean", "-ffdq"); // twice "f": also a git repository that a command made
 }
 
-/** Copies the files that `putBack` undoes to `<logs>/undone/<name of the worktree>/<time>/<path in the worktree>`. */
-function copyChanges(worktree: string, what: true | "staged", { logs, brings }: Undoing): void {
-	const list = (...args: string[]) => runGit(["-C", worktree, ...args]).split("\0").filter(Boolean); // not `git`: the first entry can start with a blank
-	// git has what a merge brought. Accepted: an edit of such a file, saved during a merge that then fails, has no copy.
-	const brought = new Set(brings.flatMap((commit) => list("diff", "--name-only", "--no-renames", "-z", `HEAD...${commit}`)));
+/** The files that a merge of the commit changes, by the names that they get in the worktree. None after the merge. */
+function broughtBy(worktree: string, commit: string): string[] {
+	try {
+		return entries(worktree, "diff", "--name-only", "--no-renames", "-z", "HEAD", triedMerge(worktree, commit).tree);
+	} catch {
+		return []; // git does not merge the two, so nothing came from there
+	}
+}
+
+/** git's list with `-z`. Not by `git`, which trims: an entry can start with a blank. */
+const entries = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).split("\0").filter(Boolean);
+
+/** Copies the files that `putBack` is about to undo, but those which have a copy in the folder already. */
+function copyChanges(worktree: string, what: true | "staged", brought: Set<string>, folder: string): void {
 	const root = fs.realpathSync(worktree);
-	const folder = path.join(logs, UNDONE, path.basename(worktree), new Date().toISOString().replaceAll(":", "-"));
-	for (const entry of list("--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")) {
+	for (const entry of entries(worktree, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")) {
 		const [state, name] = [entry.slice(0, 2), entry.slice(3)];
 		if ((what === "staged" && /^[ ?]/.test(state)) || brought.has(name)) continue; // only what is staged is undone then
 		const [from, to] = [path.join(root, name), path.join(folder, name)];
 		const stats = statsOf(from);
 		if (!stats || !canCopy(stats)) continue; // git has a file that is gone
-		// git leaves a submodule's content alone. But a repository that HEAD does not have goes, also when it is staged.
-		if (stats.isDirectory() && !(what === true && /[?A]/.test(state))) continue;
+		// git leaves a submodule's content alone. But a folder in the place of a file (T, D) goes with everything in it, and
+		// `clean` removes a repository that HEAD does not have, also when it is staged.
+		if (stats.isDirectory() && !(what === true ? /[?ATD]/ : /[TD]/).test(state)) continue;
+		if (fs.lstatSync(to, { throwIfNoEntry: false })) continue;
 		fs.mkdirSync(path.dirname(to), { recursive: true });
 		if (stats.isSymbolicLink()) {
-			fs.rmSync(to, { force: true }); // one that is out of the index and still there has two entries
 			fs.symlinkSync(fs.readlinkSync(from), to); // `cpSync` throws when it leads nowhere
 		} else {
 			const filter = (file: string) => canCopy(fs.lstatSync(file));
