@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import type { Order } from "../core/after.ts";
 import { outcome } from "../core/outcome.ts";
 import { isTail, planOf, stepOf } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { RunState } from "../core/state.ts";
+import type { RunHost } from "../host/host.ts";
 import { blockers, draft, stopAt } from "./host.ts";
-import { git, write } from "./repo.ts";
+import { commit, git, write } from "./repo.ts";
 import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated, until } from "./sim.ts";
 
 const STOP = "Stop and report when the price is over 200 dollars.";
@@ -322,4 +324,59 @@ test("a question that the model does not answer", async (t) => {
 	});
 	assert.equal(stepOf(run, "p1-execute")!.step.report!.notes, FALLBACK_ANSWER);
 	assert.deepEqual([outcome(run).result, run.questions.length], ["complete", 1]);
+});
+
+/** The owner's order. It has to be taken. */
+const orders = (order: Order) => (host: RunHost) => assert.deepEqual(host.order(order), []);
+const treeOf = (repo: string, commit: string) => git(repo, "rev-parse", `${commit}^{tree}`);
+
+test("a stop, a ruling, feedback and the merge", async (t) => {
+	const { run, repo, dir, sim, shown, events } = await simulate(t, {
+		plans: [draft("a"), draft("b")],
+		play: (step) => (step === "p1-execute" ? stopAt(STOP) : {}),
+		then: [orders({ do: "rule", ruling: "250 is fine." }), orders({ do: "feedback", scope: "Make it blue.", paths: [] }), orders({ do: "integrate" })],
+	});
+	assert.deepEqual(sim.opened, [
+		"p1-plan", "p1-execute", "p1-execute-2", "p1-review1", "p2-plan", "p2-execute", "p2-review1", "audit1",
+		"p3-plan", "p3-execute", "p3-review1", "audit2",
+	]);
+	assert.deepEqual([statuses(run), run.resumed.map(({ by }) => by)], [["merged", "merged", "merged"], ["ruling", "feedback", "merge"]]);
+	assert.deepEqual([branches(repo), worktrees(repo), git(repo, "status", "--porcelain")], [["main"], 1, ""]);
+	assert.equal(treeOf(repo, "main"), treeOf(repo, run.head));
+	const { result } = run.deliveries[0];
+	assert.ok(result && "commit" in result);
+	assert.equal(result.commit, git(repo, "rev-parse", "main"));
+
+	assert.match(fs.readFileSync(dir.step("p1-execute-2").launch, "utf8"), /The owner ruled on that: 250 is fine\./);
+	assert.match(fs.readFileSync(dir.step("p3-plan").launch, "utf8"), /Make it blue\.\nThe owner asked for this after the report/);
+	assert.equal(events.filter((e) => e.type === "report_written").length, 4);
+	assert.deepEqual(shown.map((text) => text.split("\n")[0]), [
+		"# demo: halted", "# demo: complete", "# demo: complete", `Merged into \`main\` as \`${result.commit}\`.`,
+	]);
+});
+
+test("a merge that the main branch stands in the way of", async (t) => {
+	const { run, repo, sim, dir } = await simulate(t, {
+		plans: [draft("a")],
+		then: [(host) => {
+			commit(host.state.main_checkout, { "p1-execute.txt": "the owner's\n", "other.txt": "x\n" });
+			orders({ do: "integrate" })(host);
+		}],
+	});
+	assert.deepEqual([sim.opened.at(-1), run.deliveries.length, run.deliveries[0].moved], ["main1-sync", 1, true]);
+	assert.match(fs.readFileSync(dir.step("main1-sync").launch, "utf8"), /git merge main[\s\S]*p1-execute\.txt/);
+	assert.deepEqual([branches(repo), worktrees(repo)], [["main"], 1]);
+	assert.deepEqual([git(repo, "show", "main:other.txt"), git(repo, "show", "main:p1-execute.txt")], ["x", "1"]);
+	assert.deepEqual(git(repo, "log", "--first-parent", "--format=%s", "-1", "main"), "Merge demo");
+});
+
+test("a blocked plan keeps its branch after the merge", async (t) => {
+	const ended = await simulate(t, {
+		plans: [draft("a"), draft("b")],
+		play: (step) => (step === "p1-execute" ? { status: "blocked", summary: "no licence" } : {}),
+		then: [orders({ do: "integrate" })],
+	});
+	const { run, repo } = ended;
+	assert.deepEqual([statuses(run), branches(repo), worktrees(repo)], [["blocked", "merged"], ["demo-1-a", "main"], 2]);
+	assertKept(ended, 1);
 });

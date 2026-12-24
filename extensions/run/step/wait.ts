@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tailOf } from "../../jobs/jobs.ts";
-import { commandsAt } from "../core/checks.ts";
+import { allCommands, commandsAt } from "../core/checks.ts";
 import type { CheckResult, CommandCheck, Time } from "../core/state.ts";
 import { runChecks } from "../io/checks.ts";
 import { readIntact, writeJson } from "../io/dir.ts";
@@ -91,10 +91,10 @@ export class Checks {
 		await this.under_way?.results.catch(() => {});
 	}
 
-	/** A step runs only the commands that are due before a merge. The run does the others. */
+	/** A plan's step runs only the commands that are due before its merge. In the merge into the main branch every one is due. */
 	private named(names: string[] | undefined): CommandCheck[] {
-		const { setup } = this.step.place().run;
-		const own = setup ? commandsAt(setup, "plan") : [];
+		const { run: { setup }, delivery } = this.step.place();
+		const own = !setup ? [] : delivery ? allCommands(setup) : commandsAt(setup, "plan");
 		const known = own.map((c) => c.name);
 		const others = names?.filter((name) => !known.includes(name)) ?? [];
 		const unknown = others.filter((name) => !setup?.checks.some((c) => c.name === name));

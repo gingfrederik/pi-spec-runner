@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { Finding, StepReport } from "../core/state.ts";
-import { readJson, writeJson } from "../io/dir.ts";
+import { readJson, saveState, writeJson } from "../io/dir.ts";
 import { StepSession, type StepState } from "../step/session.ts";
 import { aDraft, commit, git, makeStep, makeTmp, write } from "./repo.ts";
 
@@ -244,6 +244,14 @@ test("a step works in its plan's worktree and lane, an audit in the integration 
 	const a = makeStep(t, "audit");
 	const audit = open(a).place();
 	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, a.run.base_commit]);
+});
+test("a step of the merge into the main branch compares with that branch", (t) => {
+	const s = makeStep(t, "audit");
+	const { audits: [{ steps }] } = s.run;
+	const delivery = { d: 1, moved: true, conflict: null, steps, checks: null, result: null };
+	saveState(s.dir, { ...s.run, audits: [], deliveries: [delivery] });
+	const { worktree, branch, base } = open(s).place();
+	assert.deepEqual([worktree, branch, base], [s.run.integration_worktree, "demo", "refs/heads/main"]);
 });
 for (const [kind, branch] of [["execute", "demo-1-a"], ["audit", "demo"]] as const) test(`a report is refused off the branch of the step: ${kind}`, (t) => {
 	const s = makeStep(t, kind);

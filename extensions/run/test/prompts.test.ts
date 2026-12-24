@@ -467,6 +467,91 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out/);
 });
 
+test("the auditor is told that the owner's notes win, when there are some", () => {
+	const audit = (h: Host) => launchOf(after(["p1-plan", "p1-execute", "p1-review1"], h), "audit1");
+	const text = "The owner's notes in your contract win over the spec. Audit them too.";
+	assert.ok(!audit(started()).prompt.includes(text));
+	const h = started();
+	h.send({ type: "noted", notes: ["Use blue."], changes: [], choices: [] });
+	assert.ok(audit(h).prompt.includes(text));
+});
+
+/** What a step is told after its usual prompt when the owner ruled on the step before it. */
+const ruled = (step: string, saw: string) => `\n\nThe step before you, \`${step}\`, stopped: ${saw}\nThe owner ruled on that: up to 300 dollars\nis fine\nGo on from what is already done.`;
+const RULING = "up to 300 dollars\nis fine";
+
+test("the step after one with a ruling gets the stop and the ruling, and the ones after it do not", () => {
+	const h = after(["p1-plan"]);
+	h.report("p1-execute", stopAt("the price is over 200 dollars"));
+	h.rule(RULING);
+	const saw = "“the price is over 200 dollars”. the price is over 200 dollars: seen";
+	assert.equal(launchOf(h, "p1-execute-2").prompt, `/skill:executing-plans /plans/p1-plan.md${ruled("p1-execute", saw)}`);
+	h.report("p1-execute-2");
+	assert.equal(launchOf(h, "p1-review1").prompt, "/skill:code-review high");
+});
+
+test("a review, a check and an audit that are done again get the ruling too", () => {
+	const review = after(["p1-plan", "p1-execute"]);
+	review.report("p1-review1", stopAt("the price"));
+	review.rule(RULING);
+	assert.ok(launchOf(review, "p1-review1-2").prompt.endsWith(ruled("p1-review1", "“the price”. the price: seen")));
+
+	const check = atCheck("prompts");
+	check.report("p1-check1", stopAt("the price"));
+	check.rule(RULING);
+	assert.equal(launchOf(check, "p1-check2").prompt, `/skill:look${ruled("p1-check1", "“the price”. the price: seen")}`);
+
+	const audit = after(["p1-plan", "p1-execute", "p1-review1"]);
+	audit.report("audit1", stopAt("the price"));
+	audit.rule(RULING);
+	assert.ok(launchOf(audit, "audit1-2").prompt.endsWith(ruled("audit1", "“the price”. the price: seen")));
+});
+
+test("a stop without words is told by its summary", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.answer = (d) => (d.kind === "stop_check" ? { kind: "stop_check", met: true, evidence: "it is" } : h.answerDefault(d));
+	started(h).report("p1-plan", { status: "stop", summary: "too expensive" });
+	h.rule(RULING);
+	assert.ok(launchOf(h, "p1-plan-2").prompt.endsWith(ruled("p1-plan", "too expensive")), launchOf(h, "p1-plan-2").prompt);
+});
+
+test("the planner of feedback is told that the owner asked for it, and that it wins", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	const told = "The owner asked for this after the report. Where the spec says otherwise, this wins.";
+	h.feedBack("Make it blue.");
+	assert.equal(launchOf(h, "p2-plan").prompt, `/skill:writing-plans /runs/demo/spec.md\nScope of this plan: Make it blue.\n${told}`);
+	assert.ok(!launchOf(started(), "p1-plan").prompt.includes(told));
+});
+
+test("the merger of the main branch gets that branch and git's conflict", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	h.syncs = [{ conflict: "main does not merge into demo: conflicts in a.txt" }];
+	h.integrate();
+	const { prompt, contract, cwd } = launchOf(h, "main1-sync");
+	assert.equal(cwd, h.state.integration_worktree);
+	assert.ok(prompt.startsWith("Merge `main` into this branch with `git merge main`; never rebase."), prompt);
+	assert.ok(prompt.includes("main does not merge into demo: conflicts in a.txt"), prompt);
+	assert.ok(prompt.includes("Nothing that `main` has may be lost."), prompt);
+	assert.ok(prompt.endsWith("Then make `run_checks` green."), prompt);
+	assert.ok(contract.includes("Merger for the merge into `main`. Never weaken or delete a test"), contract);
+	assert.doesNotMatch(prompt + contract, /undefined|null|plan file/);
+});
+
+test("the checker of a merge into the main branch judges the diff to that branch", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "p1-check1", "audit1"], started(new Host({ plans: [draft("a")], prompts: ["look"] })));
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	const { role, prompt } = textOf(h, "main1-check1");
+	assert.equal(prompt, "/skill:look");
+	assert.ok(role.startsWith("Checker for the merge into `main`. You wrote none of this code: edit nothing. The change is `git diff main...HEAD`."), role);
+});
+
+test("a stop point that the owner has ruled on does not stop a step again", () => {
+	const { contract } = launchOf(started(), "p1-plan");
+	const stops = contract.split("\n").find((line) => line.startsWith("**Stop points.**"))!;
+	assert.ok(stops.includes("One that the owner has ruled on, in the notes below, does not stop you again."), stops);
+});
+
 test("a session that is opened again is told why, and to go on", () => {
 	const h = started();
 	const launch = stepLaunch(h.state, dir, workOf(h, "p1-plan"), { first: false, why: "no event for 30 minutes" });

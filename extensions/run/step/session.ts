@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
-import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
+import type { Delivery, Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 import { loadState, readIntact, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
@@ -54,14 +54,18 @@ export class StepSession {
 	}
 
 	/** Read anew each time. base: what the engine's checks compare with. */
-	place(): { run: RunState; step: Step; plan: Plan | null; worktree: string; branch: string; env: Record<string, string>; base: string } {
+	place(): {
+		run: RunState; step: Step; plan: Plan | null; delivery: Delivery | null;
+		worktree: string; branch: string; env: Record<string, string>; base: string;
+	} {
 		const run = loadState(this.dir);
 		const found = run && stepOf(run, this.name);
 		if (!found) throw new Error(`there is no step ${this.name} in ${this.dir.state}`);
-		const { step, plan } = found;
+		const { step, plan, delivery } = found;
 		const { worktree, branch } = plan ?? { worktree: run.integration_worktree, branch: run.slug };
 		if (!worktree || !branch) throw new Error(`the plan of ${this.name} has no worktree`);
-		return { run, step, plan, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base: plan ? branchRef(run.slug) : run.base_commit };
+		const base = delivery ? branchRef(run.main_branch) : plan ? branchRef(run.slug) : run.base_commit;
+		return { run, step, plan, delivery, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base };
 	}
 
 	/** `report.json` is there: the step is over. */

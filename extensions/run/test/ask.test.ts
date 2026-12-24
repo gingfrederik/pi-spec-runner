@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Decision, PlanDraft } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { RunState } from "../core/state.ts";
-import { askText, orchestratorText, statusText } from "../host/ask.ts";
+import { askText, mergeLine, orchestratorText, orderedText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
@@ -198,6 +198,43 @@ test("a red check at the end that was red before is compared by its two logs, an
 	assert.ok(statusText(open, h.now(), dir).includes("Open decision: compare (check `test` at the end of the run), with `run_compare`."));
 });
 
+test("a red check before the merge into the main branch is compared by its two logs", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["test"], checks: [], baselineRed: ["test"] });
+	h.finish();
+	h.red.main = ["test"];
+	const asked = recording(h);
+	h.integrate();
+	textFor(asked, "compare", ["is red at the merge into `main`, and it was red in the baseline", "`baseline.log`", "`main.log`"]);
+	const { state, decision } = asked[0];
+	const open = { ...state, decision: { decision, turn: true, missed: 0, refused: 0 } };
+	assert.ok(statusText(open, h.now(), dir).includes("Open decision: compare (check `test` at the merge into `main`), with `run_compare`."));
+});
+
+test("a stop is looked at with the owner's notes, and what they rule on does not stop the run again", () => {
+	const rule = "What the owner has ruled on in them does not stop the run again: then it is `met: false`.";
+	const h = new Host({ plans: twoPlans().map((p, i) => (i ? p : { ...p, stop_point: WORDS })) });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan", stopAt("the price is too high", true));
+	h.rule("up to 300\ndollars is fine");
+	h.report("p1-plan-2", stopAt("it got dearer", false));
+	const note = "- The owner ruled on the stop point “the price is too high”: up to 300 dollars is fine";
+	textFor(asked, "stop_check", ["Step `p1-plan-2`", note, rule]);
+
+	const merged = new Host({ plans: h.opts.plans });
+	const later = recording(merged);
+	merged.go();
+	merged.report("p1-plan", stopAt("the price is too high", true));
+	merged.rule("fine");
+	for (const step of ["p1-plan-2", "p1-execute", "p1-review1"]) merged.report(step);
+	textFor(later, "stop_check", ["The merged plan 1 `a` ends at a stop point.", "“the price is too high”: fine", rule]);
+	const first = new Host({ plans: h.opts.plans });
+	const none = recording(first);
+	first.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) first.report(step);
+	assert.doesNotMatch(textFor(none, "stop_check", []), /owner/);
+});
+
 test("the revision is asked with the merged plan's reports and open findings, and every pending plan", () => {
 	const h = new Host({ plans: [...twoPlans({ depends_on: [1], paths: ["src/print"] }), draft("c", { stop_point: WORDS })] });
 	const asked = recording(h);
@@ -343,6 +380,74 @@ test("the status of a halted run says why, and after the end where the report is
 		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
 });
 
+/** A run that has ended, with plan 2 blocked. */
+const ended = (h = new Host({ plans: twoPlans() })) => {
+	h.finish({ "p2-plan": { status: "blocked", summary: "no account" } });
+	return h;
+};
+
+test("the status after an order to merge says what came of it", () => {
+	const status = (h: Host) => {
+		const text = statusText(h.state, h.now(), dir);
+		assertFilled(text);
+		return text;
+	};
+	const h = ended();
+	assert.doesNotMatch(status(h), /main/);
+	h.mainFails = "main moved\nagain";
+	h.send({ type: "ordered" });
+	assert.ok(status(h).includes("The merge into `main` is under way."), status(h));
+	assert.doesNotMatch(status(h), /has ended|ended at/);
+	h.go();
+	assert.ok(status(h).includes("The last order to merge into `main` was refused:\n```\nmain moved\nagain\n```"), status(h));
+	h.mainFails = null;
+	h.integrate();
+	assert.ok(status(h).includes("Merged into `main` as `main2`."), status(h));
+	assert.doesNotMatch(status(h), /refused|under way|Still there/);
+	h.state = { ...h.state, deliveries: [{ ...h.state.deliveries[1], result: { commit: "c9", at: h.now(), stayed: ["demo is still there:\nlocked"] } }] };
+	assert.ok(status(h).includes("Still there:\ndemo is still there:\nlocked"), status(h));
+	assert.equal(mergeLine(h.state), "Merged into `main` as `c9`. Still there: demo is still there: locked");
+});
+
+test("the owner's line about a refused merge is one line, and names what he can do", () => {
+	const h = ended();
+	h.mainFails = "main moved\nagain";
+	h.integrate();
+	const line = "Not merged into `main`: main moved again. Set that right and order the merge again, or ";
+	assert.equal(mergeLine(h.state), `${line}give feedback that repairs it.`);
+	const halted = new Host({ plans: twoPlans() });
+	halted.finish({ "p2-plan": stopAt(WORDS) });
+	halted.mainFails = "main moved\nagain";
+	halted.integrate();
+	assert.equal(mergeLine(halted.state), `${line}rule on what halted the run.`);
+});
+
+test("the answer to an order to merge names each plan that is left out, and says that it is the last word", () => {
+	const text = orderedText(ended().state, { do: "integrate" });
+	assertFilled(text);
+	assert.ok(text.includes("Not in the merge:\n- plan 2 `b`: blocked, branch `demo-2`\nName them to the owner."), text);
+	assert.ok(text.includes("after the merge no ruling and no feedback is possible in this run"), text);
+	const complete = new Host({ plans: twoPlans() });
+	complete.finish();
+	assert.doesNotMatch(orderedText(complete.state, { do: "integrate" }), /Not in the merge|no ruling/);
+	const skipped = new Host({ plans: twoPlans() });
+	skipped.finish({ "p1-execute": stopAt(WORDS) });
+	assert.ok(orderedText(skipped.state, { do: "integrate" }).includes("- plan 2 `b`: skipped, no branch\n"));
+});
+
+test("the answer to a ruling on a red baseline says that the setup stays as it is", () => {
+	const h = new Host({ plans: twoPlans() });
+	const work = h.work.bind(h);
+	h.work = (w) => (w.do === "baseline" ? h.send({ type: "baseline_failed", reason: "npm ci fails" }) : work(w));
+	h.finish();
+	const ruling = { do: "rule", ruling: "try again" } as const;
+	assert.match(orderedText(h.state, ruling), /with the same setup\. When the setup is wrong, .*only a new run helps/);
+	const stopped = new Host({ plans: twoPlans() });
+	stopped.finish({ "p1-plan": stopAt(WORDS) });
+	assert.doesNotMatch(orderedText(stopped.state, ruling), /setup/);
+	assert.doesNotMatch(orderedText(h.state, { do: "feedback", scope: "x", paths: [] }), /setup/);
+});
+
 test("the status of a new run has no plans yet", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const text = statusText(h.state, h.now(), dir);
@@ -358,6 +463,16 @@ test("the orchestrator's instructions name the run, the spec and the language, w
 	assert.ok(text.includes("1. the spec `/runs/demo/spec.md`, and the owner's references and notes below;"), text);
 	assert.ok(text.includes("and the report's opening lines, in en."), text);
 	assert.ok(text.endsWith("**Owner's references.** None.\n\n**Owner's notes.** None.\n"), text);
+});
+
+test("the orchestrator's instructions say what the owner can order after the report, and that only he can", () => {
+	const text = orchestratorText(new Host({ plans: [draft("a")] }).state, dir);
+	const after = /\*\*After the report\.\*\*[\s\S]*?(?=\n\n\*\*)/.exec(text)?.[0] ?? "";
+	for (const part of [
+		"`run_rule`", "`run_feedback`", "`run_integrate`", "`scope`", "Never call one of these on your own",
+		"after the merge no ruling and no feedback is possible", "A question is answered without a tool",
+	])
+		assert.ok(after.includes(part), `${part} is not in:\n${text}`);
 });
 
 test("the orchestrator's instructions list the files that the owner approved, each with what it is", () => {

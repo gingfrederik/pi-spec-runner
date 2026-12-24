@@ -6,7 +6,7 @@ import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
-import type { Finding, Plan, PromptCheck, RunState } from "../core/state.ts";
+import type { Delivery, Finding, Plan, PromptCheck, RunState, Step } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText, type StepLaunch } from "../io/launch.ts";
 import { roleEnv } from "../role.ts";
@@ -23,8 +23,25 @@ const ANSWER_FINDINGS =
 
 /** The prompt that starts the step, and its line in the contract. */
 export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[] = []): StepText {
+	const { role, prompt } = usualText(run, dir, work, lacks);
+	const { plan, audit, delivery } = stepOf(run, work.step)!;
+	return { role, prompt: `${prompt}${ruledText((plan ?? audit ?? delivery)!.steps, work.step)}` };
+}
+
+/** For the step right after the one that the owner ruled on: most often the same one again. The later ones have it in their notes. */
+function ruledText(steps: Step[], name: string): string {
+	const before = steps[steps.findIndex((s) => s.name === name) - 1];
+	if (!before?.ruling) return "";
+	const { stop, summary } = before.report!;
+	const saw = stop ? `${stop.words ? `“${oneLine(stop.words)}”. ` : ""}${oneLine(stop.evidence)}` : oneLine(summary);
+	return `\n\nThe step before you, \`${before.name}\`, stopped: ${saw}\nThe owner ruled on that: ${before.ruling}\nGo on from what is already done.`;
+}
+
+function usualText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[]): StepText {
 	if (work.kind === "audit") return auditText(run, dir, work);
 	if (work.kind === "check") return checkText(run, dir, work);
+	const { delivery } = stepOf(run, work.step)!;
+	if (delivery) return mainSyncText(run, delivery); // its only other kind of step
 	const plan = planOf(run, work.plan!);
 	switch (work.kind) {
 		case "plan": return planText(run, dir, plan);
@@ -84,6 +101,7 @@ export const bullets = (items: string[]) => items.map((item) => `- ${oneLine(ite
 export const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
 
 function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
+	const asked = plan.kind === "feedback" ? "\nThe owner asked for this after the report. Where the spec says otherwise, this wins." : "";
 	const carried = plan.carried_over.length ? `\nCarried over from earlier plans:\n${bullets(plan.carried_over)}` : "";
 	return {
 		role:
@@ -94,7 +112,7 @@ function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
 			"that cannot be narrowed under `decisions`, with the script that would have to change. Report `recommended_executor` " +
 			"(`subagent-driven-development` or `executing-plans`), your one-sentence reason as `recommended_executor_reason`, and the " +
 			"plan's path as `plan_path`.",
-		prompt: `/skill:writing-plans ${dir.spec}\nScope of this plan: ${plan.scope}${carried}`,
+		prompt: `/skill:writing-plans ${dir.spec}\nScope of this plan: ${plan.scope}${asked}${carried}`,
 	};
 }
 
@@ -107,18 +125,28 @@ function executeText(plan: Plan): StepText {
 	};
 }
 
+const MERGER = "Never weaken or delete a test to make verification pass. Commit the merge.";
+const LIST_FILES = "List the conflicted files under `notes`.";
+const mergeOrder = (branch: string) => `Merge \`${branch}\` into this branch with \`git merge ${branch}\`; never rebase.`;
+const RESOLVE =
+	"Resolve each conflict so that both sides' behaviour is kept. Regenerate a generated file with its generator instead of " +
+	"merging it by hand. Then make `run_checks` green.";
+
 function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
 	const added = (p: Plan) => `${planName(p)}: ${p.steps.findLast((s) => s.kind === "execute")?.report?.summary ?? ""}`;
 	// A commit that is no plan's can move the integration branch too.
 	const since = lacks.length ? ` Since this branch was cut, these plans merged:\n${bullets(lacks.map(added))}` : "";
 	return {
-		role:
-			`Merger for plan \`${plan.n}\`. Never weaken or delete a test to make verification pass. Commit the merge. The plan file ` +
-			"lies outside the worktree: do not copy it in. List the conflicted files under `notes`.",
-		prompt:
-			`Merge \`${run.slug}\` into this branch with \`git merge ${run.slug}\`; never rebase.${since}\n` +
-			"Resolve each conflict so that both sides' behaviour is kept. Regenerate a generated file with its generator instead of " +
-			"merging it by hand. Then make `run_checks` green.",
+		role: `Merger for plan \`${plan.n}\`. ${MERGER} The plan file lies outside the worktree: do not copy it in. ${LIST_FILES}`,
+		prompt: `${mergeOrder(run.slug)}${since}\n${RESOLVE}`,
+	};
+}
+
+/** Git could not merge the main branch into the integration branch by itself. */
+function mainSyncText({ main_branch }: RunState, { conflict }: Delivery): StepText {
+	return {
+		role: `Merger for the merge into \`${main_branch}\`. ${MERGER} ${LIST_FILES}`,
+		prompt: `${mergeOrder(main_branch)} Git could not do it by itself: ${oneLine(conflict!)}\nNothing that \`${main_branch}\` has may be lost. ${RESOLVE}`,
 	};
 }
 
@@ -178,7 +206,9 @@ function fixText(dir: RunDir, plan: Plan, { step, round }: Launch): StepText {
 }
 
 /** Whose checker a check's session is, and the diff that it judges. */
-function checkedPlace(run: RunState, plan: Plan | null): { of: string; diff: string } {
+function checkedPlace(run: RunState, step: string): { of: string; diff: string } {
+	const { plan, delivery } = stepOf(run, step)!;
+	if (delivery) return { of: `the merge into \`${run.main_branch}\``, diff: `${run.main_branch}...HEAD` };
 	if (plan) return { of: `plan \`${plan.n}\``, diff: "@{upstream}...HEAD" };
 	return { of: "the finished run", diff: `${run.base_commit}...HEAD` }; // the integration branch has no upstream
 }
@@ -189,9 +219,9 @@ function asMessage(prompt: string): string {
 	return /^[-@]/.test(text) ? ` ${text}` : text;
 }
 
-function checkText(run: RunState, dir: RunDir, { step, plan, check }: Launch): StepText {
+function checkText(run: RunState, dir: RunDir, { step, check }: Launch): StepText {
 	const { prompt } = run.setup!.checks.find((c) => c.name === check) as PromptCheck;
-	const { of, diff } = checkedPlace(run, plan === null ? null : planOf(run, plan));
+	const { of, diff } = checkedPlace(run, step);
 	return {
 		role:
 			`Checker for ${of}. You wrote none of this code: edit nothing. The change is \`git diff ${diff}\`. The prompt is a check ` +
@@ -222,6 +252,7 @@ function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepT
 
 function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepText {
 	const left = run.plans.filter((p) => p.status === "blocked" || p.status === "skipped").map(planName);
+	const notes = run.notes.length ? " The owner's notes in your contract win over the spec. Audit them too." : "";
 	const leave_out = left.length ? ` Leave out requirements of these blocked or skipped plans: ${left.join(", ")}.` : "";
 	return {
 		role:
@@ -231,6 +262,6 @@ function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepTex
 			`Audit the spec \`${dir.spec}\` against \`git diff ${run.main_branch}...HEAD\` on this branch, section by section. Mark ` +
 			"every requirement and Done-when line built, accepted deviation, missing or wrong, citing file:line. Owner-only items (real " +
 			"devices, steps the spec reserves for the owner, features the product lacks) are listed apart and are not gaps: put them " +
-			`under \`manual_checks\`.${leave_out} Write \`${path.join(dir.step(step).root, "audit.md")}\`.`,
+			`under \`manual_checks\`.${leave_out}${notes} Write \`${path.join(dir.step(step).root, "audit.md")}\`.`,
 	};
 }

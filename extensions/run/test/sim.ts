@@ -95,7 +95,7 @@ export class Sim implements Multiplexer {
 	/** Does what a step of this kind does in its worktree, and returns its report. */
 	private perform(name: string, time: number, cwd: string, said: Partial<StepReport>): StepReport {
 		const { run } = this;
-		const { step, plan } = stepOf(run, name)!;
+		const { step, plan, delivery } = stepOf(run, name)!;
 		const own = (): Partial<StepReport> => {
 			switch (step.kind) {
 				case "plan": {
@@ -111,7 +111,7 @@ export class Sim implements Multiplexer {
 					return { commits: [hash], answers: openFindings(plan!).map(({ id }) => ({ id, result: "fixed", detail: hash })) };
 				}
 				case "sync":
-					git(cwd, "merge", "-q", "--no-edit", run.slug);
+					git(cwd, "merge", "-q", "--no-edit", "-X", "ours", delivery ? run.main_branch : run.slug);
 					return { commits: [git(cwd, "rev-parse", "HEAD")] };
 				case "review": {
 					const rechecked = toRecheck(plan!).map(({ id }) => ({ id, holds: true, why: "" }));
@@ -253,15 +253,16 @@ export type Simulated = {
 	answer?: SimModel["answer"];
 	stop_after?: number;
 	stop_in?: string;
+	then?: ((host: RunHost) => void)[]; // after each end of the run the next one, as if the owner had just typed
 };
-type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string };
+type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string; shown: string[] };
 
 /**
  * Runs a whole run from `run_setup` to its report. `stop_after`: stop the host after so many recorded
  * events, then start another one. `stop_in`: the same in the middle of the first work with this `workKey`.
  */
 export async function simulate(t: T, x: Simulated): Promise<Ended> {
-	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in } = x;
+	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in, then = [] } = x;
 	const { repo, dir, run: start, agent_dir } = simRun(t, { setup: null, baseline: null, plans: [] });
 	const sim = new Sim(t, dir);
 	const model = new SimModel();
@@ -302,14 +303,20 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 		drive();
 		await until(() => host.state.ended !== null, "the end of the run", LONG_MS);
 	}
+	for (const order of then) {
+		host!.ownerSpoke();
+		order(host!);
+		await until(() => host.state.ended !== null, "the end of the run after an order", LONG_MS);
+	}
 	await host!.stop();
 
 	const run = sim.run;
 	assert.deepEqual(events.reduce(apply, start), run);
-	assert.deepEqual(shown.filter((text) => !run.warnings.includes(text) && !text.startsWith("# demo: ")), [], "the host had trouble");
+	const expected = (text: string) => run.warnings.includes(text) || /^(# demo: |(Merged|Not merged) into `main`)/.test(text);
+	assert.deepEqual(shown.filter((text) => !expected(text)), [], "the host had trouble");
 	assert.equal(sim.windows.size, 0, "a window is left open");
 	assert.deepEqual(filesIn(dir.verify).filter((name) => name.startsWith("running-")), [], "a command is left");
-	return { run, repo, dir, sim, model, events, report: fs.readFileSync(dir.report, "utf8") };
+	return { run, repo, dir, sim, model, events, shown, report: fs.readFileSync(dir.report, "utf8") };
 }
 
 /** After all microtasks, in which the host begins what it intended, and before any I/O, which could already end it. */

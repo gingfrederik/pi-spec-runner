@@ -6,8 +6,10 @@ import type { Check, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup,
 
 export const isPrompt = (check: Check): check is PromptCheck => "prompt" in check;
 
-export function commandsAt({ checks }: Setup, at: "plan" | "end"): CommandCheck[] {
-	return checks.filter((c): c is CommandCheck => !isPrompt(c)).filter((c) => c.at.includes(at));
+export const allCommands = ({ checks }: Setup) => checks.filter((c): c is CommandCheck => !isPrompt(c));
+
+export function commandsAt(setup: Setup, at: "plan" | "end"): CommandCheck[] {
+	return allCommands(setup).filter((c) => c.at.includes(at));
 }
 
 export function promptsAt({ checks }: Setup, at: "plan" | "end"): PromptCheck[] {

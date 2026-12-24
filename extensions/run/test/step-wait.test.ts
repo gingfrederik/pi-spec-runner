@@ -4,7 +4,7 @@ import path from "node:path";
 import { test } from "node:test";
 import type { Check } from "../core/state.ts";
 import { runChecks } from "../io/checks.ts";
-import { readJson, writeJson } from "../io/dir.ts";
+import { readJson, saveState, writeJson } from "../io/dir.ts";
 import { StepSession } from "../step/session.ts";
 import { ask, Checks, checksText, type QuestionFile, waitLimit } from "../step/wait.ts";
 import { makeStep, makeTmp, type T } from "./repo.ts";
@@ -112,6 +112,14 @@ test("a check that a session does is not one of the step's", async (t) => {
 	await assert.rejects(checks.run(["look"], 30_000), /^Error: `run_checks` does not run look: the run does that itself\./);
 	await assert.rejects(checks.run(["test", "load"], 30_000), /`run_checks` does not run load: the run does that itself\./);
 	await assert.rejects(checks.run(["lint"], 30_000), /There is no check lint\. `run_checks` runs: test\./);
+});
+test("a step of the merge into the main branch runs the commands for the end too: all of them can refuse the merge", async (t) => {
+	const look: Check = { name: "look", source: "AGENTS.md", at: ["plan"], paths: [], prompt: "/skill:look" };
+	const { dir, run, name } = makeStep(t, "audit", { setup: { checks: [check("test", "true"), check("load", "true", { at: ["end"] }), look] } });
+	saveState(dir, { ...run, audits: [], deliveries: [{ d: 1, moved: true, conflict: null, steps: run.audits[0].steps, checks: null, result: null }] });
+	const checks = new Checks(new StepSession(dir.root, name, { session_id: "s1", session_file: null }));
+	assert.deepEqual((await checks.run(undefined, 30_000)).names, ["test", "load"]);
+	await assert.rejects(checks.run(["look"], 30_000), /`run_checks` does not run look/);
 });
 test("a run without checks", async (t) => {
 	assert.equal(checksText(await new Checks(setUp(t).step).run(undefined, 1000)), "This run has no command to run before a merge.");

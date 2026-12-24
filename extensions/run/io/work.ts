@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
 import { openDelivery } from "../core/after.ts";
-import { commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
+import { allCommands, commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
 import type { At, Launch, RunEvent, Work } from "../core/protocol.ts";
 import type { CommandCheck, PromptCheck, RunState, Setup } from "../core/state.ts";
@@ -128,8 +128,6 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 	}
 	return null;
 }
-
-const allCommands = ({ checks }: Setup) => checks.filter((check): check is CommandCheck => !isPrompt(check));
 
 /**
  * The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow.

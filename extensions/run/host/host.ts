@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { runGit } from "../../worktree/git.ts";
+import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
@@ -26,7 +27,7 @@ import { liveSubagents } from "../io/subagents.ts";
 import { doWork, type RepoWork, type WithoutTime } from "../io/work.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
-import { askText } from "./ask.ts";
+import { askText, mergeLine } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
 import { careOf } from "./watch.ts";
 
@@ -65,8 +66,11 @@ const PI_END_POLLS = 100; // of 100 ms each
 const MORE_STARTS = 5;
 const START_FAILS_FAST_MS = 30_000;
 const PANE_LINES = 20;
-/** Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again. */
-const DECIDED: RunEvent["type"][] = ["intended", "reopening", "asked_model", "fell_back"];
+/**
+ * Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again,
+ * and of an order the model hears that it was not taken.
+ */
+const DECIDED: RunEvent["type"][] = ["intended", "reopening", "asked_model", "fell_back", "ruled", "fed_back", "ordered"];
 const SETTLED = "This decision is settled without you now. End your turn.";
 
 export class RunHost {
@@ -87,7 +91,7 @@ export class RunHost {
 	private aborted: { at: number; told: boolean } | null = null; // the running turn, whoever started it; told: to `stuck`
 	private ran_at: number; // the last time that a turn was seen running
 	private quiet_from: number; // the last event of a turn, or the last time that the model was idle
-	private owner_spoke = false; // since the last turn ended
+	private owner_spoke = false; // since the last turn ended, and no order was taken for it
 	private owner_at = -Infinity; // the last sign that the owner is there
 	private draft = "";
 
@@ -113,10 +117,16 @@ export class RunHost {
 	}
 
 	start(): void {
-		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
 		this.draft = this.options.draft?.() ?? "";
 		const { decision } = this.state;
 		if (decision?.turn) this.send({ type: "turn_ended", decision: decision.decision, ending: "restart" }); // of the host before
+		this.drive();
+	}
+
+	/** Looks at every tick, and when a step writes something, until the run ends. */
+	private drive(): void {
+		this.rest(); // the end of the run may not have done it yet
+		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
 		this.timer = setInterval(() => {
 			this.clock();
 			this.wake();
@@ -150,6 +160,7 @@ export class RunHost {
 	private rest(): void {
 		clearInterval(this.timer);
 		clearTimeout(this.soon);
+		this.soon = undefined; // an order can wake it again
 		for (const watcher of this.watchers.splice(0)) watcher.close();
 	}
 
@@ -342,6 +353,18 @@ export class RunHost {
 		return [];
 	}
 
+	/** What the owner ordered after the report. [] when it is taken; otherwise what stands in the way. */
+	order(order: Order, choices: Choice[] = []): string[] {
+		if (this.dead) return ["This is not recorded: another process drives the run."];
+		if (!this.owner_spoke) return ["Only a message that the owner types in this tab can start this."];
+		const problems = orderProblems(this.state, order);
+		if (problems.length) return problems;
+		if (!this.send(eventOf(order, choices))) return ["This cannot be saved now, so nothing has begun. This tab shows why: tell the owner."];
+		this.owner_spoke = false; // one message is one order, also when a merge is refused in the same turn
+		this.drive();
+		return [];
+	}
+
 	turnStarted(): void {
 		this.turnEvent();
 		if (this.turn) this.turn.started = true;
@@ -355,7 +378,8 @@ export class RunHost {
 	/** Can come for any turn, also for one from before the host's question, which has not started then. */
 	turnEnded(how: "completed" | "outage" | "other"): void {
 		const { owner_spoke } = this;
-		this.owner_spoke = false;
+		// What he ordered after the end can still be done by the turn that follows the outage.
+		if (how !== "outage" || !this.state.ended) this.owner_spoke = false;
 		this.aborted = null;
 		this.quiet_from = this.clock(); // the model can be busy a moment longer
 		if (this.turn?.started) this.endTurn(how !== "completed" ? how : owner_spoke ? "restart" : "no_call");
@@ -486,7 +510,8 @@ export class RunHost {
 	private writeReport(): Unsent {
 		const text = this.composeReport();
 		writeAtomic(this.dir.report, text);
-		this.options.show(text);
+		// He has read the report of a run that he then orders to merge.
+		this.options.show(this.state.resumed.at(-1)?.by === "merge" ? mergeLine(this.state) : text);
 		return { type: "report_written" };
 	}
 
@@ -669,6 +694,14 @@ export class RunHost {
 			if ((e as NodeJS.ErrnoException).code === "ENOENT") return report;
 			throw e;
 		}
+	}
+}
+
+function eventOf(order: Order, choices: Choice[]): Unsent {
+	switch (order.do) {
+		case "rule": return { type: "ruled", ruling: order.ruling, choices };
+		case "feedback": return { type: "fed_back", scope: order.scope, paths: order.paths, choices };
+		case "integrate": return { type: "ordered" };
 	}
 }
 

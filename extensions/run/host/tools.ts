@@ -3,13 +3,15 @@ import fs from "node:fs";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { Order } from "../core/after.ts";
 import type { Answer } from "../core/protocol.ts";
+import type { Choice } from "../core/state.ts";
 import { loadState, readJson, type RunDir, runDir } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
 import { holds, type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
 import { textResult } from "../step/tools.ts";
-import { statusText } from "./ask.ts";
+import { orderedText, statusText } from "./ask.ts";
 import { RunHost } from "./host.ts";
 import { isOutage } from "./outage.ts";
 import { startRun } from "./start.ts";
@@ -232,6 +234,12 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		return { ...textResult("Applied. End your turn."), terminate: true };
 	};
 
+	const take = (order: Order, choices?: Choice[]) => {
+		const before = host.state;
+		failOn(host.order(order, choices));
+		return textResult(orderedText(before, order));
+	};
+
 	pi.registerTool({
 		name: "run_setup",
 		label: "Settle the setup",
@@ -336,6 +344,43 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		async execute(_id, note) {
 			failOn(host.note(note));
 			return textResult("Recorded.");
+		},
+	});
+	pi.registerTool({
+		name: "run_rule",
+		label: "Go on after a ruling",
+		description: "After the report: pass on what the owner decided about the stop that halted the run. The run goes on.",
+		parameters: Type.Object({
+			ruling: Type.String({ description: "The owner's decision, so that someone who did not read the message understands it." }),
+			choices,
+		}),
+		...ALL,
+		async execute(_id, { ruling, choices }) {
+			return take({ do: "rule", ruling }, choices);
+		},
+	});
+	pi.registerTool({
+		name: "run_feedback",
+		label: "Take the owner's feedback",
+		description: "After the report: make a plan of what the owner wants to be different. The run goes on with it.",
+		parameters: Type.Object({
+			scope: Type.String({ description: "What the plan has to change, with everything its planner has to know." }),
+			paths: list("The files and directories it will write, relative to the repo's root. [] when the run has one lane."),
+			choices,
+		}),
+		...ALL,
+		async execute(_id, { scope, paths, choices }) {
+			return take({ do: "feedback", scope, paths }, choices);
+		},
+	});
+	pi.registerTool({
+		name: "run_integrate",
+		label: "Merge the run",
+		description: "After the report: merge the run into the main branch, because the owner ordered it.",
+		parameters: Type.Object({}),
+		...ALL,
+		async execute() {
+			return take({ do: "integrate" });
 		},
 	});
 	pi.registerTool({

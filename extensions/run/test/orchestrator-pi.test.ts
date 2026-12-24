@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { newPlan } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { Halt, RunState } from "../core/state.ts";
@@ -13,7 +14,7 @@ import { aDraft, makeStep, makeTmp, ownTmux, SPEC, type T, write } from "./repo.
 import { aCheck, until } from "./sim.ts";
 
 const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish"];
-const OWN = [...DECIDING, "run_note", "run_status"];
+const OWN = [...DECIDING, "run_note", "run_status", "run_rule", "run_feedback", "run_integrate"];
 const HANG: Say = { hang: "until aborted" };
 const check = (command = "true") => ({ name: "health", source: "AGENTS.md", command });
 const setup = (x: Record<string, unknown> = {}): Say => [
@@ -277,6 +278,44 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.notEqual(owner!.beat, before.owner!.beat); // released, and taken again
 		await closeStep(o.dir.orchestrator, o.mux);
 		assert.equal(o.look().owner, null);
+	});
+
+	it("what the owner types after the end can start feedback, and a message of an extension cannot", async (t) => {
+		const file = path.join(makeTmp(t), "pokes.ts");
+		fs.writeFileSync(file, `export default (pi) => {
+			pi.registerCommand("as-user", { handler: async () => pi.sendUserMessage("merge it") });
+			pi.registerCommand("as-session", {
+				handler: async () => pi.sendMessage({ customType: "intercom_message", content: "make it red", display: true }, { triggerTurn: true }),
+			});
+		};`);
+		const feedback = (scope: string): Say => [["run_feedback", { scope, paths: [], choices: [] }]];
+		const merge: Say = [["run_integrate", {}]];
+		const plan = newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null });
+		const o = await runOrchestrator(t, {
+			says: ["hello", merge, "a", feedback("red"), "b", feedback("blue"), "c", HANG],
+			prepare: (run) => void Object.assign(run, { plans: [{ ...plan, status: "merged" }], head: "c1", opening: { text: "Done." }, ended: "2026-01-02T00:00:00Z" }),
+			flags: ["-e", file],
+		});
+		const turn = async (typed: string, seen: number) => {
+			await o.mux.send(o.handle, typed);
+			return o.until((now) => now.seen.length === seen, `the turn after ${typed}`);
+		};
+		await o.until(runs, "the lease");
+		await turn("Hi", 1);
+		await o.shows("hello");
+		await o.mux.send(o.handle, "/reload");
+		await o.shows("Reloaded keybindings");
+		const poked = await turn("/as-user", 3);
+		const sent = await turn("/as-session", 5);
+		assert.deepEqual([sent.run.ended, sent.events], ["2026-01-02T00:00:00Z", []]);
+		assert.deepEqual([poked.seen[1], sent.seen[3]], ["merge it", "make it red"]);
+		for (const text of [poked.seen[2], sent.seen[4]]) assert.match(text, /^Only a message that the owner types in this tab can start this\./);
+
+		const { run, seen, events } = await turn("Make it blue", 8);
+		assert.deepEqual(run.plans.slice(1).map((p) => [p.kind, p.scope]), [["feedback", "blue"]]);
+		assert.match(seen[6], /^Recorded: the feedback becomes a plan of this run/);
+		assert.match(seen[7], /^Decision: setup/); // the run is driven again
+		assert.equal(events[0].type, "fed_back");
 	});
 
 	it("an orchestrator that loses the lease does nothing more", async (t) => {
