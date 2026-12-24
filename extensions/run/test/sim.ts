@@ -152,7 +152,6 @@ export class Sim implements Multiplexer {
 
 	async send(): Promise<void> {}
 	async focus(): Promise<void> {}
-	async end(): Promise<void> {}
 }
 
 /** Each text it gets is one turn, in which it answers the open decision or says nothing. */

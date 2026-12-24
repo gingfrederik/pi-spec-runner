@@ -16,8 +16,6 @@ export type Multiplexer = {
 	close(handle: string): Promise<void>;
 	/** Shows the window to whoever looks at the multiplexer. Never rejects: nobody may be looking. */
 	focus(handle: string): Promise<void>;
-	/** Closes a Rex session that has no tab left. tmux does that by itself. */
-	end(mux: Mux, session: string): Promise<void>;
 };
 
 const LIMIT_MS = 30_000;
@@ -134,14 +132,6 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 			} catch {
 				// no handle of ours, or no answer, and then no more is asked
 			}
-		},
-		async end(mux, session) {
-			if (mux === "tmux") return;
-			const id = await rexSession(session);
-			if (!id) return;
-			const { windows } = JSON.parse(await output("rex", "window", "ls", "-s", id, "--json"));
-			// Only a list that is there and empty: any other answer is not "no tab left".
-			if (Array.isArray(windows) && !windows.length) await output("rex", "kill", id);
 		},
 	};
 }

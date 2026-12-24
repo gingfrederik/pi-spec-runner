@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
 import { currentMux, type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
-import { makeTmp, ownTmux, type T } from "./repo.ts";
+import { endRex, makeTmp, ownTmux, type T } from "./repo.ts";
 
 /** out: a string, or an object sent as JSON; dies: the runner rejects. */
 type Reply = { code?: number; out?: unknown; dies?: true };
@@ -156,27 +156,6 @@ test("an unknown handle calls nothing", async () => {
 	assert.deepEqual(calls, []);
 });
 
-for (const [name, labels, windows, killed] of [
-	["an empty session is closed", ["demo"], { windows: [] }, true],
-	["one with a tab stays", ["demo"], { windows: [{}] }, false],
-	["one whose tabs are unknown stays", ["demo"], {}, false],
-	["another run's session stays", ["demo-2"], { windows: [] }, false],
-] as [string, string[], object, boolean][])
-	test(`end, rex: ${name}`, async () => {
-		const { calls, mux } = fake({ "rex ls": sessions(...labels), "rex window ls": { out: windows } });
-		await mux.end("rex", "demo");
-		assert.deepEqual(calls.filter((c) => c[1] === "kill"), killed ? [["rex", "kill", "session:0"]] : []);
-		if (killed) assert.deepEqual(calls.slice(0, 2), [LIST, ["rex", "window", "ls", "-s", "session:0", "--json"]]);
-	});
-
-test("end does nothing in tmux, and closes no session whose tabs cannot be listed", async () => {
-	const { calls, mux } = fake({ "rex ls": sessions("demo"), "rex window ls": { code: 4 } });
-	await mux.end("tmux", "demo");
-	assert.deepEqual(calls, []);
-	await assert.rejects(mux.end("rex", "demo"), /boom/);
-	assert.ok(!calls.some((c) => c[1] === "kill"));
-});
-
 async function until(what: string, ok: () => Promise<boolean>): Promise<void> {
 	for (let i = 0; i < 50; i++) {
 		if (await ok()) return;
@@ -200,13 +179,13 @@ async function useReal(t: T, mux: Multiplexer, kind: Mux, session: string, gone:
 		await mux.close(handles[0]);
 		await until("the window is gone", async () => !(await mux.alive(handles[0])));
 		assert.equal(await mux.alive(handles[1]), true);
-		await mux.end(kind, session);
+		if (kind === "rex") endRex(session);
 		assert.equal(await gone(), false);
 	} finally {
 		for (const handle of handles) await mux.close(handle);
 	}
 	await until("the windows are gone", async () => !(await Promise.all(handles.map(mux.alive))).includes(true));
-	await mux.end(kind, session);
+	if (kind === "rex") endRex(session);
 	assert.equal(await gone(), true);
 }
 

@@ -14,7 +14,7 @@ import { type Multiplexer, type Mux, multiplexer } from "../io/mux.ts";
 import { openOrchestrator } from "../io/orchestrator.ts";
 import { type Role, roleEnv } from "../role.ts";
 import type { StepState } from "../step/session.ts";
-import { type makeStep, ownTmux, type T } from "./repo.ts";
+import { endRex, type makeStep, ownTmux, type T } from "./repo.ts";
 import { atEnd, LONG_MS, simRun } from "./sim.ts";
 
 /** The arguments as an object, or as the text that the model wrote. */
@@ -106,7 +106,7 @@ export async function runStep(
 		}
 	} finally {
 		await closeWindow(files.process, () => mux.close(handle));
-		await mux.end(which, run.slug);
+		if (which === "rex") endRex(run.slug);
 	}
 }
 

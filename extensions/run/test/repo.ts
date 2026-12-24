@@ -30,6 +30,16 @@ export function ownTmux(t: T): string[] {
 	return args;
 }
 
+/** Closes a test's own Rex session when it has no tab left. tmux does that by itself. */
+export function endRex(label: string): void {
+	const rex = (...args: string[]) => execFileSync("rex", args, { stdio: "pipe" }).toString();
+	const own = JSON.parse(rex("ls", "--json")).sessions.find((s: { label: string }) => s.label === label);
+	if (!own) return;
+	const { windows } = JSON.parse(rex("window", "ls", "-s", own.session_id, "--json"));
+	// Only a list that is there and empty: any other answer is not "no tab left".
+	if (Array.isArray(windows) && !windows.length) rex("kill", own.session_id);
+}
+
 export function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" }).toString().trim();
 }
