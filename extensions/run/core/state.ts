@@ -2,15 +2,19 @@
  * The state of a run: `run.json`, version 2. Plain JSON, changed only by `apply`.
  *
  * Each plan has one ledger of findings. Any of its steps can file one, a fix or a redfix answers it,
- * and a later review rechecks the answer.
+ * and a later review rechecks the answer. A check that passes confirms the findings of its own earlier sessions.
  *
  * A check is a command, or a prompt that a step session of its own answers. Results refer to a check
  * by its name only.
+ *
+ * When every plan has ended, a round follows: the audit, then the checks for the end. One gap plan
+ * closes what they found, and brings the next round.
  *
  * One addition comes later and needs no change to these fields: after the report, a ruling on a stop
  * reopens the plans whose `why.by` is `stop` or `halt`, and the owner's feedback becomes a plan of the
  * new `Plan.kind` `feedback`.
  */
+import { MAX_GAP_PLANS } from "./end.ts";
 import type { Decision, Work } from "./protocol.ts";
 
 /** ISO 8601 UTC. */
@@ -73,7 +77,7 @@ export type StepReport = {
 export type Step = {
 	name: string;
 	kind: StepKind;
-	round: number | null; // of a review, a fix or an audit; of a check: its number in the plan
+	round: number | null; // of a review, a fix or an audit; of a check: its number in the plan, or at the end the round's g
 	check: string | null; // Check.name, for kind check
 	session_id: string;
 	handle: string | null; // its tmux window or Rex tab; null until it is open
@@ -95,7 +99,7 @@ export type Finding = {
 	category: string;
 	blocking: boolean;
 	answer: (FindingAnswer & { by: string }) | null; // null: open. by: the step
-	rechecked: { by: string; holds: boolean; why: string } | null; // of its last answer; holds false: it is open again
+	rechecked: { by: string; holds: boolean; why: string } | null; // of its last answer. by: a review, or its check, which passes now; holds false: it is open again
 };
 export type CheckRun = {
 	stage: "start" | "merge" | "end" | "main"; // before the plan's first step or its merge, at the end of the run, or before the merge into the main branch
@@ -128,14 +132,17 @@ export type Plan = {
 	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none
 	revision: "none" | "due" | "done"; // of the later plans, after this one merged
 };
+/** One round at the end of the run: the audit, and the checks for the end after it. */
 export type Audit = {
 	g: number;
 	commit: string; // the integration branch when it started
-	steps: Step[]; // 1, or 2 when it was repeated
+	steps: Step[]; // of the audit 1, or 2 when it was repeated; then the sessions of the end checks
 	file: string | null;
-	gaps: string[] | null; // null until it finished
-	gap_plan: number | null; // the plan that closes the gaps
-	incomplete: boolean; // it did not finish, also not when repeated
+	gaps: string[] | null; // null until the audit finished
+	checks: CheckRun | null; // of the end checks; null while they have not run, or when there are none
+	closed: boolean; // nothing of this round is left to do
+	gap_plan: number | null; // the plan that closes the gaps, and the red end checks
+	incomplete: boolean; // the audit did not finish, also not when repeated
 	checked_stops: string[]; // its steps whose stop was no stop point
 };
 export type Question = {
@@ -149,7 +156,7 @@ export type Question = {
 export type Choice = { choice: string; reason: string; alternatives: string[] };
 export type Halt = {
 	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
-	plan: number | null; // null for a stop point too, when an audit met it
+	plan: number | null; // null for a stop point too, when an audit or an end check met it
 	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;
 	at: Time;
@@ -186,6 +193,7 @@ export type RunState = RunInfo & {
 	plans: Plan[];
 	integrating: number | null; // the plan that holds the steps from sync to merge
 	audits: Audit[];
+	gap_plans_left: number;
 	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
 	decision: OpenDecision | null; // the one the model was asked for
 	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
@@ -207,6 +215,7 @@ export function newRun(info: RunInfo): RunState {
 		plans: [],
 		integrating: null,
 		audits: [],
+		gap_plans_left: MAX_GAP_PLANS,
 		doing: [],
 		decision: null,
 		outage: null,

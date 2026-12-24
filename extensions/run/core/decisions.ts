@@ -32,6 +32,9 @@ export function dueDecisions(state: RunState): Decision[] {
 		for (const check of run ? verdict(state, run).undecided : [])
 			due.push({ kind: "compare", plan: plan.n, run: plan.check_runs.length, check });
 	}
+	const round = state.audits.at(-1);
+	for (const check of round?.checks ? verdict(state, round.checks).undecided : [])
+		due.push({ kind: "compare", plan: "end", run: round!.g, check });
 	for (const plan of state.plans.filter(revisionIsDue)) due.push({ kind: "revise", plan: plan.n });
 	return due;
 }

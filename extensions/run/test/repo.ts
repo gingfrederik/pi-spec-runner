@@ -113,7 +113,9 @@ export function makeStep(
 		...newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null }),
 		status: "running", lane, branch: "demo-1-a", worktree: repo, findings, steps: [step],
 	};
-	const audit: Audit = { g: 1, commit: own, steps: [step], file: null, gaps: null, gap_plan: null, incomplete: false, checked_stops: [] };
+	const audit: Audit = {
+		g: 1, commit: own, steps: [step], file: null, gaps: null, checks: null, closed: false, gap_plan: null, incomplete: false, checked_stops: [],
+	};
 	const plain = aRun(repo, { integration_worktree: repo, base_commit, head: base_commit });
 	const run: RunState = { ...plain, setup: { ...plain.setup!, ...setup }, ...(kind === "audit" ? { audits: [audit] } : { plans: [plan] }) };
 

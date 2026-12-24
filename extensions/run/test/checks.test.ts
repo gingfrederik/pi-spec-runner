@@ -4,7 +4,7 @@ import { apply } from "../core/apply.ts";
 import { commandsAt, newCheck, promptDue, promptsAt, runAt, verdict } from "../core/checks.ts";
 import { isTail, workKey } from "../core/plans.ts";
 import type { CheckRun, Step, StepReport } from "../core/state.ts";
-import { blockers, draft, Host } from "./host.ts";
+import { blockers, draft, Host, stopAt } from "./host.ts";
 
 function toReview(opts: { checks?: string[]; prompts?: string[]; baselineRed?: string[] } = {}) {
 	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })], ...opts });
@@ -146,6 +146,17 @@ test("a prompt check that is still red after redfix lets the other ones run befo
 	assert.equal(h.plan(1).why?.reason, "still red after redfix: look, call");
 });
 
+test("a blocking finding of the redfix brings the review rounds that are left, and then the checks again", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.report("p1-review1");
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-redfix"]);
+	assert.deepEqual(h.report("p1-redfix", blockers(1)), ["p1-review2"]);
+	assert.deepEqual(h.report("p1-review2", blockers(1)), ["p1-fix2"]);
+	assert.deepEqual(h.report("p1-fix2"), ["p1-review3"]);
+	assert.deepEqual(h.report("p1-review3"), ["verify p1 merge", "p1-check2"]);
+	assert.equal(h.report("p1-check2")[0], "merge p1");
+});
+
 test("a finding that does not block leaves the check green and stays in the ledger", () => {
 	const h = toReview({ prompts: ["look"] });
 	h.report("p1-review1");
@@ -165,6 +176,23 @@ test("a check session that fails, or does not say what it found, blocks the plan
 		h.report("p1-check1", report);
 		assert.deepEqual([h.plan(1).status, h.plan(1).why], ["blocked", { by: "step", reason }]);
 	}
+});
+
+test("a stop point of the spec that a check session meets halts the run", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.report("p1-review1");
+	assert.deepEqual(h.report("p1-check1", stopAt("stop when big")), ["ask finish", "write_report"]);
+	assert.deepEqual([h.state.halt?.why, h.state.halt?.plan, h.state.halt?.words], ["stop_point", 1, "stop when big"]);
+	assert.deepEqual([h.plan(1).why, h.plan(2).status], [{ by: "stop", reason: "stop when big: seen" }, "skipped"]);
+});
+
+test("a stop of a check session whose words are not in the spec is looked at; not met, it blocks the plan", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.report("p1-review1");
+	assert.deepEqual(h.report("p1-check1", stopAt("x", false)), ["ask stop_check p1", "audit1"]);
+	assert.deepEqual([h.state.halt, h.plan(1).why], [
+		null, { by: "step", reason: "p1-check1 stopped: x: seen. No stop point of the spec: fine" },
+	]);
 });
 
 test("a prompt check that nothing touches does not run", () => {

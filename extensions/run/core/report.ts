@@ -92,18 +92,20 @@ function openItem(run: RunState, { kind, plan: n, text }: OpenItem, say: Say): s
 		case "gap": return `${say("Gap")}: ${oneLine(text)}`;
 		case "finding": return `${say("Unresolved blocking finding")}, ${planName(planOf(run, n!), say)}: ${oneLine(text)}`;
 		case "check": return `${say("Check")} \`${text}\`: ${openCheck(run, text, say)}`;
+		case "unchecked": return `${say("Check")} ${oneLine(text)} — ${say("not finished")}`;
 	}
 }
 
 const resultWord = ({ ok, timed_out }: CheckResult) => (timed_out ? "timed out" : ok ? "green" : "red");
 
-/** Why a check is open: it was red the last time, it never ran, or it did not run before the last merge. */
+/** Why a check is open: it was red the last time, it never ran or did not finish, or it did not run before the last merge. */
 function openCheck(run: RunState, name: string, say: Say): string {
-	const { plan, result } = lastResults(run).get(name)!;
-	if (result) return `${say(resultWord(result))}, ${say("Log")}: \`${result.log}\``;
+	const { at, result } = lastResults(run).get(name)!;
+	if (result) return `${say(resultWord(result))}${result.log && `, ${say("Log")}: \`${result.log}\``}`;
+	if (at === "end") return say("not finished");
 	const merged = run.plans.filter((p) => p.merged).flatMap((p) => p.check_runs.flatMap((r) => r.results));
 	const ran = [...(run.baseline?.results ?? []), ...merged].some((r) => r.check === name);
-	return ran && plan !== null ? `${say("did not run before the merge of")} ${say("Plan")} ${plan}` : say("never ran");
+	return ran && at !== null ? `${say("did not run before the merge of")} ${say("Plan")} ${at}` : say("never ran");
 }
 
 /** A table cell is one line, and a `|` in it must not end it. */
@@ -123,9 +125,10 @@ function checkLines(run: RunState, say: Say): string[] {
 	return [...table(head, rows), "", say("Nothing else was checked.")];
 }
 
-function checkRow(run: RunState, { name, source, command }: Check, { plan, result }: LastResult, say: Say): string[] {
+function checkRow(run: RunState, { name, source, command }: Check, { at, result }: LastResult, say: Say): string[] {
 	const before = run.baseline?.results.find((r) => r.check === name);
-	const after = plan === null ? "" : `${say(result ? resultWord(result) : "did not run")}, ${say("Plan")} ${plan}`;
+	const word = result ? resultWord(result) : at === "end" ? "not finished" : "did not run";
+	const after = at === null || at === "baseline" ? "" : `${say(word)}${at === "end" ? "" : `, ${say("Plan")} ${at}`}`;
 	const log = result?.log ?? before?.log;
 	return [
 		name,

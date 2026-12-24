@@ -1,11 +1,12 @@
 /** What an event means for the state. The only place that changes it. */
 import { blockWhenRed, isPrompt } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
+import { closeRound } from "./end.ts";
 import { block, changePlans, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
-import type { Audit, RunState, Time } from "./state.ts";
+import type { Audit, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** Returns `state` itself when the event changes nothing, for example because it came twice. */
 export function apply(state: RunState, event: RunEvent): RunState {
@@ -14,6 +15,7 @@ export function apply(state: RunState, event: RunEvent): RunState {
 	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
 	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
 	endPlansOfHalt(s);
+	closeRound(s);
 	if (s.decision && !isDue(s, s.decision.decision)) {
 		s.decision = null;
 		// Nobody tries to reach the model any more. After a fallback the outage still counts for the next decision.
@@ -55,11 +57,20 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "checked": {
 			const work = s.doing.map((d) => d.work).find((w) => w.do === "verify" && w.plan === e.plan);
-			if (!work || !("stage" in work) || !finished(s, workKey(work))) return false;
-			const plan = planOf(s, work.plan);
+			if (!work || !finished(s, workKey(work))) return false;
 			const { results, prompts } = e;
-			plan.check_runs.push({ stage: work.stage, results, prompts, compared: [], after: plan.steps.at(-1)?.name ?? null });
-			blockWhenRed(s, plan);
+			const checked = (stage: CheckRun["stage"], steps: Step[]): CheckRun => ({
+				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null,
+			});
+			if ("stage" in work) {
+				const plan = planOf(s, work.plan);
+				plan.check_runs.push(checked(work.stage, plan.steps));
+				blockWhenRed(s, plan);
+			}
+			if (work.plan === "end") {
+				const round = s.audits.at(-1)!;
+				round.checks = checked("end", round.steps);
+			}
 			return true;
 		}
 
@@ -214,7 +225,9 @@ function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch,
 function auditOf(s: RunState, g: number): Audit {
 	const old = s.audits.find((a) => a.g === g);
 	if (old) return old;
-	const audit: Audit = { g, commit: s.head, steps: [], file: null, gaps: null, gap_plan: null, incomplete: false, checked_stops: [] };
+	const audit: Audit = {
+		g, commit: s.head, steps: [], file: null, gaps: null, checks: null, closed: false, gap_plan: null, incomplete: false, checked_stops: [],
+	};
 	s.audits.push(audit);
 	return audit;
 }

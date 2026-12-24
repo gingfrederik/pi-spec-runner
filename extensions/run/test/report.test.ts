@@ -235,6 +235,20 @@ test("before the run has ended the total time counts to the writing of the repor
 	assertHas(report(h), "- Total time: 3 h 0 min");
 });
 
+test("what the checks at the end left open is said without a plan", () => {
+	const lost = { status: "failed" as const };
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look", "call", "walk"] });
+	h.state = { ...h.state, gap_plans_left: 0 };
+	h.alwaysRed.end = ["load"];
+	h.finish({ "end1-check1": blockers(1), "end1-check2": lost, "end1-check3": lost, "end1-check4": { not_checked: ["dark mode"] } });
+	const open = section(report(h), "Open items").split("\n").slice(2);
+	assert.deepEqual(open.filter(Boolean), [
+		"- Check `load`: red, Log: `end.log`", "- Check `look`: red", "- Check `call`: not finished", "- Check walk: dark mode — not finished",
+	]);
+	assertHas(section(report(h), "Checks"), "| load | AGENTS.md | `load` | green | red | `end.log` |");
+	assert.doesNotMatch(report(h), /Plan (null|end)/);
+});
+
 test("an audit round says its gaps or that it did not finish", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.finish({ audit1: { gaps: ["no\nprinter"] }, audit2: { status: "failed" }, "audit2-2": { status: "failed" } });

@@ -1,10 +1,10 @@
 /** When a run is over, and what came out of it. Code says so, not the model. */
+import { isPrompt, lastRun } from "./checks.ts";
 import { revisionIsDue, stopIsOpen } from "./plans.ts";
-import type { CheckResult, RunState } from "./state.ts";
+import type { Check, CheckResult, CheckRun, RunState } from "./state.ts";
 
-export const MAX_AUDITS = 3;
-
-export type OpenItem = { kind: "plan" | "audit" | "gap" | "finding" | "check"; plan: number | null; text: string };
+/** text: of a check its name; of `unchecked` "<check>: <what it could not check>". plan: null at the end of the run too. */
+export type OpenItem = { kind: "plan" | "audit" | "gap" | "finding" | "check" | "unchecked"; plan: number | null; text: string };
 export type Outcome = { result: "complete" | "halted" | "complete with open items"; items: OpenItem[] };
 
 /** Every plan has ended, and nothing after a merge is still open. */
@@ -13,11 +13,10 @@ export function plansDone(state: RunState): boolean {
 	return state.plans.length > 0 && ended && !state.plans.some((p) => stopIsOpen(p) || revisionIsDue(p));
 }
 
-/** The last audit found nothing, could not finish, or is the last one allowed. */
-export function auditsDone(state: RunState): boolean {
-	const last = state.audits.at(-1);
-	if (!last?.gaps) return last?.incomplete ?? false;
-	return !last.gaps.length || last.g >= MAX_AUDITS;
+/** The last round is closed, left nothing for a gap plan, or no gap plan was left, and nothing merged since. */
+export function auditsDone({ audits, head }: RunState): boolean {
+	const last = audits.at(-1);
+	return !!last?.closed && last.gap_plan === null && last.commit === head;
 }
 
 /** Only the report is left to do. */
@@ -27,7 +26,7 @@ export function runOver(state: RunState): boolean {
 }
 
 export function outcome(state: RunState): Outcome {
-	const items = [...openPlans(state), ...openAudit(state), ...unresolvedFindings(state), ...redChecks(state)];
+	const items = [...openPlans(state), ...openAudit(state), ...unresolvedFindings(state), ...redChecks(state), ...unchecked(state)];
 	if (state.halt) return { result: "halted", items };
 	return { result: items.length ? "complete with open items" : "complete", items };
 }
@@ -55,32 +54,55 @@ function unresolvedFindings({ plans }: RunState): OpenItem[] {
 }
 
 export type LastResult = {
-	plan: number | null; // the plan whose merge it was; null: the baseline, or no run at all
-	result: CheckResult | null; // null: it did not run
+	at: "baseline" | "end" | number | null; // number: the plan whose merge it was; null: it never ran
+	result: CheckResult | null; // null: it has none from there
 };
 
 /**
- * What each check did the last time: in the baseline, or before a merge. A check without `paths` has
- * to run before every merge, so the last merge decides about it, also when it has no result of it.
+ * What each check did the last time: in the baseline, before a merge, or at the end for a check that
+ * is asked for there. A check that was needed there decides, also when it has no result: one without
+ * `paths` always is.
  */
-export function lastResults({ setup, baseline, plans }: RunState): Map<string, LastResult> {
+export function lastResults({ setup, baseline, plans, audits }: RunState): Map<string, LastResult> {
 	const checks = setup?.checks ?? [];
-	const last = new Map<string, LastResult>(checks.map(({ name }) => [name, { plan: null, result: null }]));
-	const take = (plan: number | null, results: CheckResult[]) => {
-		for (const result of results) last.set(result.check, { plan, result });
+	const last = new Map<string, LastResult>();
+	for (const { name } of checks) {
+		const result = baseline?.results.find((r) => r.check === name) ?? null;
+		last.set(name, { at: result && "baseline", result });
+	}
+	const take = (at: "end" | number, asked: Check[], run: CheckRun | null) => {
+		for (const { name, paths } of asked) {
+			const result = run?.results.find((r) => r.check === name) ?? null;
+			if (result || !paths.length || run?.prompts.includes(name)) last.set(name, { at, result });
+		}
 	};
-	take(null, baseline?.results ?? []);
 	const when = (at: string | undefined) => Date.parse(at ?? "");
 	const merged = plans.filter((p) => p.merged).sort((a, b) => when(a.merged?.at) - when(b.merged?.at));
-	for (const plan of merged) {
-		for (const { name, paths } of checks) if (!paths.length) last.set(name, { plan: plan.n, result: null });
-		take(plan.n, plan.check_runs.at(-1)?.results ?? []);
-	}
+	for (const plan of merged) take(plan.n, checks.filter((c) => c.at.includes("plan")), lastRun(plan));
+	const round = audits.findLast((a) => a.closed);
+	if (round) take("end", checks.filter((c) => c.at.includes("end")), round.checks);
 	return last;
 }
 
 /** Red the last time, also when the baseline was red for the same reason. A check that did not run counts as red. */
 function redChecks(state: RunState): OpenItem[] {
-	const red = [...lastResults(state)].filter(([, { result }]) => !result?.ok);
-	return red.map(([check, { plan }]) => ({ kind: "check", plan, text: check }));
+	const last = lastResults(state);
+	const red = (state.setup?.checks ?? []).filter((check) => !last.get(check.name)!.result?.ok && !neverNeeded(state, check));
+	return red.map(({ name }) => {
+		const { at } = last.get(name)!;
+		return { kind: "check", plan: typeof at === "number" ? at : null, text: name };
+	});
+}
+
+/** No change touched what a prompt check looks at. A command has a result from the baseline. */
+function neverNeeded({ plans, audits }: RunState, check: Check): boolean {
+	const runs = [...plans.flatMap((p) => p.check_runs), ...audits.flatMap((a) => a.checks ?? [])];
+	return isPrompt(check) && check.paths.length > 0 && !runs.some((run) => run.prompts.includes(check.name));
+}
+
+/** What the last checks of a merged plan and those of the last round could not check. */
+function unchecked({ plans, audits }: RunState): OpenItem[] {
+	const of = (plan: number | null, run: CheckRun | null | undefined): OpenItem[] =>
+		(run?.results ?? []).flatMap(({ check, not_checked = [] }) => not_checked.map((what) => ({ kind: "unchecked", plan, text: `${check}: ${what}` })));
+	return [...plans.filter((p) => p.status === "merged").flatMap((p) => of(p.n, lastRun(p))), ...of(null, audits.at(-1)?.checks)];
 }

@@ -7,7 +7,16 @@ import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from 
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
 
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
-type Options = { plans: PlanDraft[]; lanes?: number; checks?: string[]; prompts?: string[]; baselineRed?: string[] };
+/** A check that is named for the plans and for the end is one check. */
+type Options = {
+	plans: PlanDraft[];
+	lanes?: number;
+	checks?: string[];
+	prompts?: string[];
+	endChecks?: string[];
+	endPrompts?: string[];
+	baselineRed?: string[];
+};
 
 export const draft = (slug: string, x: Partial<PlanDraft> = {}): PlanDraft => ({
 	slug, scope: slug, depends_on: [], paths: [], stop_point: null, ...x,
@@ -60,7 +69,7 @@ export class Host {
 	opts: Required<Options>;
 
 	constructor(opts: Options) {
-		this.opts = { lanes: 1, checks: ["test"], prompts: [], baselineRed: [], ...opts };
+		this.opts = { lanes: 1, checks: ["test"], prompts: [], endChecks: [], endPrompts: [], baselineRed: [], ...opts };
 		this.state = deepFreeze(newRun({
 			slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
 			main_checkout: "/r", main_branch: "main", integration_worktree: "/r/.worktrees/demo", base_commit: "c0",
@@ -75,8 +84,12 @@ export class Host {
 	answerDefault(d: Decision): Answer {
 		switch (d.kind) {
 			case "setup": {
-				const commands = this.opts.checks.map((name) => ({ name, source: "AGENTS.md", command: name, paths: [], fresh: false, timeout_min: 60 }));
-				const checks = [...commands, ...this.opts.prompts.map((name) => ({ name, source: "AGENTS.md", prompt: `/skill:${name}` }))];
+				const { checks: forPlan, prompts, endChecks, endPrompts } = this.opts;
+				const asked = (plan: string[], end: string[]) => [...new Set([...plan, ...end])].map((name) => ({
+					name, source: "AGENTS.md", at: (["plan", "end"] as const).filter((at) => (at === "plan" ? plan : end).includes(name)),
+				}));
+				const commands = asked(forPlan, endChecks).map((c) => ({ ...c, command: c.name, paths: [], fresh: false, timeout_min: 60 }));
+				const checks = [...commands, ...asked(prompts, endPrompts).map((c) => ({ ...c, prompt: `/skill:${c.name}` }))];
 				const lane_env = Array.from({ length: this.opts.lanes }, () => ({}));
 				return { kind: "setup", setup: { install_command: "npm ci", checks, env: {}, lane_env, pi_flags: [] }, choices: [] };
 			}
@@ -89,11 +102,12 @@ export class Host {
 		}
 	}
 
-	/** What a verify reports. */
+	/** What a verify reports. key: `p1 merge`, `p1 start` or `end`. */
 	results(key: string): CheckResult[] {
 		const red = [...(this.red[key] ?? []), ...(this.alwaysRed[key] ?? [])];
 		delete this.red[key];
-		return this.opts.checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
+		const checks = key === "end" ? this.opts.endChecks : this.opts.checks;
+		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
 	}
 
 	send(event: Without<RunEvent, "at">): void {
@@ -144,8 +158,8 @@ export class Host {
 	work(work: Work): void {
 		switch (work.do) {
 			case "baseline": {
-				const { checks, baselineRed } = this.opts;
-				const results = checks.map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
+				const { checks, endChecks, baselineRed } = this.opts;
+				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
 				return this.send({ type: "baseline_done", results });
 			}
 			case "start_plan": {
@@ -154,7 +168,8 @@ export class Host {
 				return this.send({ type: "plan_started", plan, branch: `demo-${plan}`, worktree: `/r/.worktrees/demo-${plan}` });
 			}
 			case "verify": {
-				if (!("stage" in work)) throw new Error("only plans are checked here");
+				if (work.plan === "end") return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts: this.opts.endPrompts });
+				if (!("stage" in work)) throw new Error("nothing is merged into the main branch here");
 				const { plan, stage } = work;
 				const prompts = stage === "merge" ? this.opts.prompts : [];
 				return this.send({ type: "checked", plan, results: this.results(`p${plan} ${stage}`), prompts });

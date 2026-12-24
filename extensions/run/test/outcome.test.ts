@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { outcome } from "../core/outcome.ts";
+import { auditsDone, lastResults, outcome } from "../core/outcome.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const of = (h: Host) => {
@@ -71,6 +71,75 @@ test("a check that has to run before every merge is an open item when the last m
 	assert.deepEqual(without("p1 merge"), ["complete"]);
 });
 
+test("what a check could not check is open", () => {
+	const h = new Host({ plans: [draft("a"), draft("b")], prompts: ["look"], endPrompts: ["call"] });
+	h.finish({ "p1-check1": { not_checked: ["dark mode", "print"] }, "end1-check1": { not_checked: ["the pager"] } });
+	assert.deepEqual(of(h), [
+		"complete with open items", "unchecked p1: look: dark mode", "unchecked p1: look: print", "unchecked: call: the pager",
+	]);
+});
+
+test("what an earlier run of a plan's checks, or an earlier round, could not check is not open", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"], endPrompts: ["call"] });
+	h.finish({ "p1-check1": { ...blockers(1), not_checked: ["x"] }, "end1-check1": { ...blockers(1), not_checked: ["y"] } });
+	assert.deepEqual([h.state.audits.length, of(h)], [2, ["complete"]]);
+});
+
+/** `look` is asked for with paths. */
+const withPaths = (opts: { prompts?: string[]; endPrompts?: string[] }) => {
+	const h = new Host({ plans: [draft("a")], ...opts });
+	h.answer = (d) => {
+		const a = h.answerDefault(d);
+		if (a.kind === "setup") a.setup.checks.find((c) => c.name === "look")!.paths = ["app"];
+		return a;
+	};
+	return h;
+};
+
+test("a prompt check that nothing touched is not open", () => {
+	for (const opts of [{ prompts: ["look"] }, { endPrompts: ["look"] }]) {
+		const h = withPaths(opts);
+		h.go();
+		h.opts = { ...h.opts, prompts: [], endPrompts: [] }; // the diff touches nothing that it looks at
+		h.finish();
+		assert.deepEqual([of(h), lastResults(h.state).get("look")], [["complete"], { at: null, result: null }]);
+	}
+});
+
+test("a prompt check for every merge is open when nothing merged", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.finish({ "p1-plan": { status: "blocked", summary: "no token" } });
+	assert.deepEqual(of(h), ["complete with open items", "plan p1: blocked: p1-plan blocked: no token", "check: look"]);
+});
+
+test("only a closed round of the last commit ends the run", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	assert.equal(auditsDone(h.state), true);
+	assert.equal(auditsDone({ ...h.state, head: "m2" }), false);
+	assert.equal(auditsDone({ ...h.state, audits: h.state.audits.map((a) => ({ ...a, closed: false })) }), false);
+});
+
+test("one that was needed and has no result is open, with paths too", () => {
+	const lost = { status: "failed" as const };
+	const h = withPaths({ endPrompts: ["look"] });
+	h.finish({ "end1-check1": lost, "end1-check2": lost });
+	assert.deepEqual(of(h), ["complete with open items", "check: look"]);
+	const halted = withPaths({ endPrompts: ["look"] });
+	halted.finish({ "end1-check1": stopAt("x") });
+	assert.deepEqual(of(halted), ["halted", "check: look"]);
+});
+
+test("a check for the end only is judged by the end", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], baselineRed: ["load"] });
+	h.finish();
+	assert.deepEqual([of(h), lastResults(h.state).get("load")?.at, lastResults(h.state).get("test")?.at], [["complete"], "end", 1]);
+	const both = new Host({ plans: [draft("a")], checks: ["test"], endChecks: ["test"], baselineRed: ["test"] });
+	both.alwaysRed.end = ["test"];
+	both.finish();
+	assert.deepEqual([of(both), lastResults(both.state).get("test")?.at], [["complete with open items", "check: test"], "end"]);
+});
+
 test("a stop point, and a run that could not start, are halted", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.go();
@@ -102,7 +171,8 @@ test("200 random runs all end, keep every limit, merge no plan twice, and call o
 			paths: p(0.8) ? [pick(["a", "b", "c", "a/x"])] : [],
 			stop_point: p(0.1) ? "stop" : null,
 		}));
-		const h = new Host({ plans, lanes: pick([1, 2]), checks: ["t", "u"], prompts: seed % 2 ? ["look", "call"] : [], baselineRed: p(0.3) ? ["u"] : [] });
+		const h = new Host({ plans, lanes: pick([1, 2]), checks: ["t", "u"], prompts: seed % 2 ? ["look", "call"] : [],
+			endChecks: seed % 3 ? ["u", "v"] : [], endPrompts: seed % 5 < 2 ? ["look", "walk"] : [], baselineRed: p(0.3) ? ["u"] : [] });
 		const green = h.results.bind(h);
 		h.results = (key) => green(key).map((x) => ({ ...x, ok: x.ok && !p(0.1) }));
 		h.answer = (d) => {
@@ -130,6 +200,7 @@ test("200 random runs all end, keep every limit, merge no plan twice, and call o
 		assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
 		assert.deepEqual([h.state.doing, h.log.filter((x) => /review4|check5|audit4/.test(x))], [[], []], `seed ${seed}`);
 		const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
+		assert.ok(h.state.plans.filter((x) => x.kind === "gap").length <= 2, `seed ${seed}`);
 		if (outcome(h.state).result === "complete") assert.ok(clean && !h.state.halt, `seed ${seed}`);
 	}
 });

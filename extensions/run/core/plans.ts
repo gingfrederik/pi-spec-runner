@@ -99,7 +99,7 @@ export function openStop(plan: Plan): OpenStop | null {
 	return plan.status === "running" ? stopOf(plan.steps.at(-1)) : null;
 }
 
-/** The same for the last audit, until someone looked at it. A halt ends the looking. */
+/** The same for the last step at the end of the run, of an audit or an end check, until someone looked at it. A halt ends the looking. */
 export function openAuditStop(s: RunState): OpenStop | null {
 	const audit = s.audits.at(-1);
 	const stop = s.halt ? null : stopOf(audit?.steps.at(-1));

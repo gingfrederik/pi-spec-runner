@@ -29,7 +29,7 @@ export type Decision =
 	| { kind: "setup" }
 	| { kind: "split" }
 	| { kind: "answer"; question: string } // question: its id
-	| { kind: "stop_check"; plan: number | null } // null: what the last audit's step stopped for
+	| { kind: "stop_check"; plan: number | null } // null: what the last step at the end of the run stopped for
 	| { kind: "compare"; plan: At; run: number; check: string } // run: the length of the plan's check_runs, the audit's g, or the delivery's d
 	| { kind: "revise"; plan: number } // plan: the one that merged
 	| { kind: "finish" };

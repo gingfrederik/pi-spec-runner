@@ -66,7 +66,7 @@ function recordStopCheck(s: RunState, where: string, met: boolean, evidence: str
 	s.choices.push({ choice: `The stop point at ${where} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
 }
 
-/** Not met, the audit counts as unfinished. */
+/** Not met, the audit or the session of the end check counts as unfinished. */
 function settleAuditStop(s: RunState, met: boolean, evidence: string, at: Time): void {
 	const audit = s.audits.at(-1);
 	const stop = openAuditStop(s);

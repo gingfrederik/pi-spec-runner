@@ -245,7 +245,8 @@ function openItem({ kind, plan, text }: OpenItem): string {
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
-		case "check": return `check \`${text}\` is red or did not run`;
+		case "check": return `check \`${text}\` is red, did not run or did not finish`;
+		case "unchecked": return `not checked by ${text}`;
 	}
 }
 

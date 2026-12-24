@@ -22,9 +22,10 @@ export function lastRun(plan: Plan): CheckRun | null {
 	return plan.check_runs.at(-1) ?? null;
 }
 
-/** The last one. Only plans have any so far. */
+/** The last one. */
 export function runAt(s: RunState, at: At): CheckRun | null {
-	return typeof at === "number" ? lastRun(planOf(s, at)) : null;
+	if (typeof at === "number") return lastRun(planOf(s, at));
+	return at === "end" ? (s.audits.at(-1)?.checks ?? null) : null;
 }
 
 const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);

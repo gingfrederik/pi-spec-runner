@@ -227,6 +227,15 @@ test("the opening is asked with the computed result, the open items and the repo
 	assert.doesNotMatch(text, /The run halted/);
 });
 
+test("the finish names what the checks at the end left open", () => {
+	const h = new Host({ plans: [draft("a")], endPrompts: ["look", "call"] });
+	const asked = recording(h);
+	h.go();
+	h.state = { ...h.state, gap_plans_left: 0 };
+	h.finish({ "end1-check1": blockers(1), "end1-check2": { not_checked: ["dark mode"] } });
+	textFor(asked, "finish", ["- check `look` is red, did not run or did not finish\n", "- not checked by call: dark mode\n"]);
+});
+
 test("the finish says how each plan ended, also one that merged after the model was last asked", () => {
 	const h = new Host({ plans: twoPlans() });
 	const asked = recording(h);
