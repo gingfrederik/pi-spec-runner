@@ -196,6 +196,33 @@ test("a check changes nothing, and says what it found", (t) => {
 	commit(repo, {});
 	refuses(aDraft({ findings: [] }), place, new RegExp(`check: it must change nothing.*${place.start.head}`));
 });
+test("a field that this kind's schema lacks is not looked at", (t) => {
+	const repo = makeRepo(t);
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	/** more: Pi lets it through, in any shape. */
+	const takes = (kind: StepKind, more: object, x: Partial<Draft> = {}) => {
+		const { report, problems } = checkReport({ ...aDraft(x), ...more } as Draft, at(repo, kind));
+		assert.deepEqual([problems, report], [[], aDraft(x)], `${kind} ${JSON.stringify(more)}`);
+	};
+	// A stop has its `evidence` too, so a model puts it at the top.
+	for (const x of [{}, { status: "stop", stop }] as const) takes("execute", { evidence: "250", not_checked: "all" }, x);
+	takes("execute", { evidence: ["all tests pass"], not_checked: ["none"] });
+	takes("execute", { plan_path: "no.md", audit_file: 7, answers: "F1 is fixed" });
+	takes("sync", { plan_path: ["no.md"], answers: [{ id: "F1", result: "fixed", detail: "x" }] });
+	const audit = { audit_file: path.join(repo, "a.txt"), gaps: [] };
+	takes("audit", { findings: "none", plan_path: 7 }, audit);
+	takes("audit", { findings: [{ text: "none", category: "c", blocking: false }] }, audit);
+});
+test("evidence that cannot be read is a problem, not a crash", (t) => {
+	const repo = makeRepo(t);
+	const shot = path.join(makeTmp(t), "shot.png");
+	fs.writeFileSync(shot, "x");
+	fs.chmodSync(shot, 0);
+	refuses(aDraft({ findings: [], evidence: [shot] }), at(repo, "check"), /shot\.png cannot be read/);
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const stopped = checkReport(aDraft({ status: "stop", stop, evidence: [shot] }), at(repo, "check"));
+	assert.deepEqual([stopped.problems, stopped.report.evidence], [[], []]);
+});
 test("a fix answers every open finding", (t) => {
 	const repo = makeRepo(t);
 	const own = git(repo, "rev-parse", "--short", "HEAD");

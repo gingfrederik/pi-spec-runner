@@ -15,7 +15,8 @@ export function promptsAt({ checks }: Setup, at: "plan" | "end"): PromptCheck[] 
 
 export function newCheck({ name, source, command, prompt, at = ["plan"], paths = [], fresh = false, timeout_min = 60 }: CheckDraft): Check {
 	const asked = { name, source, at, paths };
-	return prompt?.trim() ? { ...asked, prompt } : { ...asked, command: command ?? "", fresh, timeout_min };
+	// Pi and the baseline look for a skill at the very start of a prompt.
+	return prompt?.trim() ? { ...asked, prompt: prompt.trimStart() } : { ...asked, command: command ?? "", fresh, timeout_min };
 }
 
 export function lastRun(plan: Plan): CheckRun | null {

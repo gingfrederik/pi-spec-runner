@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { apply } from "../core/apply.ts";
-import { commandsAt, newCheck, promptDue, promptsAt, runAt, verdict } from "../core/checks.ts";
+import { commandsAt, isPrompt, newCheck, promptDue, promptsAt, runAt, verdict } from "../core/checks.ts";
 import { isTail, workKey } from "../core/plans.ts";
 import type { CheckRun, Step, StepReport } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -258,6 +258,11 @@ test("checks are found by their kind and their place", () => {
 	const setup = { install_command: null, checks, env: {}, lane_env: [{}], pi_flags: [] };
 	const names = (at: "plan" | "end") => [commandsAt(setup, at), promptsAt(setup, at)].map((found) => found.map((c) => c.name));
 	assert.deepEqual([names("plan"), names("end")], [[["test"], ["look"]], [["test", "load"], ["call"]]]);
+});
+
+test("a prompt starts with its first word, where Pi and the baseline look for a skill", () => {
+	const made = newCheck({ name: "look", source: "AGENTS.md", prompt: "\n\t /skill:look the app\n" });
+	assert.equal(isPrompt(made) && made.prompt, "/skill:look the app\n");
 });
 
 test("the end of the run is not taken for a plan", () => {

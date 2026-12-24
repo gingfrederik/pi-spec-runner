@@ -52,7 +52,8 @@ export function snapshot(worktree: string): Snapshot {
  * `report`: the draft with absolute real paths, because the engine works in another folder, and without
  * list entries that say nothing: Pi makes ["[]"] of "[]". One problem per string, each says what to change.
  */
-export function checkReport(draft: Draft, at: StepPlace): { report: Draft; problems: string[] } {
+export function checkReport(sent: Draft, at: StepPlace): { report: Draft; problems: string[] } {
+	const draft = ofKind(sent, at.kind);
 	const said = (list: string[]) => list.filter((entry) => !SAYS_NOTHING.test(entry));
 	const report = { ...draft, commits: said(draft.commits), decisions: said(draft.decisions), manual_checks: said(draft.manual_checks) };
 	if (draft.not_checked) report.not_checked = said(draft.not_checked);
@@ -60,7 +61,7 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 	if (draft.plan_path !== undefined) report.plan_path = realPath(at.worktree, draft.plan_path);
 	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
 	if (draft.status === "stop") {
-		if (report.evidence) report.evidence = report.evidence.filter(isFile); // a stop is not held back over a file
+		if (report.evidence) report.evidence = report.evidence.filter((file) => isFile(file) && isReadable(file)); // a stop is not held back over a file
 		return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)] };
 	}
 
@@ -79,6 +80,7 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 	}
 	for (const file of report.evidence ?? []) {
 		if (!isFile(file)) problems.push(`evidence: there is no file ${file}. Name files that you saved, not a folder and not a description.`);
+		else if (!isReadable(file)) problems.push(`evidence: the file ${file} cannot be read. Make it readable, or leave it out.`);
 	}
 	const reads = at.kind === "review" || at.kind === "audit" || at.kind === "check";
 	if (reads) problems.push(...aboutChanges(at));
@@ -91,6 +93,20 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 		problems.push(...aboutKind(report, at));
 	}
 	return { report, problems };
+}
+
+/** Without the fields of another kind's schema. Pi lets them through, in any shape. */
+function ofKind(draft: Draft, kind: StepKind): Draft {
+	const own = { ...draft };
+	if (kind === "audit") delete own.findings;
+	if (kind !== "audit") delete own.audit_file;
+	if (kind !== "plan") delete own.plan_path;
+	if (kind !== "fix" && kind !== "redfix") delete own.answers;
+	if (kind !== "check") {
+		delete own.evidence;
+		delete own.not_checked;
+	}
+	return own;
 }
 
 function aboutStop(stop: Draft["stop"], spec: string): string[] {
@@ -220,6 +236,15 @@ function isFile(file: string): boolean {
 		return fs.statSync(file).isFile();
 	} catch {
 		return false; // not there, or text that cannot be a path
+	}
+}
+
+function isReadable(file: string): boolean {
+	try {
+		fs.accessSync(file, fs.constants.R_OK);
+		return true;
+	} catch {
+		return false;
 	}
 }
 

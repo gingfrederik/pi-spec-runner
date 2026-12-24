@@ -64,6 +64,10 @@ test("evidence is kept in the run's folder", (t) => {
 	// a.txt: from the worktree.
 	const evidence = [one, kept, two, "a.txt", one];
 	assert.match(step.report(aDraft({ findings: [], evidence: [...evidence, "no.png"] }))!, /no file .*no\.png/);
+	const locked = path.join(elsewhere, "locked.png");
+	fs.writeFileSync(locked, "3");
+	fs.chmodSync(locked, 0);
+	assert.match(step.report(aDraft({ findings: [], evidence: [...evidence, locked] }))!, /locked\.png cannot be read/);
 	assert.deepEqual(fs.readdirSync(folder), ["kept.txt"]); // nothing is copied for a report that does not hold
 	assert.equal(step.report(aDraft({ findings: [], evidence })), null);
 	const stored_at = ["shot.png", "kept.txt", "shot-2.png", "a.txt"].map((name) => path.join(folder, name));

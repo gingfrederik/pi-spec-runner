@@ -37,6 +37,13 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.deepEqual([ran.exit, ran.report], [0, { step: s.name, ...aDraft({ findings }) }]);
 	});
 
+	it("a field that the step's schema lacks does not hold up its report", async (t) => {
+		const s = makeStep(t, "execute");
+		const sent = { ...aDraft(), evidence: "250", not_checked: "all", plan_path: "no.md" };
+		const ran = await runStep(t, s, [[["report_step", sent]]]);
+		assert.deepEqual([ran.exit, ran.state?.refusals, ran.report], [0, 0, { step: s.name, ...aDraft() }]);
+	});
+
 	it("nothing runs after the report", async (t) => {
 		const s = makeStep(t, "execute");
 		const ran = await runStep(t, s, [[["report_step", aDraft()], bash("touch late")], "more"]);
