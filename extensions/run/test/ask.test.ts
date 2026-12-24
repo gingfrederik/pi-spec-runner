@@ -52,6 +52,9 @@ test("the setup is asked with the main checkout and the rules for checks and lan
 		"`timeout_min` 60 unless the repo says more",
 		"`lane_env` holds one object per lane, at most 2, the first `{}`.",
 		"instructions that do not say it mean one lane.",
+		"A check is a `command`, or a `prompt` where the repo's instructions name a skill or describe something that no command does.",
+		"Take the repo's own words, and never make up a check.",
+		"A check asked for at the end or before a release belongs here too, with `at: [\"end\"]`.",
 	]);
 });
 
@@ -178,6 +181,21 @@ test("a red check that was red before is compared by its two logs", () => {
 		"Answer with `run_compare`.", "`test`", "plan 1 `a`", "`baseline.log`", "`p1 start.log`",
 		"Does it fail now for a reason it did not have in the baseline?",
 	]);
+});
+
+test("a red check at the end that was red before is compared by its two logs, and names no plan", () => {
+	const h = new Host({ plans: [draft("a")], checks: [], endChecks: ["test"], baselineRed: ["test"] });
+	h.red.end = ["test"];
+	const asked = recording(h);
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1", "audit1"]) h.report(step);
+	const text = textFor(asked, "compare", [
+		"Answer with `run_compare`.", "`test`", "at the end of the run", "`baseline.log`", "`end.log`",
+	]);
+	assert.doesNotMatch(text, /plan/);
+	const { state, decision } = asked.find((a) => a.decision.kind === "compare")!;
+	const open = { ...state, decision: { decision, turn: true, missed: 0, refused: 0 } };
+	assert.ok(statusText(open, h.now(), dir).includes("Open decision: compare (check `test` at the end of the run), with `run_compare`."));
 });
 
 test("the revision is asked with the merged plan's reports and open findings, and every pending plan", () => {

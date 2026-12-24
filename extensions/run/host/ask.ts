@@ -6,7 +6,7 @@ import { type OpenItem, outcome } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, isEnglish, LABELS } from "../core/report.ts";
-import type { Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
+import type { CommandCheck, Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, planName } from "./prompts.ts";
@@ -64,9 +64,11 @@ function setupFacts(run: RunState): string {
 		"Settle what the sessions and checks of this repo need. Read the `AGENTS.md` / `CLAUDE.md` in the main checkout " +
 			`\`${run.main_checkout}\`, and \`package.json\` or its equivalent where they say nothing. Settle:`,
 		"- `install_command`, for example `npm ci`;",
-		"- `checks`: every check the repo requires before a merge, none of your own. `source` is the file that asks for it. A condition " +
-			"that paths can express becomes `paths`; any other is dropped and the check always runs. `fresh` when the repo says a result " +
-			"must not be reused. `timeout_min` 60 unless the repo says more;",
+		"- `checks`: every check the repo requires before a merge, none of your own. A check is a `command`, or a `prompt` where the " +
+			"repo's instructions name a skill or describe something that no command does. Take the repo's own words, and never make up a " +
+			"check. A check asked for at the end or before a release belongs here too, with `at: [\"end\"]`. `source` is the file that " +
+			"asks for it. A condition that paths can express becomes `paths`; any other is dropped and the check always runs. `fresh` " +
+			"when the repo says a result must not be reused. `timeout_min` 60 unless the repo says more;",
 		"- `env`: environment variables a rule in the repo's instructions needs in every session and check, usually `{}`;",
 		"- `pi_flags`: extra `pi` flags the repo requires for every step session, usually `[]`;",
 		"- `lane_env`, as follows.",
@@ -167,14 +169,18 @@ function mergedStopFacts(run: RunState, plan: Plan): string {
 	].join("\n");
 }
 
-function compareFacts(run: RunState, { plan: n, run: at, check }: DecisionOf<"compare">): string {
-	const plan = planOf(run, n);
-	const { command } = run.setup!.checks.find((c) => c.name === check)!;
+/** The end of the run is not a plan. Its checks are those of round `g`, which the decision names as `run`. */
+function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf<"compare">): string {
+	const plan = at === "end" ? null : planOf(run, at as number);
+	const now = plan ? plan.check_runs[index - 1] : run.audits.find((a) => a.g === index)!.checks!;
+	// Only a command has a result in the baseline.
+	const { command } = run.setup!.checks.find((c) => c.name === check) as CommandCheck;
+	const where = plan ? `for ${planName(plan)}` : "at the end of the run";
 	const logOf = (results: { check: string; log: string }[]) => results.find((r) => r.check === check)!.log;
 	return [
-		`The check \`${check}\` (\`${command}\`) is red for ${planName(plan)}, and it was red in the baseline before the run.`,
+		`The check \`${check}\` (\`${command}\`) is red ${where}, and it was red in the baseline before the run.`,
 		`- Log in the baseline: \`${logOf(run.baseline!.results)}\``,
-		`- Log now: \`${logOf(plan.check_runs[at - 1].results)}\``,
+		`- Log now: \`${logOf(now.results)}\``,
 		"Does it fail now for a reason it did not have in the baseline?",
 	].join("\n");
 }
@@ -278,7 +284,10 @@ function decisionName(decision: Decision): string {
 	switch (decision.kind) {
 		case "answer": return `answer (question \`${decision.question}\`)`;
 		case "stop_check": return `stop_check (${decision.plan === null ? "the audit" : `plan ${decision.plan}`})`;
-		case "compare": return `compare (check \`${decision.check}\` of plan ${decision.plan})`;
+		case "compare": {
+			const where = decision.plan === "end" ? "at the end of the run" : `of plan ${decision.plan}`;
+			return `compare (check \`${decision.check}\` ${where})`;
+		}
 		case "revise": return `revise (after plan ${decision.plan})`;
 		default: return decision.kind;
 	}

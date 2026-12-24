@@ -43,6 +43,7 @@ export type HostOptions = {
 	model: Model;
 	show(text: string): void; // to the owner, in the orchestrator's tab
 	draft?: () => string; // what the owner is typing there
+	skills?: () => string[]; // the names of the skills this Pi has
 	stuck?: () => void; // an aborted turn does not end, and only a new process helps
 	env?: Record<string, string>; // carriedEnv, for every step
 	flags?: string[]; // more flags for every step's pi
@@ -467,7 +468,8 @@ export class RunHost {
 	// Work on the repo, and the report
 
 	private workOn(work: RepoWork): Promise<Unsent> {
-		return doWork(work, { run: this.state, dir: this.dir, signal: this.end.signal, warn: (text) => this.warn(text) });
+		const { skills } = this.options;
+		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn: (text) => this.warn(text) });
 	}
 
 	/** After a crash git of the host before may still be at work on it, or may have left something that goes in a moment. */

@@ -267,3 +267,27 @@ test("the end of the run is not taken for a plan", () => {
 	assert.deepEqual([runAt(h.state, 1), runAt(h.state, "end"), runAt(h.state, "main")], [h.plan(1).check_runs[0], null, null]);
 	assert.equal(apply(h.state, { at: h.now(), type: "checked", plan: "end", results: [], prompts: [] }), h.state);
 });
+
+for (const [place, options] of [["merge", { prompts: ["look"] }], ["end", { endPrompts: ["look"] }]] as const)
+	test(`a prompt check that could not be done is red like a command, at the ${place}`, () => {
+		const h = new Host({ plans: [draft("a")], checks: [], ...options });
+		const work = h.work.bind(h);
+		h.work = (w) => {
+			if (w.do !== "verify" || ("stage" in w && w.stage === "start")) return work(w);
+			const prompts = w.plan === (place === "end" ? "end" : 1) ? ["look"] : [];
+			const results = prompts.map((check) => ({ check, ok: false, timed_out: false, log: "error.log", limit_min: null }));
+			h.send({ type: "checked", plan: w.plan, results, prompts });
+		};
+		h.go();
+		h.report("p1-plan");
+		h.report("p1-execute");
+		const after = h.report("p1-review1");
+		if (place === "merge") {
+			assert.deepEqual(after, ["verify p1 merge", "p1-redfix"]); // no session for the check, and nothing to compare
+			h.report("p1-redfix");
+			assert.deepEqual(h.plan(1).why, { by: "checks", reason: "still red after redfix: look" });
+		} else {
+			h.report("audit1");
+			assert.equal(h.plan(2).scope, "Make the check `look` pass: it is red at the end of the run. Its log: `error.log`");
+		}
+	});

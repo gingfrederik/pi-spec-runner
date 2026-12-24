@@ -2,10 +2,11 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
+import { commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
-import type { Launch, RunEvent, Work } from "../core/protocol.ts";
-import type { RunState, Setup } from "../core/state.ts";
-import { type Place, runBaseline, runChecks } from "./checks.ts";
+import type { At, Launch, RunEvent, Work } from "../core/protocol.ts";
+import type { CommandCheck, PromptCheck, RunState, Setup } from "../core/state.ts";
+import { type Place, runBaseline, runChecks, touched } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
 import { branchOf, branchRef, leftByGit, mergePlan, openPlan, removePlan } from "./git.ts";
@@ -17,7 +18,13 @@ type Result = "baseline_done" | "baseline_failed" | "plan_started" | "start_fail
 
 export type RepoWork = Exclude<Work, Launch | { do: "write_report" }>;
 export type WorkEvent = WithoutTime<Extract<RunEvent, { type: Result }>>;
-export type WorkContext = { run: RunState; dir: RunDir; signal?: AbortSignal; warn: (text: string) => void };
+export type WorkContext = {
+	run: RunState;
+	dir: RunDir;
+	skills?: () => string[]; // the names of the skills this Pi has; left out: nothing is known about them
+	signal?: AbortSignal;
+	warn: (text: string) => void;
+};
 
 const INSTALL_LIMIT_MIN = 60;
 
@@ -53,8 +60,9 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 	switch (work.do) {
 		case "baseline": {
 			const place = placeOf(at, run.integration_worktree, 0);
-			const problem = await prepare(place, at);
-			const done = problem ? { reason: problem } : await runBaseline(setup.checks, place);
+			const problem = (await prepare(place, at)) ?? missingSkill(setup, at.skills?.());
+			const commands = setup.checks.filter((check): check is CommandCheck => !isPrompt(check));
+			const done = problem ? { reason: problem } : await runBaseline(commands, place);
 			return "reason" in done ? { type: "baseline_failed", reason: done.reason } : { type: "baseline_done", results: done.results };
 		}
 		case "start_plan": {
@@ -65,11 +73,12 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			return { type: "plan_started", plan: work.plan, ...opened };
 		}
 		case "verify": {
-			const { worktree, lane } = planOf(run, work.plan);
-			if (!worktree) throw new Error(`plan ${work.plan} has no worktree`);
+			const { commands, prompts } = checksOf(setup, work);
+			const { worktree, lane, base } = whereChecked(run, work.plan);
 			// Before the first step the diff is empty, so checks with paths stay out.
-			const results = await runChecks(setup.checks, branchRef(run.slug), placeOf(at, worktree, lane ?? 0));
-			return { type: "checked", plan: work.plan, results, prompts: [] };
+			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
+			const due = touched(prompts, worktree, base).map(({ name }) => name);
+			return { type: "checked", plan: work.plan, results, prompts: due };
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);
@@ -91,6 +100,31 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 	}
 }
 
+/** A prompt check whose skill is not there cannot run at all. Null: each one can, or nothing is known about skills. */
+function missingSkill({ checks }: Setup, skills: string[] | undefined): string | null {
+	for (const { name, prompt } of checks.filter(isPrompt)) {
+		const skill = /^\/skill:(\S+)/.exec(prompt)?.[1];
+		if (skill && skills && !skills.includes(skill)) return `the check ${name} cannot run: there is no skill ${skill} here`;
+	}
+	return null;
+}
+
+/** The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow. */
+function checksOf(setup: Setup, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
+	if (work.plan === "main") throw new Error("there are no checks for the merge into the main branch yet");
+	const at = work.plan === "end" ? "end" : "plan";
+	const start = "stage" in work && work.stage === "start";
+	return { commands: commandsAt(setup, at), prompts: start ? [] : promptsAt(setup, at) };
+}
+
+/** Where the checks of a `verify` run, and what their paths are compared with. */
+function whereChecked(run: RunState, at: At): { worktree: string; lane: number; base: string } {
+	if (at === "end") return { worktree: run.integration_worktree, lane: 0, base: run.base_commit };
+	const { worktree, lane } = planOf(run, at as number);
+	if (!worktree) throw new Error(`plan ${at} has no worktree`);
+	return { worktree, lane: lane ?? 0, base: branchRef(run.slug) };
+}
+
 /** The reason, and what a killed git left that may be behind it. */
 function withLeftovers(run: RunState, plan: number, reason: string): string {
 	return [reason, ...leftByGit(run, branchOf(run.slug, planOf(run, plan)))].join("\n");
@@ -106,8 +140,9 @@ function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): Work
 			// Every check is red: one without a result would count as one that does not apply, and the plan would merge.
 			const log = path.join(dir.verify, `error-${shortId()}.log`);
 			writeAtomic(log, `the checks could not be done: ${reason}\n`);
-			const results = setupOf(run).checks.map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
-			return { type: "checked", plan: work.plan, results, prompts: [] };
+			const { commands, prompts } = checksOf(setupOf(run), work);
+			const results = [...commands, ...prompts].map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
+			return { type: "checked", plan: work.plan, results, prompts: prompts.map(({ name }) => name) };
 		}
 	}
 }

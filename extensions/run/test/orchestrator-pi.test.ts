@@ -68,6 +68,32 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual(now.seen.slice(3).map(isSplit), [true]);
 	});
 
+	it("a setup with a prompt check is stored with its defaults", async (t) => {
+		const skill = makeTmp(t);
+		write(skill, { "SKILL.md": "---\nname: look\ndescription: Look at the app.\n---\nLook at the app.\n" });
+		const asked = { source: "AGENTS.md" };
+		const checks = [
+			{ ...asked, name: "health", command: "true", prompt: " " },
+			{ ...asked, name: "look", command: "", prompt: "/skill:look at the app", at: ["plan", "end"] },
+			{ ...asked, name: "call", prompt: "Call the app.", at: ["end"] },
+		];
+		const o = await runOrchestrator(t, { says: [setup({ checks }), HANG], flags: ["--skill", skill] });
+		const now = await o.until(({ seen }) => seen.some(isSplit), "the question about the split");
+		assert.deepEqual(now.run.setup?.checks, [
+			aCheck({ command: "true", timeout_min: 60 }),
+			{ ...asked, name: "look", at: ["plan", "end"], paths: [], prompt: "/skill:look at the app" },
+			{ ...asked, name: "call", at: ["end"], paths: [], prompt: "Call the app." },
+		]);
+		assert.deepEqual([count(now, "call_refused"), now.run.baseline?.results.map((r) => r.check)], [0, ["health"]]);
+	});
+
+	it("a setup with a prompt check whose skill is not there ends the baseline", async (t) => {
+		const checks = [{ name: "look", source: "AGENTS.md", prompt: "/skill:no-such-skill" }];
+		const o = await runOrchestrator(t, { says: [setup({ checks }), HANG] });
+		const { run } = await o.until(({ run }) => run.halt !== null, "the halt");
+		assert.deepEqual([run.halt?.why, run.halt?.evidence], ["baseline", "the check look cannot run: there is no skill no-such-skill here"]);
+	});
+
 	it("plans and changes together, or none of them, are a refused answer", async (t) => {
 		const plan = { slug: "a", scope: "all", depends_on: [], paths: [], stop_point: null };
 		const o = await runOrchestrator(t, {

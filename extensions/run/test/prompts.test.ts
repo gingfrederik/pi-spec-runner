@@ -340,6 +340,23 @@ test("the fixer of a red check gets each failing command with its log, fenced", 
 	);
 });
 
+test("a redfix for a prompt check that could not be done gets the check's name and the log", (t) => {
+	const log = path.join(makeTmp(t), "error.log");
+	write(path.dirname(log), { "error.log": "the checks could not be done: no lane\n" });
+	const h = new Host({ plans: [draft("a")], checks: [], prompts: ["look"] });
+	const work = h.work.bind(h);
+	h.work = (w) => {
+		if (w.do !== "verify" || !("stage" in w) || w.stage === "start") return work(w);
+		const result = { check: "look", ok: false, timed_out: false, log, limit_min: null };
+		h.send({ type: "checked", plan: w.plan, results: [result], prompts: ["look"] });
+	};
+	after(["p1-plan", "p1-execute", "p1-review1"], started(h));
+	assert.equal(
+		launchOf(h, "p1-redfix").prompt,
+		`/skill:systematic-debugging Verification fails: look\nLog: ${log}\n\`\`\`\nthe checks could not be done: no lane\n\`\`\``,
+	);
+});
+
 test("the auditor is told to leave out the blocked and skipped plans, when there are some", () => {
 	const h = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c")] }));
 	h.report("p1-plan", { status: "blocked" });

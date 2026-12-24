@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
-import { lastRun, verdict } from "../core/checks.ts";
+import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
@@ -178,9 +178,9 @@ function fixText(dir: RunDir, plan: Plan, { step, round }: Launch): StepText {
 function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepText {
 	const checked = lastRun(plan)!;
 	const blocks = verdict(run, checked).failing.map((name) => {
-		const { command } = run.setup!.checks.find((c) => c.name === name)!;
+		const check = run.setup!.checks.find((c) => c.name === name)!;
 		const { log } = checked.results.find((r) => r.check === name)!;
-		return `Verification fails: ${command}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
+		return `Verification fails: ${isPrompt(check) ? name : check.command}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 	});
 	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";
 	return {

@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tailOf } from "../../jobs/jobs.ts";
-import type { Check, CheckResult, Time } from "../core/state.ts";
+import { commandsAt } from "../core/checks.ts";
+import type { CheckResult, CommandCheck, Time } from "../core/state.ts";
 import { runChecks } from "../io/checks.ts";
 import { readIntact, writeJson } from "../io/dir.ts";
 import type { StepSession } from "./session.ts";
@@ -90,15 +91,19 @@ export class Checks {
 		await this.under_way?.results.catch(() => {});
 	}
 
-	private named(names: string[] | undefined): Check[] {
-		const all = this.step.place().run.setup?.checks ?? [];
-		const known = all.map((c) => c.name);
-		const unknown = names?.filter((name) => !known.includes(name)) ?? [];
+	/** A step runs only the commands that are due before a merge. The run does the others. */
+	private named(names: string[] | undefined): CommandCheck[] {
+		const { setup } = this.step.place().run;
+		const own = setup ? commandsAt(setup, "plan") : [];
+		const known = own.map((c) => c.name);
+		const others = names?.filter((name) => !known.includes(name)) ?? [];
+		const unknown = others.filter((name) => !setup?.checks.some((c) => c.name === name));
 		if (unknown.length) throw new Error(`There is no check ${unknown.join(", ")}. The checks of this run: ${known.join(", ") || "none"}.`);
-		return names?.length ? all.filter((c) => names.includes(c.name)) : all;
+		if (others.length) throw new Error(`The run does ${others.join(", ")} in a session of its own.`);
+		return names?.length ? own.filter((c) => names.includes(c.name)) : own;
 	}
 
-	private start(checks: Check[]): Run {
+	private start(checks: CommandCheck[]): Run {
 		const { worktree, env, base } = this.step.place();
 		const end = new AbortController();
 		const results = runChecks(checks, base, { dir: this.step.dir, worktree, env, put_back: false, signal: end.signal });

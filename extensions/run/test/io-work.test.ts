@@ -6,8 +6,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { type FillLine, NO_PARENT } from "../../worktree/fill.ts";
 import { apply } from "../core/apply.ts";
+import { lastRun, verdict } from "../core/checks.ts";
 import { newPlan } from "../core/plans.ts";
-import type { Check, Setup } from "../core/state.ts";
+import type { Check, PromptCheck, Setup } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
 import { openIntegration } from "../io/git.ts";
 import { doWork, isWarm, type RepoWork, type WorkContext, type WorkEvent } from "../io/work.ts";
@@ -43,7 +44,7 @@ function setUp(t: T, setup: Partial<Setup> = {}) {
 	const warnings: string[] = [];
 	const at: WorkContext = { run, dir: runDir(path.join(tmp, "run")), warn: (text) => warnings.push(text) };
 	return {
-		repo, at, warnings,
+		repo, at, warnings, say, check,
 		demo: run.integration_worktree,
 		plan: () => at.run.plans[0],
 		list: () => (fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim().split("\n") : []),
@@ -57,6 +58,8 @@ function setUp(t: T, setup: Partial<Setup> = {}) {
 	};
 }
 
+const prompted = (name: string, x: Partial<PromptCheck> = {}): PromptCheck =>
+	({ name, source: "AGENTS.md", at: ["plan"], paths: [], prompt: `/skill:${name}`, ...x });
 const oks = (event: WorkEvent) => ("results" in event ? event.results.map((r) => [r.check, r.ok]) : event);
 const reason = (event: WorkEvent) => ("reason" in event ? event.reason : "");
 const start: RepoWork = { do: "start_plan", plan: 1, lane: 0 };
@@ -145,6 +148,69 @@ test("checks that cannot be done at all are red, not left out", async (t) => {
 	const checked = await go({ do: "verify", plan: 1, stage: "merge" });
 	assert.deepEqual(oks(checked), [["test", false]]);
 	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), /lane 5/);
+});
+
+test("a check for the end stays out of a plan's merge, and is in the baseline and at the end", async (t) => {
+	const { at, go, list, plan, say, check } = setUp(t);
+	const atEnd = (name: string, paths: string[] = []): Check => ({ ...check, name, command: say(name), at: ["end"], paths });
+	at.run.setup!.checks = [check, atEnd("load"), atEnd("docs", ["b.txt"]), atEnd("web", ["web"])];
+	assert.deepEqual(oks(await go({ do: "baseline" })), [["test", true], ["load", true], ["docs", true], ["web", true]]);
+	await go(start);
+	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "start" })), [["test", true]]);
+	commit(plan().worktree!, { "b.txt": "b" });
+	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
+	await go(merge);
+	const before = list().length;
+	const checked = await doWork({ do: "verify", plan: "end" }, at);
+	assert.deepEqual([checked.type, "plan" in checked && checked.plan, oks(checked)], ["checked", "end", [["load", true], ["docs", true]]]);
+	assert.deepEqual(list().slice(before), ["load demo [0]", "docs demo [0]"]);
+});
+
+test("a plan's checks name the prompt checks that its changes touch", async (t) => {
+	const { at, go, plan } = setUp(t);
+	at.run.setup!.checks = [
+		prompted("look", { paths: ["b.txt"] }), prompted("web", { paths: ["web"] }), prompted("call"),
+		prompted("tour", { at: ["end"], paths: ["b.txt"] }), prompted("shop", { at: ["end"], paths: ["web"] }),
+	];
+	const named = (event: WorkEvent) => ("prompts" in event ? [event.results, event.prompts] : event);
+	await go(start);
+	assert.deepEqual(named(await go({ do: "verify", plan: 1, stage: "start" })), [[], []]); // no step exists yet
+	commit(plan().worktree!, { "b.txt": "b" });
+	assert.deepEqual(named(await go({ do: "verify", plan: 1, stage: "merge" })), [[], ["look", "call"]]);
+	await go(merge);
+	assert.deepEqual(named(await doWork({ do: "verify", plan: "end" }, at)), [[], ["tour"]]);
+});
+
+test("prompt checks that cannot be looked at are red, not left out", async (t) => {
+	const { at, go, plan } = setUp(t);
+	at.run.setup!.checks = [prompted("look", { paths: ["web"] }), prompted("call", { at: ["end"] })];
+	await go(start);
+	at.run.plans[0].lane = 5;
+	const red = (event: WorkEvent) => ("prompts" in event ? [oks(event), event.prompts] : event);
+	assert.deepEqual(red(await go({ do: "verify", plan: 1, stage: "start" })), [[], []]);
+	const checked = await go({ do: "verify", plan: 1, stage: "merge" });
+	assert.deepEqual(red(checked), [[["look", false]], ["look"]]);
+	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), /lane 5/);
+	const { green, failing } = verdict(at.run, lastRun(plan())!);
+	assert.deepEqual([green, failing], [false, ["look"]]);
+	at.run.setup!.lane_env = [];
+	assert.deepEqual(red(await doWork({ do: "verify", plan: "end" }, at)), [[["call", false]], ["call"]]);
+});
+
+test("a prompt check whose skill is not there ends the baseline", async (t) => {
+	const { at, list, check } = setUp(t);
+	at.run.setup!.checks = [
+		check, prompted("app", { prompt: "/skill:look the app" }), prompted("call", { at: ["end"] }), prompted("plain", { prompt: "Open the app." }),
+	];
+	at.skills = () => ["look"];
+	assert.deepEqual(await doWork({ do: "baseline" }, at), {
+		type: "baseline_failed", reason: "the check call cannot run: there is no skill call here",
+	});
+	assert.deepEqual(list(), ["install demo [0]"]); // no check ran
+	at.skills = () => ["look", "call"];
+	assert.deepEqual(oks(await doWork({ do: "baseline" }, at)), [["test", true]]);
+	at.skills = undefined; // nothing is known about skills
+	assert.equal((await doWork({ do: "baseline" }, at)).type, "baseline_done");
 });
 
 test("a merge that a killed git's lock stops says which file to remove", async (t) => {

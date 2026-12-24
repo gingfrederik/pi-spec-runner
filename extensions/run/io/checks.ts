@@ -1,7 +1,7 @@
 /** Runs the repo's checks and keeps their green results: the same content is not checked twice. */
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
-import type { Check, CheckResult, Time } from "../core/state.ts";
+import type { Check, CheckResult, CommandCheck, Time } from "../core/state.ts";
 import { type CommandRun, endLeftovers, runCommand } from "./command.ts";
 import { readJson, type RunDir, writeJson } from "./dir.ts";
 import { touches, treeOf } from "./tree.ts";
@@ -16,18 +16,23 @@ export type Place = {
 /** `verify/<key>.json`: a green result. limit_min: the limit it kept. */
 type Stored = { check: string; command: string; tree: string; log: string; limit_min: number; at: Time };
 
-/** The checks whose paths the changes since `base` touch, one after the other. Rejects when `signal` was aborted. */
-export async function runChecks(checks: Check[], base: string, place: Place): Promise<CheckResult[]> {
+/** The checks without paths, and those whose paths the changes since `base` touch. */
+export function touched<C extends Check>(checks: C[], worktree: string, base: string): C[] {
+	return checks.filter(({ paths }) => !paths.length || touches(worktree, base, paths));
+}
+
+/** The touched checks, one after the other. Rejects when `signal` was aborted. */
+export async function runChecks(checks: CommandCheck[], base: string, place: Place): Promise<CheckResult[]> {
 	await endLeftovers(place.dir.verify, place.worktree, place.put_back);
 	const results: CheckResult[] = [];
-	for (const check of checks.filter(({ paths }) => !paths.length || touches(place.worktree, base, paths))) {
+	for (const check of touched(checks, place.worktree, base)) {
 		results.push({ ...(await runCheck(check, check.timeout_min, place)).result, limit_min: null });
 	}
 	return results;
 }
 
 /** Every check, whatever its paths. `reason`: a command cannot run at all, so nothing can be verified. */
-export async function runBaseline(checks: Check[], place: Place): Promise<{ results: CheckResult[] } | { reason: string }> {
+export async function runBaseline(checks: CommandCheck[], place: Place): Promise<{ results: CheckResult[] } | { reason: string }> {
 	const results: CheckResult[] = [];
 	for (const check of checks) {
 		let { result, run } = await runCheck(check, check.timeout_min, place);
@@ -41,7 +46,7 @@ export async function runBaseline(checks: Check[], place: Place): Promise<{ resu
 }
 
 /** run: null when a stored result was used. The result's limit_min: the limit, when the check's own was too short. */
-async function runCheck(check: Check, limit_min: number, place: Place): Promise<{ result: CheckResult; run: CommandRun | null }> {
+async function runCheck(check: CommandCheck, limit_min: number, place: Place): Promise<{ result: CheckResult; run: CommandRun | null }> {
 	const { dir, worktree, env, put_back, signal } = place;
 	const longer = (limit: number) => (limit > check.timeout_min ? limit : null);
 	const tree = treeOf(worktree);

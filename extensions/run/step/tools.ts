@@ -57,7 +57,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		name: "run_checks",
 		label: "Run checks",
 		description:
-			"Run the checks that the repo asks for before a merge, and wait for their results. Commit first: only results of a clean worktree are kept and not run again.",
+			"Run the check commands that the repo asks for before a merge, and wait for their results. Commit first: only results of a clean worktree are kept and not run again.",
 		parameters: Type.Object({ names: Type.Optional(Type.Array(Type.String(), { description: "Only these checks. Default: all." })) }),
 		exposure: "model-only",
 		async execute(_id, { names }, signal, _onUpdate, ctx) {

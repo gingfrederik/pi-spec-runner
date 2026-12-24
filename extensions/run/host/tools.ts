@@ -1,5 +1,6 @@
 /** The orchestrator's tools and events in Pi, and `start_run`. What they do is in the files next to this one. */
 import fs from "node:fs";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Answer } from "../core/protocol.ts";
@@ -104,6 +105,8 @@ function drive(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, stuck: () =
 		show: (text) => say(text, false),
 		draft: () => ctx.ui.getEditorText(),
 		stuck,
+		// A skill's command is named `skill:<name>`.
+		skills: () => pi.getCommands().filter((c) => c.source === "skill").map((c) => c.name.slice("skill:".length)),
 	});
 	addTools(pi, host);
 	follow(pi, host);
@@ -177,12 +180,20 @@ const checks = Type.Array(
 	Type.Object({
 		name: Type.String(),
 		source: Type.String({ description: "The file that asks for this check." }),
-		command: Type.String({ description: "Runs in the root of a worktree. Exit code 0 is green." }),
+		command: Type.Optional(Type.String({ description: "Runs in the root of a worktree. Exit code 0 is green." })),
+		prompt: Type.Optional(
+			Type.String({ description: "What a session of its own is told, for example `/skill:<name>`. Give this or `command`." }),
+		),
+		at: Type.Optional(
+			Type.Array(StringEnum(["plan", "end"]), {
+				description: "`plan`: before every merge, the default. `end`: once on the finished integration branch.",
+			}),
+		),
 		paths: Type.Optional(list("Run it only when the diff touches one of these. Leave it out when it always runs.")),
 		fresh: Type.Optional(Type.Boolean({ description: "true when the repo says that a result must not be reused. Default: false." })),
 		timeout_min: Type.Optional(Type.Number({ description: "Minutes. Default: 60." })),
 	}),
-	{ description: "Every check that the repo asks for before a merge. [] when it asks for none." },
+	{ description: "Every check that the repo asks for, before a merge or at the end. [] when it asks for none." },
 );
 const plans = Type.Array(
 	Type.Object({
