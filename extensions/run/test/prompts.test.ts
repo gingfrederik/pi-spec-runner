@@ -357,6 +357,74 @@ test("a redfix for a prompt check that could not be done gets the check's name a
 	);
 });
 
+/** A run whose plan is at its check `look`, which the repo wants before the merge or at the end. */
+const atCheck = (where: "prompts" | "endPrompts") =>
+	after(["p1-plan", "p1-execute", "p1-review1", ...(where === "endPrompts" ? ["audit1"] : [])], started(new Host({ plans: [draft("a")], checks: [], [where]: ["look"] })));
+
+/** The same run with another text for its check. */
+function asking(h: Host, prompt: string): Host {
+	const setup = h.state.setup!;
+	h.state = { ...h.state, setup: { ...setup, checks: setup.checks.map((check) => ({ ...check, prompt })) } };
+	return h;
+}
+
+const AS_ASKED = "The prompt is a check that the repo asks for: do what it says and nothing more.";
+
+test("a check's prompt is the repo's own", () => {
+	const h = atCheck("prompts");
+	const launch = launchOf(h, "p1-check1");
+	assert.deepEqual([launch.prompt, launch.cwd, launch.lane], ["/skill:look", h.plan(1).worktree, h.plan(1).lane]);
+	const { role } = textOf(h, "p1-check1");
+	assert.ok(role.startsWith("Checker for plan `1`. You wrote none of this code: edit nothing. The change is `git diff @{upstream}...HEAD`."), role);
+	assert.ok(role.includes(AS_ASKED), role);
+	assert.ok(
+		role.includes("`blocking` is true when by the check's own words the work must not merge like this, or for a correctness problem or a failed requirement."),
+		role,
+	);
+	assert.ok(role.includes("What you cannot check goes into `not_checked`, and is no reason to report `failed`."), role);
+	assert.ok(role.includes("under `findings`, [] for nothing"), role);
+	assert.ok(role.includes(`in \`${dir.step("p1-check1").evidence}\` and name them under \`evidence\``), role);
+	assert.ok(launch.contract.includes(role), launch.contract);
+
+	const end = atCheck("endPrompts");
+	const last = launchOf(end, "end1-check1");
+	assert.deepEqual([last.prompt, last.cwd, last.lane], ["/skill:look", end.state.integration_worktree, 0]);
+	const ending = textOf(end, "end1-check1").role;
+	// The integration branch has no upstream.
+	assert.ok(ending.startsWith("Checker for the finished run. You wrote none of this code: edit nothing. The change is `git diff c0...HEAD`."), ending);
+	assert.ok(ending.includes(dir.step("end1-check1").evidence), ending);
+});
+
+test("a check's prompt reaches Pi as the repo wrote it, and its skill is expanded", () => {
+	const sent = (prompt: string) => launchOf(asking(atCheck("prompts"), prompt), "p1-check1").prompt;
+	// Pi takes the skill's name up to a space or the end, not up to a new line or a tab.
+	assert.equal(sent("/skill:look\nmore words"), "/skill:look more words");
+	assert.equal(sent("/skill:look\t\n\nmore\nwords"), "/skill:look more\nwords");
+	assert.equal(sent("/skill:look the app\nand more"), "/skill:look the app\nand more");
+	assert.equal(sent("Open the app.\nThen /skill:look."), "Open the app.\nThen /skill:look.");
+	// The prompt is an argument of pi: with one of these first it would be read as an option or a file.
+	assert.equal(sent("- open the app"), " - open the app");
+	assert.equal(sent("@docs/check.md says how"), " @docs/check.md says how");
+});
+
+test("a redfix gets red commands and the findings of red checks", () => {
+	const h = started(new Host({ plans: [draft("a")], prompts: ["look"] }));
+	h.red["p1 merge"] = ["test"];
+	after(["p1-plan", "p1-execute", "p1-review1"], h);
+	h.report("p1-check1", blockers(1));
+	const { role } = textOf(h, "p1-redfix");
+	const file = findingsFile(dir, "p1-redfix");
+	assert.equal(
+		launchOf(h, "p1-redfix").prompt,
+		`/skill:systematic-debugging Verification fails: test\nLog: p1 merge.log\n\`\`\`\n\n\`\`\`\nVerification fails: look\nWhat it found: ${file}`,
+	);
+	assert.ok(role.startsWith("Fixer for plan `1` after a red verification. Make every listed check pass without weakening tests."), role);
+	assert.ok(role.includes("`run_checks` cannot run a check that is a prompt: the run does it again after you."), role);
+	assert.ok(role.includes(`\`${file}\` lists the open findings.`), role);
+	const plain = textOf(atRedfix(), "p1-redfix").role;
+	assert.ok(plain.endsWith("Make every listed check pass without weakening tests."), plain);
+});
+
 test("the auditor is told to leave out the blocked and skipped plans, when there are some", () => {
 	const h = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c")] }));
 	h.report("p1-plan", { status: "blocked" });

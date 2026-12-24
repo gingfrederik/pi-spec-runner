@@ -233,6 +233,44 @@ for (const [name, files] of [["the old", {}], ["a new", { "reason.txt": "worse\n
 		}
 	});
 
+const look = (at: ("plan" | "end")[]) => ({ name: "look", source: "AGENTS.md", at, paths: [], prompt: "/skill:look" });
+
+test("a prompt check that fails once and then passes", async (t) => {
+	const { run, sim, dir } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [look(["plan"])],
+		play: (step) => (step === "p1-check1" ? blockers(1) : {}),
+	});
+	assert.deepEqual(sim.opened, ["p1-plan", "p1-execute", "p1-review1", "p1-check1", "p1-redfix", "p1-check2", "audit1"]);
+	assert.deepEqual(stages(run, 1), [["start", null, true], ["merge", "p1-review1", false], ["merge", "p1-redfix", true]]);
+	assert.deepEqual([outcome(run), planOf(run, 1).unresolved_blocking], [{ result: "complete", items: [] }, []]);
+	const file = path.join(dir.step("p1-redfix").root, "findings.md");
+	assert.ok(fs.readFileSync(dir.step("p1-redfix").launch, "utf8").includes(`What it found: ${file}`));
+	assert.match(fs.readFileSync(file, "utf8"), /## F1\n[\s\S]*filed by: p1-check1\n\nf0\n/);
+});
+
+test("a red end check brings a gap plan", async (t) => {
+	const { run, sim, dir } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [look(["end"])],
+		play: (step) => (step === "end1-check1" ? blockers(1) : {}),
+	});
+	assert.deepEqual(sim.opened.filter((step) => /^(audit|end|p2-plan)/.test(step)), ["audit1", "end1-check1", "p2-plan", "audit2", "end2-check1"]);
+	assert.match(fs.readFileSync(dir.step("p2-plan").launch, "utf8"), /Make the check `look` pass[\s\S]*- f0/);
+	assert.deepEqual([statuses(run), outcome(run)], [["merged", "merged"], { result: "complete", items: [] }]);
+});
+
+test("a check session that dies three times blocks the plan", async (t) => {
+	const { run, sim } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [look(["plan"])],
+		play: (step) => (step === "p1-check1" ? "gone" : {}),
+	});
+	assert.deepEqual(sim.opened, ["p1-plan", "p1-execute", "p1-review1", "p1-check1", "p1-check1", "p1-check1", "audit1"]);
+	assert.deepEqual(statuses(run), ["blocked"]);
+	assert.match(planOf(run, 1).why!.reason, /^p1-check1 failed: /);
+});
+
 test("a blocking finding in every round", async (t) => {
 	const { run, sim, report } = await simulate(t, {
 		plans: [draft("a")],

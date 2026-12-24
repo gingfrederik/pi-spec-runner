@@ -171,6 +171,31 @@ test("a review and an audit change nothing", (t) => {
 		write(repo, { "before.txt": "left by the install" });
 	}
 });
+test("a check changes nothing, and says what it found", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "check");
+	refuses(aDraft(), place, /findings.*\[\]/);
+	refuses(aDraft({ status: "blocked" }), place);
+	refuses(aDraft({ findings: [{ text: "None found", category: "c", blocking: false }] }), place, /findings.*names nothing/);
+	refuses(aDraft({ findings: [] }), place);
+	// Entries that say nothing are dropped from the two lists, as Pi makes ["[]"] of "[]".
+	const said = checkReport(aDraft({ findings: [], not_checked: ["[]", "None.", "the phone: there is none here"], evidence: ["", "[]", " "] }), place);
+	assert.deepEqual([said.problems, said.report.not_checked, said.report.evidence], [[], ["the phone: there is none here"], []]);
+	// A path is the session's: from its worktree.
+	assert.deepEqual(checkReport(aDraft({ findings: [], evidence: ["a.txt"] }), place).report.evidence, [path.join(repo, "a.txt")]);
+	const folder = makeTmp(t);
+	for (const status of ["done", "blocked"] as const)
+		refuses(aDraft({ status, findings: [], evidence: ["no.png", folder, "a.txt", "the page is blank ".repeat(100)] }), place,
+			/no file .*no\.png.*folder/, new RegExp(`no file ${folder}\\.`), /no file .*the page is blank/);
+	// A stop is not held back over a file.
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const stopped = checkReport(aDraft({ status: "stop", stop, evidence: ["no.png", "a.txt"] }), place);
+	assert.deepEqual([stopped.problems, stopped.report.evidence], [[], [path.join(repo, "a.txt")]]);
+	write(repo, { "note.txt": "x" });
+	refuses(aDraft({ findings: [] }), place, /check: it must change nothing[\s\S]*note\.txt/);
+	commit(repo, {});
+	refuses(aDraft({ findings: [] }), place, new RegExp(`check: it must change nothing.*${place.start.head}`));
+});
 test("a fix answers every open finding", (t) => {
 	const repo = makeRepo(t);
 	const own = git(repo, "rev-parse", "--short", "HEAD");

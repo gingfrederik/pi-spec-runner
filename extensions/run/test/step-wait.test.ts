@@ -109,10 +109,10 @@ test("a check that a session does is not one of the step's", async (t) => {
 	const { step } = setUp(t, [check("test", "true"), check("load", "false", { at: ["end"] }), look]);
 	const checks = new Checks(step);
 	assert.deepEqual((await checks.run(undefined, 30_000)).names, ["test"]);
-	await assert.rejects(checks.run(["look"], 30_000), /^Error: The run does look in a session of its own\./);
-	await assert.rejects(checks.run(["test", "load"], 30_000), /The run does load in a session of its own\./);
-	await assert.rejects(checks.run(["lint"], 30_000), /There is no check lint\. The checks of this run: test\./);
+	await assert.rejects(checks.run(["look"], 30_000), /^Error: `run_checks` does not run look: the run does that itself\./);
+	await assert.rejects(checks.run(["test", "load"], 30_000), /`run_checks` does not run load: the run does that itself\./);
+	await assert.rejects(checks.run(["lint"], 30_000), /There is no check lint\. `run_checks` runs: test\./);
 });
 test("a run without checks", async (t) => {
-	assert.equal(checksText(await new Checks(setUp(t).step).run(undefined, 1000)), "This run has no checks.");
+	assert.equal(checksText(await new Checks(setUp(t).step).run(undefined, 1000)), "This run has no command to run before a merge.");
 });

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import type { Finding, StepReport } from "../core/state.ts";
 import { readJson, writeJson } from "../io/dir.ts";
 import { StepSession, type StepState } from "../step/session.ts";
-import { aDraft, commit, git, makeStep, makeTmp } from "./repo.ts";
+import { aDraft, commit, git, makeStep, makeTmp, write } from "./repo.ts";
 
 const who = (session_id = "s1") => ({ session_id, session_file: `/x/${session_id}.jsonl` });
 const open = (s: ReturnType<typeof makeStep>, id?: string) => new StepSession(s.dir.root, s.name, who(id));
@@ -50,6 +51,25 @@ test("a stop of the spec is marked as one", (t) => {
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };
 	assert.equal(open(s).report(aDraft({ status: "stop", stop })), null);
 	assert.deepEqual(stored(s)?.stop, { ...stop, in_spec: true });
+});
+test("evidence is kept in the run's folder", (t) => {
+	const s = makeStep(t, "check");
+	const step = open(s);
+	const folder = s.dir.step(s.name).evidence;
+	assert.deepEqual(fs.readdirSync(folder), []); // it is there before the session writes into it
+	const elsewhere = makeTmp(t);
+	write(elsewhere, { "one/shot.png": "1", "two/shot.png": "2" });
+	write(folder, { "kept.txt": "kept" });
+	const [one, two, kept] = [path.join(elsewhere, "one/shot.png"), path.join(elsewhere, "two/shot.png"), path.join(folder, "kept.txt")];
+	// a.txt: from the worktree.
+	const evidence = [one, kept, two, "a.txt", one];
+	assert.match(step.report(aDraft({ findings: [], evidence: [...evidence, "no.png"] }))!, /no file .*no\.png/);
+	assert.deepEqual(fs.readdirSync(folder), ["kept.txt"]); // nothing is copied for a report that does not hold
+	assert.equal(step.report(aDraft({ findings: [], evidence })), null);
+	const stored_at = ["shot.png", "kept.txt", "shot-2.png", "a.txt"].map((name) => path.join(folder, name));
+	assert.deepEqual(stored(s)?.evidence, stored_at);
+	assert.deepEqual(stored_at.map((file) => fs.readFileSync(file, "utf8")), ["1", "kept", "2", "a\n"]);
+	assert.equal(fs.readdirSync(folder).length, 4);
 });
 test("the fifth bad report is stored as failed", (t) => {
 	const s = makeStep(t, "review");

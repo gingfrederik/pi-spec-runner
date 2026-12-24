@@ -54,13 +54,15 @@ export async function runStep(
 	t: T,
 	step: ReturnType<typeof makeStep>,
 	says: Say[],
-	{ session_id = randomUUID(), role = { role: "step", run: step.dir.root, step: step.name }, env = {}, until = () => false, tmux, real }: {
+	{ session_id = randomUUID(), role = { role: "step", run: step.dir.root, step: step.name }, env = {}, until = () => false, tmux, real, prompt = "go", flags }: {
 		session_id?: string;
 		role?: Role | null;
 		env?: Record<string, string>;
 		until?: (now: Ran) => boolean;
 		tmux?: string[]; // from ownTmux, when the test needs that server itself
 		real?: { mux: Mux; model: string; prompt: string; limit_ms: number };
+		prompt?: string; // the first message of a step with the scripted model
+		flags?: string[]; // more flags for its pi
 	} = {},
 ): Promise<Ran> {
 	const files = step.dir.step(step.name);
@@ -80,7 +82,7 @@ export async function runStep(
 		setup: { ...step.run.setup!, pi_flags: real ? ["--session-dir", at("sessions"), "-e", extension("../index.ts")] : FAUX_FLAGS },
 	};
 	const launch = {
-		step: step.name, session_id, cwd: step.repo, lane: 0, contract: "This is a test.", prompt: real?.prompt ?? "go",
+		step: step.name, session_id, cwd: step.repo, lane: 0, contract: "This is a test.", prompt: real?.prompt ?? prompt, flags,
 		env: {
 			...(role && roleEnv(role)),
 			...(!real && { FAUX_ANSWERS: answers, PI_CODING_AGENT_DIR: at("agent") }),

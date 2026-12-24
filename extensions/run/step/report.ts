@@ -55,9 +55,14 @@ export function snapshot(worktree: string): Snapshot {
 export function checkReport(draft: Draft, at: StepPlace): { report: Draft; problems: string[] } {
 	const said = (list: string[]) => list.filter((entry) => !SAYS_NOTHING.test(entry));
 	const report = { ...draft, commits: said(draft.commits), decisions: said(draft.decisions), manual_checks: said(draft.manual_checks) };
+	if (draft.not_checked) report.not_checked = said(draft.not_checked);
+	if (draft.evidence) report.evidence = said(draft.evidence).map((file) => realPath(at.worktree, file));
 	if (draft.plan_path !== undefined) report.plan_path = realPath(at.worktree, draft.plan_path);
 	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
-	if (draft.status === "stop") return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)] };
+	if (draft.status === "stop") {
+		if (report.evidence) report.evidence = report.evidence.filter(isFile); // a stop is not held back over a file
+		return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)] };
+	}
 
 	const problems = aboutFindings(report);
 	if (!draft.summary.trim()) problems.push("summary: say what the step did and how it ended.");
@@ -72,7 +77,10 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 		const file = report[name];
 		if (file !== undefined && !isFile(file)) problems.push(`${name}: there is no file ${file}.`);
 	}
-	const reads = at.kind === "review" || at.kind === "audit";
+	for (const file of report.evidence ?? []) {
+		if (!isFile(file)) problems.push(`evidence: there is no file ${file}. Name files that you saved, not a folder and not a description.`);
+	}
+	const reads = at.kind === "review" || at.kind === "audit" || at.kind === "check";
 	if (reads) problems.push(...aboutChanges(at));
 	if (draft.status === "done") {
 		if (at.subagents.length) {
@@ -137,6 +145,9 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 		case "review":
 			need(report.findings !== undefined, "findings: list what you found, [] for nothing.");
 			return [...problems, ...aboutRechecks(report.rechecked ?? [], at)];
+		case "check":
+			need(report.findings !== undefined, "findings: list what you found, [] for nothing.");
+			return problems;
 		case "audit":
 			need(report.audit_file !== undefined, "audit_file: name the file you wrote the audit to.");
 			need(report.gaps !== undefined, "gaps: list the gaps you found, [] for none.");

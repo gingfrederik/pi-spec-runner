@@ -117,6 +117,8 @@ export class Sim implements Multiplexer {
 					const rechecked = toRecheck(plan!).map(({ id }) => ({ id, holds: true, why: "" }));
 					return { findings: [], rechecked, head: git(cwd, "rev-parse", "HEAD") };
 				}
+				case "check":
+					return { findings: [] };
 				case "audit": {
 					const { root } = this.dir.step(name);
 					write(root, { "audit.md": "# Audit\n" });

@@ -6,7 +6,7 @@ import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
-import type { Finding, Plan, RunState } from "../core/state.ts";
+import type { Finding, Plan, PromptCheck, RunState } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText, type StepLaunch } from "../io/launch.ts";
 import { roleEnv } from "../role.ts";
@@ -24,6 +24,7 @@ const ANSWER_FINDINGS =
 /** The prompt that starts the step, and its line in the contract. */
 export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[] = []): StepText {
 	if (work.kind === "audit") return auditText(run, dir, work);
+	if (work.kind === "check") return checkText(run, dir, work);
 	const plan = planOf(run, work.plan!);
 	switch (work.kind) {
 		case "plan": return planText(run, dir, plan);
@@ -175,16 +176,45 @@ function fixText(dir: RunDir, plan: Plan, { step, round }: Launch): StepText {
 	};
 }
 
+/** Whose checker a check's session is, and the diff that it judges. */
+function checkedPlace(run: RunState, plan: Plan | null): { of: string; diff: string } {
+	if (plan) return { of: `plan \`${plan.n}\``, diff: "@{upstream}...HEAD" };
+	return { of: "the finished run", diff: `${run.base_commit}...HEAD` }; // the integration branch has no upstream
+}
+
+/** The repo's text as pi's argument. Pi takes a skill's name only up to a space, and reads a leading - or @ as no message. */
+function asMessage(prompt: string): string {
+	const text = prompt.replace(/^(\/skill:\S+)\s+/, "$1 ");
+	return /^[-@]/.test(text) ? ` ${text}` : text;
+}
+
+function checkText(run: RunState, dir: RunDir, { step, plan, check }: Launch): StepText {
+	const { prompt } = run.setup!.checks.find((c) => c.name === check) as PromptCheck;
+	const { of, diff } = checkedPlace(run, plan === null ? null : planOf(run, plan));
+	return {
+		role:
+			`Checker for ${of}. You wrote none of this code: edit nothing. The change is \`git diff ${diff}\`. The prompt is a check ` +
+			"that the repo asks for: do what it says and nothing more. Report what you found under `findings`, [] for nothing. " +
+			"`blocking` is true when by the check's own words the work must not merge like this, or for a correctness problem or a " +
+			"failed requirement. What you cannot check goes into `not_checked`, and is no reason to report `failed`. Save files that " +
+			`show what you saw in \`${dir.step(step).evidence}\` and name them under \`evidence\`. That folder lies outside the worktree.`,
+		prompt: asMessage(prompt),
+	};
+}
+
 function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepText {
 	const checked = lastRun(plan)!;
-	const blocks = verdict(run, checked).failing.map((name) => {
-		const check = run.setup!.checks.find((c) => c.name === name)!;
-		const { log } = checked.results.find((r) => r.check === name)!;
-		return `Verification fails: ${isPrompt(check) ? name : check.command}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
+	const red = verdict(run, checked).failing.map((name) => run.setup!.checks.find((c) => c.name === name)!);
+	const blocks = red.map((check) => {
+		const { log, step: by } = checked.results.find((r) => r.check === check.name)!;
+		const what = `Verification fails: ${isPrompt(check) ? check.name : check.command}`;
+		// A session that did a check filed what it found. Anything else has a log.
+		return by ? `${what}\nWhat it found: ${findingsFile(dir, step)}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 	});
+	const repeated = red.some(isPrompt) ? " `run_checks` cannot run a check that is a prompt: the run does it again after you." : "";
 	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";
 	return {
-		role: `Fixer for plan \`${plan.n}\` after a red verification. Make the listed command pass without weakening tests.${findings}`,
+		role: `Fixer for plan \`${plan.n}\` after a red verification. Make every listed check pass without weakening tests.${repeated}${findings}`,
 		prompt: `/skill:systematic-debugging ${blocks.join("\n")}`,
 	};
 }

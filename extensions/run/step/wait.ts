@@ -98,8 +98,8 @@ export class Checks {
 		const known = own.map((c) => c.name);
 		const others = names?.filter((name) => !known.includes(name)) ?? [];
 		const unknown = others.filter((name) => !setup?.checks.some((c) => c.name === name));
-		if (unknown.length) throw new Error(`There is no check ${unknown.join(", ")}. The checks of this run: ${known.join(", ") || "none"}.`);
-		if (others.length) throw new Error(`The run does ${others.join(", ")} in a session of its own.`);
+		if (unknown.length) throw new Error(`There is no check ${unknown.join(", ")}. \`run_checks\` runs: ${known.join(", ") || "none"}.`);
+		if (others.length) throw new Error(`\`run_checks\` does not run ${others.join(", ")}: the run does that itself.`);
 		return names?.length ? own.filter((c) => names.includes(c.name)) : own;
 	}
 
@@ -119,7 +119,7 @@ export class Checks {
 const LOG_LINES = 30;
 
 export function checksText({ names, results, started, earlier, left_out }: ChecksSeen): string {
-	if (!names.length) return "This run has no checks.";
+	if (!names.length) return "This run has no command to run before a merge.";
 	const others = left_out.length
 		? [`not run: ${left_out.join(", ")}. The checks of an earlier call came first: call run_checks for the others when they have ended.`]
 		: [];

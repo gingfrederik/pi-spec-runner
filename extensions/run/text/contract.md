@@ -16,7 +16,7 @@ Ask with `ask_run`. The orchestrator may research before it answers; when the to
 - Never touch `main` or the main checkout.
 - Never invoke `finishing-a-development-branch`.
 
-**Checks.** `run_checks` runs the checks this repo asks for before a merge and keeps green results of a clean worktree.
+**Checks.** `run_checks` runs the check commands this repo asks for before a merge and keeps green results of a clean worktree.
 
 **Findings.** Something broken, or much worse than before, that you see and do not fix goes into `findings` where `report_step` has that field. `blocking`: a correctness problem, or a failed requirement of the spec or the plan. A blocking one holds the merge.
 

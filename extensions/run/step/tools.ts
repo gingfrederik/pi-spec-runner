@@ -138,13 +138,14 @@ function reportSchema(kind: StepKind) {
 const whenDone = (about: string) => ({ description: `${about} Required when status is done.` });
 
 function findingsSchema(kind: StepKind) {
+	const by_check = kind === "check" ? "by the check's own words the work must not merge like this, or " : "";
 	const finding = Type.Object({
 		text: Type.String({ description: "What is wrong, and where." }),
 		category: Type.String({ description: "For example correctness, requirement, tests, style." }),
-		blocking: Type.Boolean({ description: "true for a correctness problem or a failed requirement of the spec or the plan." }),
+		blocking: Type.Boolean({ description: `true when ${by_check}for a correctness problem or a failed requirement of the spec or the plan.` }),
 	});
 	const about =
-		kind === "review"
+		kind === "review" || kind === "check"
 			? whenDone("What you found, [] for nothing.")
 			: { description: "Something broken, or much worse than before, that you saw and did not fix. Leave it out for nothing." };
 	return Type.Optional(Type.Array(finding, about));
@@ -180,6 +181,10 @@ const OF_KIND: Partial<Record<StepKind, TProperties>> = {
 	},
 	fix: { answers: ANSWERS },
 	redfix: { answers: ANSWERS },
+	check: {
+		not_checked: Type.Optional(Type.Array(Type.String(), { description: "What the check asks for and you could not check, each with the reason." })),
+		evidence: Type.Optional(Type.Array(Type.String(), { description: "Files that show what you saw." })),
+	},
 	audit: {
 		audit_file: Type.Optional(Type.String(whenDone("The file you wrote the audit to."))),
 		gaps: Type.Optional(Type.Array(Type.String(), whenDone("What the spec asks for and is not there, [] for nothing."))),
