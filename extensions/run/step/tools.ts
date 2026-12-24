@@ -130,11 +130,36 @@ function reportSchema(kind: StepKind) {
 				{ description: "Required when status is stop. Leave it out otherwise." },
 			),
 		),
+		...(kind !== "audit" && { findings: findingsSchema(kind) }),
 		...OF_KIND[kind],
 	});
 }
 
 const whenDone = (about: string) => ({ description: `${about} Required when status is done.` });
+
+function findingsSchema(kind: StepKind) {
+	const finding = Type.Object({
+		text: Type.String({ description: "What is wrong, and where." }),
+		category: Type.String({ description: "For example correctness, requirement, tests, style." }),
+		blocking: Type.Boolean({ description: "true for a correctness problem or a failed requirement of the spec or the plan." }),
+	});
+	const about =
+		kind === "review"
+			? whenDone("What you found, [] for nothing.")
+			: { description: "Something broken, or much worse than before, that you saw and did not fix. Leave it out for nothing." };
+	return Type.Optional(Type.Array(finding, about));
+}
+
+const ANSWERS = Type.Optional(
+	Type.Array(
+		Type.Object({
+			id: Type.String({ description: "The finding's id, such as F1." }),
+			result: StringEnum(["fixed", "rejected", "deferred"], { description: "deferred: only for one that is not blocking." }),
+			detail: Type.String({ description: "The commit that fixes it, or the reason." }),
+		}),
+		whenDone("One answer for each open finding."),
+	),
+);
 const OF_KIND: Partial<Record<StepKind, TProperties>> = {
 	plan: {
 		plan_path: Type.Optional(Type.String(whenDone("The plan file you wrote."))),
@@ -142,29 +167,19 @@ const OF_KIND: Partial<Record<StepKind, TProperties>> = {
 		recommended_executor_reason: Type.Optional(Type.String(whenDone("Why that one."))),
 	},
 	review: {
-		findings: Type.Optional(
-			Type.Array(
-				Type.Object({
-					text: Type.String({ description: "What is wrong, and where." }),
-					category: Type.String({ description: "For example correctness, requirement, tests, style." }),
-					blocking: Type.Boolean({ description: "true for a correctness problem or a failed requirement of the spec or the plan." }),
-				}),
-				whenDone("What you found, [] for nothing."),
-			),
-		),
-	},
-	fix: {
-		answers: Type.Optional(
+		rechecked: Type.Optional(
 			Type.Array(
 				Type.Object({
 					id: Type.String({ description: "The finding's id, such as F1." }),
-					result: StringEnum(["fixed", "rejected", "deferred"], { description: "deferred: only for one that is not blocking." }),
-					detail: Type.String({ description: "The commit that fixes it, or the reason." }),
+					holds: Type.Boolean({ description: "true: the fix, or the reason to reject the finding, is right." }),
+					why: Type.String({ description: "Why it does not hold. Can be empty when it holds." }),
 				}),
-				whenDone("One answer for each open finding."),
+				{ description: "One entry for each earlier finding that was fixed or rejected and that no review has confirmed. Leave it out when there is none." },
 			),
 		),
 	},
+	fix: { answers: ANSWERS },
+	redfix: { answers: ANSWERS },
 	audit: {
 		audit_file: Type.Optional(Type.String(whenDone("The file you wrote the audit to."))),
 		gaps: Type.Optional(Type.Array(Type.String(), whenDone("What the spec asks for and is not there, [] for nothing."))),

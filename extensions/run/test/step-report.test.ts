@@ -7,7 +7,7 @@ import { checkReport, type Draft, snapshot, type StepPlace } from "../step/repor
 import { aDraft, commit, git, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
 const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({
-	kind, worktree, branch: "main", start: snapshot(worktree), open: [], subagents: [], spec: SPEC, ...x,
+	kind, worktree, branch: "main", start: snapshot(worktree), open: [], recheck: [], subagents: [], spec: SPEC, ...x,
 });
 /** Each pattern matches one problem, in this order, and there are no others. */
 function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
@@ -183,6 +183,46 @@ test("a fix answers every open finding", (t) => {
 	refuses(fix(["F1", "rejected", " "], ["F2", "deferred", "x"], ["F9", "fixed", own]), place, /F1.*detail/, /F9.*F1, F2/);
 	refuses(fix(["F1", "rejected", "holds not"], ["F1", "fixed", own], ["F2", "deferred", "x"]), place, /F1.*twice/);
 	refuses(aDraft({ status: "blocked" }), place);
+});
+test("a redfix answers the open findings, and needs no answers without them", (t) => {
+	const repo = makeRepo(t);
+	const own = git(repo, "rev-parse", "--short", "HEAD");
+	const place = at(repo, "redfix", { open: [finding("F1", true)] });
+	refuses(aDraft(), place, /F1 without an answer/);
+	refuses(aDraft({ answers: [{ id: "F1", result: "fixed", detail: own }] }), place);
+	refuses(aDraft({ status: "blocked" }), place);
+	refuses(aDraft(), at(repo, "redfix"));
+	refuses(aDraft({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] }), at(repo, "redfix"), /F1 is not an open finding/);
+});
+test("a recheck answers every finding it was given", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review", { recheck: [finding("F1"), finding("F2")] });
+	const review = (...rechecked: [string, boolean, string?][]) =>
+		aDraft({ findings: [], rechecked: rechecked.map(([id, holds, why = ""]) => ({ id, holds, why })) });
+	refuses(review(["F1", true], ["F2", false, "still there"]), place);
+	refuses(aDraft({ findings: [] }), place, /F1, F2/);
+	refuses(review(["F1", true]), place, /F2 without/);
+	refuses(review(["F1", true], ["F2", true], ["F9", true]), place, /F9.*F1, F2/);
+	refuses(review(["F1", true], ["F1", false, "no"], ["F2", true]), place, /F1.*twice/);
+	refuses(review(["F1", false, " "], ["F2", true]), place, /F1.*why/);
+	refuses(aDraft({ status: "blocked" }), place);
+	// With nothing to recheck the field can be left out, and no finding is taken, also an open or a deferred one.
+	const deferred: Finding = { ...finding("F2"), answer: { result: "deferred", detail: "later", by: "p1-fix1" } };
+	const none = at(repo, "review", { open: [finding("F1"), deferred] });
+	refuses(aDraft({ findings: [] }), none);
+	refuses(review(["F1", true], ["F2", true]), none, /F1 is not/, /F2 is not/);
+});
+test("a finding of an executor needs a text that says something", (t) => {
+	const repo = makeRepo(t);
+	const filed = (text: string) => [{ text, category: "correctness", blocking: true }];
+	const stop = { words: "when the price is over 200 dollars", evidence: "it costs 250" };
+	for (const status of ["done", "blocked", "failed", "stop"] as const) {
+		for (const none of [" ", "None.", "No issues found"])
+			refuses(aDraft({ status, ...(status === "stop" && { stop }), findings: filed(none) }), at(repo), /findings.*names nothing.*\[\]/);
+		refuses(aDraft({ status, ...(status === "stop" && { stop }), findings: filed("the total is wrong in a.ts") }), at(repo));
+	}
+	refuses(aDraft({ findings: [] }), at(repo));
+	refuses(aDraft(), at(repo));
 });
 test("a stop is asked for its evidence and the spec's words only", (t) => {
 	const repo = makeRepo(t);

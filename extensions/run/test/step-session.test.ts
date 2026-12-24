@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import type { StepReport } from "../core/state.ts";
+import type { Finding, StepReport } from "../core/state.ts";
 import { readJson, writeJson } from "../io/dir.ts";
 import { StepSession, type StepState } from "../step/session.ts";
 import { aDraft, commit, git, makeStep, makeTmp } from "./repo.ts";
@@ -32,6 +32,18 @@ test("what says nothing does not get into the lists of a report", (t) => {
 		assert.equal(open(s).report(sent), null);
 		assert.deepEqual([stored(s)?.commits, stored(s)?.decisions, stored(s)?.manual_checks], [[], ["Kept the old name, none of the callers changes."], []]);
 	}
+});
+test("a review's report names the commit it reviewed", (t) => {
+	const answered: Finding = {
+		id: "F1", by: "p1-execute", text: "x", category: "correctness", blocking: true,
+		answer: { result: "fixed", detail: "x", by: "p1-fix1" }, rechecked: null,
+	};
+	const s = makeStep(t, "review", { findings: [answered] });
+	const step = open(s);
+	const sent = { ...aDraft({ findings: [] }), head: "0000000" };
+	assert.match(step.report(sent)!, /F1 without/);
+	assert.equal(step.report({ ...sent, rechecked: [{ id: "F1", holds: true, why: "" }] }), null);
+	assert.equal(stored(s)?.head, s.commit);
 });
 test("a stop of the spec is marked as one", (t) => {
 	const s = makeStep(t, "execute");

@@ -1,6 +1,6 @@
 /** A step's session as files: its refusals and reminders, its report, and a state that the engine reads. */
 import fs from "node:fs";
-import { stepOf } from "../core/plans.ts";
+import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 import { loadState, readIntact, type RunDir, runDir, writeJson } from "../io/dir.ts";
@@ -75,13 +75,15 @@ export class StepSession {
 	/** Null: stored, the step is over. Otherwise the text for the model. The same holds for `refuse` and `remind`. */
 	report(draft: Draft): string | null {
 		const { step, plan, worktree, branch } = this.place();
-		const open = plan?.findings.filter((f) => !f.answer) ?? [];
+		const open = plan ? openFindings(plan) : [];
+		const recheck = plan && step.kind === "review" ? toRecheck(plan) : [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
 		const subagents = liveSubagents(this.state.session_id);
-		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, subagents, spec });
+		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, recheck, subagents, spec });
 		if (problems.length) return this.refuse(problems.join("\n"), draft);
 		const { stop, ...rest } = report;
-		this.store(rest.status === "stop" && stop ? { ...rest, stop: { ...stop, in_spec: true } } : rest);
+		const reviewed = step.kind === "review" && { head: snapshot(worktree).head };
+		this.store({ ...rest, ...(rest.status === "stop" && stop && { stop: { ...stop, in_spec: true } }), ...reviewed });
 		return null;
 	}
 
