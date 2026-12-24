@@ -109,6 +109,9 @@ export function stopOf(step: Step | undefined): OpenStop | null {
 	return { step: name, words: report.stop?.words ?? null, evidence: report.stop?.evidence ?? report.summary };
 }
 
+/** Where the integration branch is, as far as the run knows. */
+export const finalCommit = ({ tip, head }: RunState) => tip ?? head;
+
 /** What a running plan's last step stopped for, when it is not in the spec word for word. */
 export function openStop(plan: Plan): OpenStop | null {
 	return plan.status === "running" ? stopOf(plan.steps.at(-1)) : null;

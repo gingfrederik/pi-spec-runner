@@ -10,7 +10,7 @@ import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
 import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
-import { outcome } from "../core/outcome.ts";
+import { outcome, tipCounts } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { mergedAs, reportText } from "../core/report.ts";
@@ -19,7 +19,7 @@ import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
-import { behind, branchRef, git, lacks, stale, takePlan } from "../io/git.ts";
+import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
@@ -212,12 +212,19 @@ export class RunHost {
 
 		const other_run_active = this.couldRunTwo() && (await this.otherRunActive());
 		this.lookAtTurn();
+		this.lookAtTip();
 		if (!this.flush()) return; // events can have come meanwhile
 		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state), stale: stale(this.state) };
 		const action = decide(this.state, facts).find((a) => this.can(a)); // one, because it changes what is next
 		const before = this.state;
 		if (action) this.act(action);
 		if (this.state !== before) this.again = true; // otherwise the same action would come again at once
+	}
+
+	/** Someone can commit to the integration branch while the run is at its end. The audit and the checks there have to be about that commit. */
+	private lookAtTip(): void {
+		const commit = tipCounts(this.state) ? movedTip(this.state) : null;
+		if (commit !== null) this.send({ type: "tip_moved", commit });
 	}
 
 	/** Only then it matters whether another run is active. */

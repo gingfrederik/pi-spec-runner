@@ -95,6 +95,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "call_refused"; decision: Decision }
 	| { type: "decided"; decision: Decision; answer: Answer }
 	| { type: "fell_back"; decision: Decision }
+	| { type: "tip_moved"; commit: string } // the integration branch is there now, and no work of the run moved it
 	| { type: "report_written" }
 	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[] } // the owner said it during the run
 	| { type: "warned"; text: string } // the owner has to read it in the report

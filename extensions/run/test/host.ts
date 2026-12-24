@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
-import { ownerItems } from "../core/outcome.ts";
-import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
+import { ownerItems, tipCounts } from "../core/outcome.ts";
+import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
 
@@ -66,6 +66,8 @@ export class Host {
 	state: RunState;
 	/** `now` is always taken from the clock. */
 	facts: Facts = { now: "", other_run_active: false, behind: [], stale: [], turn_quiet_min: null, owner_present: false };
+	/** Where git has the integration branch. A test that sets it is someone who commits there. */
+	tip = "c0";
 	t = Date.parse("2026-01-01T00:00:00Z");
 	log: string[] = [];
 	answer: (d: Decision) => Answer | "none" = (d) => this.answerDefault(d);
@@ -119,7 +121,8 @@ export class Host {
 		const red = [...(this.red[key] ?? []), ...(this.alwaysRed[key] ?? [])];
 		delete this.red[key];
 		const { checks: forPlan, endChecks } = this.opts;
-		const checks = key === "main" ? [...new Set([...forPlan, ...endChecks])] : key === "end" ? endChecks : forPlan;
+		const every = key === "main" || (key === "end" && this.state.audits.at(-1)!.every_check);
+		const checks = every ? [...new Set([...forPlan, ...endChecks])] : key === "end" ? endChecks : forPlan;
 		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
 	}
 
@@ -128,6 +131,12 @@ export class Host {
 		const next = apply(this.state, { at: this.now(), ...event } as RunEvent);
 		assert.deepEqual(JSON.parse(JSON.stringify(next)), next, `${event.type} leaves something in the state that is not JSON`);
 		this.state = deepFreeze(next);
+		if (event.type === "merged") this.tip = event.commit;
+		if (event.type === "synced" && event.moved) this.tip = `s${this.state.deliveries.length}`;
+	}
+
+	private lookAtTip(): void {
+		if (tipCounts(this.state) && this.tip !== finalCommit(this.state)) this.send({ type: "tip_moved", commit: this.tip });
 	}
 
 	decide(facts: Partial<Facts> = {}): Action[] {
@@ -140,13 +149,15 @@ export class Host {
 
 	go(): string[] {
 		const did: string[] = [];
-		for (let [action] = this.decide(); action; [action] = this.decide()) {
+		for (;;) {
+			this.lookAtTip();
+			const [action] = this.decide();
+			if (!action) return did;
 			did.push(nameOf(action));
 			this.log.push(nameOf(action));
 			if (did.length > 1000) throw new Error(`no end: ${did.slice(-10).join(", ")}`);
 			this.perform(action);
 		}
-		return did;
 	}
 
 	perform(action: Action): void {
@@ -182,7 +193,11 @@ export class Host {
 			}
 			case "verify": {
 				if (work.plan === "end" && this.endNotDone) return this.send({ type: "checked", plan: "end", results: [], prompts: [], not_done: this.endNotDone });
-				if (work.plan === "end") return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts: this.opts.endPrompts });
+				if (work.plan === "end") {
+					const { prompts: forPlan, endPrompts } = this.opts;
+					const prompts = this.state.audits.at(-1)!.every_check ? [...new Set([...forPlan, ...endPrompts])] : endPrompts;
+					return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts });
+				}
 				if (!("stage" in work)) {
 					const prompts = this.state.deliveries.at(-1)!.moved ? this.opts.prompts : [];
 					return this.send({ type: "checked", plan: "main", results: this.results("main"), prompts });
@@ -230,6 +245,12 @@ export class Host {
 		if (kind === "fix" || kind === "redfix")
 			return { answers: openFindings(found.plan).map(({ id }) => ({ id, result: "fixed", detail: "abc" })) };
 		return kind === "review" ? { rechecked: toRecheck(found.plan).map(({ id }) => ({ id, holds: true, why: "" })) } : {};
+	}
+
+	/** Someone commits to the integration branch. */
+	moveTip(commit: string): string[] {
+		this.tip = commit;
+		return this.go();
 	}
 
 	/** The owner's ruling, after the end. */

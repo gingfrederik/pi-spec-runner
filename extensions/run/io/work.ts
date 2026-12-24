@@ -144,9 +144,12 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
 	const setup = setupOf(run);
 	if (work.plan === "main") return { commands: allCommands(setup), prompts: openDelivery(run)?.moved ? promptsAt(setup, "plan") : [] };
-	const at = work.plan === "end" ? "end" : "plan";
+	if (work.plan === "end") {
+		const every = run.audits.at(-1)?.every_check;
+		return { commands: commandsAt(setup, "end", every), prompts: promptsAt(setup, "end", every) };
+	}
 	const start = "stage" in work && work.stage === "start";
-	return { commands: commandsAt(setup, at), prompts: start ? [] : promptsAt(setup, at) };
+	return { commands: commandsAt(setup, "plan"), prompts: start ? [] : promptsAt(setup, "plan") };
 }
 
 /** Where the checks of a `verify` run, and what their paths are compared with. */

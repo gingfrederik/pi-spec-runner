@@ -7,7 +7,7 @@ import {
 } from "../../worktree/git.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import { lastRun } from "../core/checks.ts";
-import { planOf } from "../core/plans.ts";
+import { finalCommit, planOf } from "../core/plans.ts";
 import type { At } from "../core/protocol.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { endLeftovers, runCommand } from "./command.ts";
@@ -195,6 +195,12 @@ function unchecked(run: RunState, plan: PlanId): string | null {
 	if (tipOf(main_checkout, branch) !== commit) return `${branch} is no longer at the commit that the checks saw (${commit})`;
 	if (!results.length && !prompts.length) return null; // no check that a file could have made green. `removePlan` keeps them
 	return known.worktree && gitDirOf(known.worktree) ? notCommitted(known.worktree, "the worktree") : null; // gone: git would answer for the checkout around it
+}
+
+/** The commit that someone put on the integration branch since the run last looked at it. Null: none, or git cannot tell. */
+export function movedTip(run: RunState): string | null {
+	const [tip = null] = orNothing(() => [tipOf(run.main_checkout, run.slug)]);
+	return tip === finalCommit(run) ? null : tip;
 }
 
 /** Where the last checks did not see what is there now. Nothing is said of a place where work is under way, or that git cannot read: its merge fails, and says why. */

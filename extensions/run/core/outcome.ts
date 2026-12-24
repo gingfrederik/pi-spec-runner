@@ -2,7 +2,7 @@
 import { openSync } from "./after.ts";
 import { isPrompt, lastRun } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
-import { revisionIsDue, stopIsOpen } from "./plans.ts";
+import { finalCommit, revisionIsDue, stopIsOpen } from "./plans.ts";
 import type { Audit, Check, CheckResult, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** text: of a check its name; of `unchecked` what the `check` could not check. plan: null at the end of the run too. */
@@ -15,10 +15,19 @@ export function plansDone(state: RunState): boolean {
 	return state.plans.length > 0 && ended && !state.plans.some((p) => stopIsOpen(p) || revisionIsDue(p));
 }
 
-/** The last round is closed, left nothing for a gap plan, or no gap plan was left, and nothing merged since. */
-export function auditsDone({ audits, head }: RunState): boolean {
+/** The last round is closed, left nothing for a gap plan, or no gap plan was left, and nothing merged since. Of a later commit `overtaken` tells. */
+export function auditsDone({ audits, head, tip }: RunState): boolean {
 	const last = audits.at(-1);
-	return !!last?.closed && last.gap_plan === null && last.commit === head;
+	return !!last?.closed && last.gap_plan === null && !last.overtaken && (tip !== undefined || last.commit === head);
+}
+
+/**
+ * A commit on the integration branch counts for how the run ends. Before that the plans take it in; a halted run is not
+ * audited; and the merge into the main branch moves the branch itself.
+ */
+export function tipCounts(state: RunState): boolean {
+	const writes = state.doing.some(({ work }) => work.do === "write_report");
+	return !state.ended && !state.halt && !writes && plansDone(state) && state.resumed.at(-1)?.by !== "merge";
 }
 
 /** Only the report is left to do. */
@@ -42,13 +51,14 @@ function openPlans({ plans }: RunState): OpenItem[] {
 }
 
 /** The last audit counts: a gap that an earlier one found and it did not is closed. A halted run skips it. */
-function openAudit({ audits, halt, head }: RunState): OpenItem[] {
+function openAudit(state: RunState): OpenItem[] {
+	const { audits, halt } = state;
 	const last = audits.at(-1);
 	const item = (kind: "audit" | "gap", text: string): OpenItem => ({ kind, plan: null, text });
 	const items = (last?.gaps ?? []).map((gap) => item("gap", gap));
 	if (halt) return items;
 	if (!last?.gaps) return [item("audit", "the audit did not finish")];
-	return last.commit === head ? items : [item("audit", "no audit of the final commit"), ...items];
+	return last.commit === finalCommit(state) ? items : [item("audit", "no audit of the final commit"), ...items];
 }
 
 function unresolvedFindings({ plans }: RunState): OpenItem[] {
@@ -85,14 +95,15 @@ export function lastResults({ setup, baseline, plans, audits, deliveries, resume
 	const orders = resumed.filter((r) => r.by === "merge"); // one for each delivery
 	// A halt closes no round, but what its checks found until then counts.
 	const places = [
-		...plans.flatMap((p) => (p.merged ? { at: p.n, run: lastRun(p), steps: p.steps, when: () => p.merged!.at } : [])),
-		...audits.flatMap((a) => (a.checks ? { at: "end" as const, run: a.checks, steps: a.steps, when: (check: string) => endTime(a, check) } : [])),
-		...deliveries.flatMap((d, i) => (d.checks ? { at: "main" as const, run: d.checks, steps: d.steps, when: () => orders[i].at } : [])),
+		...plans.flatMap((p) => (p.merged ? { at: p.n, every: false, run: lastRun(p), steps: p.steps, when: () => p.merged!.at } : [])),
+		...audits.flatMap((a) =>
+			a.checks ? { at: "end" as const, every: a.every_check, run: a.checks, steps: a.steps, when: (check: string) => endTime(a, check) } : []),
+		...deliveries.flatMap((d, i) => (d.checks ? { at: "main" as const, every: true, run: d.checks, steps: d.steps, when: () => orders[i].at } : [])),
 	];
 	for (const check of checks) {
 		const { name, paths } = check;
-		for (const { at, run, steps } of places.toSorted((a, b) => Date.parse(a.when(name)) - Date.parse(b.when(name)))) {
-			const asked = at === "main" || check.at.includes(at === "end" ? "end" : "plan");
+		for (const { at, every, run, steps } of places.toSorted((a, b) => Date.parse(a.when(name)) - Date.parse(b.when(name)))) {
+			const asked = every || check.at.includes(at === "end" ? "end" : "plan");
 			const result = run?.results.find((r) => r.check === name) ?? null;
 			const not_done = run?.not_done; // then nobody looked which checks apply
 			const always = at !== "main" && (!paths.length || not_done !== undefined); // that merge does not repeat every prompt check

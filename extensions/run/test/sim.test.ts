@@ -640,6 +640,31 @@ test("the owner edits the integration worktree before the ruling on an end check
 	for (const check of ["health", "look"]) assert.match(report, new RegExp(`Check \`${check}\`: did not .*: the integration worktree .*\\(mine\\.txt\\)`));
 });
 
+for (const stops of [true, false])
+	test(`the owner commits in the integration worktree ${stops ? "before the ruling on" : "during"} an end check: the audit and every check judge that commit`, async (t) => {
+		const { saw, note } = whoSaw("health.txt");
+		const { run, repo, sim } = await simulate(t, {
+			plans: [draft("a")],
+			checks: [aCheck(), asked("style", ["end"])],
+			play: (step, _, sim) => {
+				note(sim, step);
+				if (step === "p2-execute") leave(sim, step, { "health.txt": "good\n" });
+				if (step !== "end1-check1") return {};
+				ownerCommits(sim, step, { "health.txt": "bad\n" });
+				return stops ? stopAt(STOP) : {};
+			},
+			then: stops ? [{ do: "rule", ruling: "Go on." }] : [],
+		});
+		assert.deepEqual(sim.opened.slice(3), [
+			"audit1", "end1-check1", "audit2", "end2-check1", "p2-plan", "p2-execute", "p2-review1", "audit3", "end3-check1",
+		]);
+		assert.deepEqual(saw, ["style", "style"]);
+		const [, second, third] = run.audits;
+		assert.deepEqual(second.checks!.results.map(({ check, ok }) => [check, ok]), [["health", false], ["style", true]]);
+		assert.equal(third.commit, git(repo, "rev-parse", "demo"));
+		assert.deepEqual([outcome(run), git(repo, "show", "demo:health.txt")], [{ result: "complete", items: [] }, "good"]);
+	});
+
 test("feedback repairs what the main branch's commits made red, and the next order merges", async (t) => {
 	const { run, repo, sim, dir } = await simulate(t, {
 		plans: [draft("a")],

@@ -9,6 +9,8 @@ import type { Facts, Launch, Work } from "./protocol.ts";
 import type { Audit, CheckRun, RunState, Step, StepKind } from "./state.ts";
 
 export const MAX_GAP_PLANS = 2;
+/** Of the rounds since the owner's last ruling or feedback. An end check that commits overtakes its round each time. */
+const MAX_OVERTAKEN = 2;
 
 /** The next work once every plan has ended. */
 export function endWork(state: RunState, { stale }: Pick<Facts, "stale">): Work | null {
@@ -22,12 +24,24 @@ export function endWork(state: RunState, { stale }: Pick<Facts, "stale">): Work 
 /** Changes `s`: closes the round when it is over, and adds the gap plan. `apply` calls it after every event. */
 export function closeRound(s: RunState): void {
 	const round = s.audits.at(-1);
-	if (!round || round.closed || s.halt || waits(s) || roundWork(s, round)) return;
+	if (!round || s.halt || waits(s)) return;
+	if (isOvertaken(s, round)) return void Object.assign(round, { closed: true, overtaken: true });
+	if (round.closed || roundWork(s, round)) return;
 	round.closed = true;
 	const red = round.checks ? verdict(s, round.checks).failing : [];
 	if ((!round.gaps?.length && !red.length) || !s.gap_plans_left) return;
 	s.gap_plans_left--;
 	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });
+}
+
+/**
+ * The branch is at another commit than the one that this round's audit saw, also after the round was closed. An audit that
+ * did not finish is repeated within its round, and a session that did not open is opened again first.
+ */
+function isOvertaken(s: RunState, { commit, steps, gaps, incomplete, gap_plan }: Audit): boolean {
+	if (s.tip === undefined || commit === s.tip || gap_plan !== null || !(gaps || incomplete) || steps.some((x) => !x.report)) return false;
+	const since = s.resumed.findLast(({ by }) => by !== "merge")?.at ?? s.started;
+	return s.audits.filter((a) => a.overtaken && a.steps[0].started >= since).length < MAX_OVERTAKEN;
 }
 
 /** The owner ruled on the stop of an end check, and can have committed in the integration worktree before that. Once for each ruling. */
@@ -61,12 +75,12 @@ export function sessionDue(name: string, round: number, { steps, checks }: { ste
 
 /** What is left to do in a round. Null: nothing. */
 function roundWork(state: RunState, round: Audit): Work | null {
-	const { g, steps, gaps, incomplete, checks } = round;
+	const { g, steps, gaps, incomplete, checks, every_check } = round;
 	const session = sessionDue(`end${g}`, g, round);
 	if (session) return session;
 	if (!gaps && !incomplete) return launchOutside(g, nextName(`audit${g}`, steps, "audit", g), "audit");
 	if (checks) return null;
-	const asked = commandsAt(state.setup!, "end").length + promptsAt(state.setup!, "end").length;
+	const asked = commandsAt(state.setup!, "end", every_check).length + promptsAt(state.setup!, "end", every_check).length;
 	return asked ? { do: "verify", plan: "end" } : null;
 }
 

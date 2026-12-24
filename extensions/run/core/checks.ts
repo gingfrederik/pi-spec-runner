@@ -8,12 +8,13 @@ export const isPrompt = (check: Check): check is PromptCheck => "prompt" in chec
 
 export const allCommands = ({ checks }: Setup) => checks.filter((c): c is CommandCheck => !isPrompt(c));
 
-export function commandsAt(setup: Setup, at: "plan" | "end"): CommandCheck[] {
-	return allCommands(setup).filter((c) => c.at.includes(at));
+/** every: also those that are only for the other place. */
+export function commandsAt(setup: Setup, at: "plan" | "end", every = false): CommandCheck[] {
+	return allCommands(setup).filter((c) => every || c.at.includes(at));
 }
 
-export function promptsAt({ checks }: Setup, at: "plan" | "end"): PromptCheck[] {
-	return checks.filter(isPrompt).filter((c) => c.at.includes(at));
+export function promptsAt({ checks }: Setup, at: "plan" | "end", every = false): PromptCheck[] {
+	return checks.filter(isPrompt).filter((c) => every || c.at.includes(at));
 }
 
 export function newCheck({ name, source, command, prompt, at = ["plan"], paths = [], fresh = false, timeout_min = 60 }: CheckDraft): Check {

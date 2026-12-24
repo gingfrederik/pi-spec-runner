@@ -175,6 +175,10 @@ At the end, `npm run test:slow` has to pass.
   ruling, all of them run again, also those that had passed. A review reads that commit only when one was still due.
 - The checks at the end are not done while `.worktrees/<slug>` has files that are not committed. The report then
   lists those checks as open and names the files.
+- When you commit in `.worktrees/<slug>` at the end of the run, for example before a ruling, the audit and the checks
+  at the end begin again. The checks for plans run there too then, because no plan's checks saw that commit. This
+  happens two times at most until your next ruling or feedback. After that the report lists as open that there is no
+  audit of the final commit.
 - A plan with red checks after its work gets one repair for all of them together. When one is red after that, the
   plan does not merge. What is red at the end becomes a new plan, together with what the audit finds missing, two
   times at most.

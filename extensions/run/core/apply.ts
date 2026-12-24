@@ -3,7 +3,10 @@ import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, 
 import { blockWhenRed, isPrompt, mayCheckAgain } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
-import { block, changePlans, didNotOpen, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
+import { tipCounts } from "./outcome.ts";
+import {
+	block, changePlans, didNotOpen, endPlansOfHalt, finalCommit, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey,
+} from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -122,6 +125,7 @@ function change(s: RunState, e: RunEvent): boolean {
 				unresolved_blocking: unresolvedBlocking(planOf(s, e.plan)),
 			});
 			s.head = e.commit;
+			delete s.tip;
 			s.integrating = null;
 			return true;
 
@@ -129,6 +133,12 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!finished(s, `merge ${e.plan}`)) return false;
 			if (e.stale && mayCheckAgain(planOf(s, e.plan))) return true; // the checks come first
 			block(s, planOf(s, e.plan), "merge", e.reason);
+			return true;
+
+		case "tip_moved":
+			if (!tipCounts(s) || e.commit === finalCommit(s)) return false;
+			s.tip = e.commit;
+			s.opening = null; // it was about another commit
 			return true;
 
 		case "report_written":
@@ -265,11 +275,19 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 
 /** Adds the step's record, or renews it when the step is launched again. */
 function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch, session_id: string, at: Time): void {
+	if (kind === "audit") lookAtTip(s, auditOf(s, round ?? 1));
 	const old = stepOf(s, name)?.step;
 	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null, ruling: null };
 	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
 	const { steps } = plan === null ? (openDelivery(s) ?? auditOf(s, round ?? 1)) : planOf(s, plan);
 	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh });
+}
+
+/** Changes `audit`: its next step looks at what is there now. */
+function lookAtTip(s: RunState, audit: Audit): void {
+	audit.commit = finalCommit(s);
+	if (audit.commit === s.head) delete audit.every_check;
+	else audit.every_check = true;
 }
 
 /** The record of audit `g`, added when it is new. */

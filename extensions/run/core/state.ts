@@ -143,12 +143,14 @@ export type Plan = {
 /** One round at the end of the run: the audit, and the checks for the end after it. */
 export type Audit = {
 	g: number;
-	commit: string; // the integration branch when it started
+	commit: string; // the integration branch when its last audit step started
+	every_check?: true; // that commit is no plan's merge, so the checks for plans did not see it: they run at the end too
 	steps: Step[]; // of the audit, repeated when it did not finish or the owner ruled on its stop; then the sessions of the end checks
 	file: string | null;
 	gaps: string[] | null; // null until the audit finished
 	checks: CheckRun | null; // of the end checks; null while they have not run, or when there are none
 	closed: boolean; // nothing of this round is left to do
+	overtaken?: true; // the integration branch moved since: a new round looks at everything again
 	gap_plan: number | null; // the plan that closes the gaps, and the red end checks
 	incomplete: boolean; // the audit did not finish, also not when repeated
 	checked_stops: string[]; // its steps whose stop was no stop point
@@ -207,6 +209,7 @@ export type RunState = RunInfo & {
 	setup: Setup | null;
 	baseline: { results: CheckResult[]; at: Time } | null;
 	head: string; // the integration branch after the last plan merged
+	tip?: string; // the same branch at the end of the run, once someone committed there after that merge
 	plans: Plan[];
 	integrating: number | null; // the plan that holds the steps from sync to merge
 	audits: Audit[];

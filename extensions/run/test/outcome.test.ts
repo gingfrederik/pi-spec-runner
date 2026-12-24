@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { openSync, orderProblems } from "../core/after.ts";
 import { auditsDone, lastResults, outcome, ownerItems, plansDone } from "../core/outcome.ts";
 import { verdict } from "../core/checks.ts";
-import { inTail } from "../core/plans.ts";
+import { finalCommit, inTail } from "../core/plans.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const of = (h: Host) => {
@@ -147,6 +147,8 @@ test("only a closed round of the last commit ends the run", () => {
 	h.finish();
 	assert.equal(auditsDone(h.state), true);
 	assert.equal(auditsDone({ ...h.state, head: "m2" }), false);
+	assert.equal(auditsDone({ ...h.state, audits: h.state.audits.map((a) => ({ ...a, overtaken: true })) }), false);
+	assert.deepEqual(outcome({ ...h.state, tip: "x1" }).items, [{ kind: "audit", plan: null, text: "no audit of the final commit" }]);
 	assert.equal(auditsDone({ ...h.state, audits: h.state.audits.map((a) => ({ ...a, closed: false })) }), false);
 });
 
@@ -210,7 +212,7 @@ test("before the end the outcome is never complete", () => {
 const random = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
 
 test("200 random runs all end, also after what the owner orders, keep every limit, merge no plan twice, and call only clean runs complete", () => {
-	const taken = { ruled: 0, fed_back: 0, merged: 0, refused: 0, late_syncs: 0 };
+	const taken = { ruled: 0, fed_back: 0, merged: 0, refused: 0, late_syncs: 0, overtaken: 0 };
 	for (let seed = 1; seed <= 200; seed++) {
 		const r = random(seed);
 		const p = (chance: number) => r() < chance;
@@ -244,6 +246,7 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			work(w);
 		};
 		const reported = new Set<string>();
+		let orders = 0;
 		const drive = () => {
 			for (let i = 0; !h.state.ended; i++) {
 				const running = h.running();
@@ -255,6 +258,7 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 				const late = h.state.deliveries.length ? 0.7 : 0;
 				h.facts.behind = h.state.plans.filter((x) => p(x.steps.some(inTail) ? late : 0.3)).map((x) => x.n);
 				const step = pick(running);
+				if (p(plansDone(h.state) ? 0.2 : 0.05)) h.tip = `x${orders}-${i}`;
 				if (p(0.1)) h.send({ type: "asked", id: `q${reported.size}-${i}`, step, text: "?" });
 				if (p(0.05)) {
 					h.send({ type: "launch_failed", step, reason: "no window" });
@@ -273,16 +277,20 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			const { result, items } = outcome(h.state);
 			return [result === "halted", items.filter((x) => x.kind !== "sync")];
 		};
-		const holds = (gapsBefore: number, orders: number) => {
+		const holds = (gapsBefore: number) => {
 			const merges = h.log.filter((x) => x.startsWith("merge p"));
 			assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
 			const names = [...h.state.plans, ...h.state.audits, ...h.state.deliveries].flatMap((x) => x.steps.map((s) => s.name));
 			assert.equal(new Set(names).size, names.length, `seed ${seed}`);
 			assert.deepEqual([h.state.doing, h.state.integrating, h.log.filter((x) => /review4/.test(x))], [[], null, []], `seed ${seed}`);
-			if (!orders) assert.deepEqual(h.log.filter((x) => /check5|audit4/.test(x)), [], `seed ${seed}`);
+			// A round for the first audit and for each gap plan, and two more because of commits. Every check is up to three prompts.
+			if (!orders) assert.deepEqual(h.log.filter((x) => /^(p\d+-check5|end\d+-check7|audit6)/.test(x)), [], `seed ${seed}`);
 			assert.ok(gapPlans() - gapsBefore <= 2, `seed ${seed}`);
 			assert.equal(h.state.resumed.length, orders, `seed ${seed}`);
+			if (h.state.audits.some((a) => a.overtaken)) taken.overtaken++;
 			if (outcome(h.state).result !== "complete") return;
+			const merges_main = h.state.resumed.at(-1)?.by === "merge"; // that is no work on the plans, and it moves the branch
+			assert.equal(h.state.audits.at(-1)!.commit, merges_main ? finalCommit(h.state) : h.tip, `seed ${seed}: nobody audited the final commit`);
 			const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
 			assert.ok(clean && !h.state.halt && openSync(h.state) === null, `seed ${seed}`);
 			const { results, prompts } = h.state.audits.at(-1)!.checks ?? { results: [], prompts: [] };
@@ -290,8 +298,8 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 		};
 		h.go();
 		drive();
-		holds(0, 0);
-		for (let orders = 1; orders <= 6 && p(0.85); orders++) {
+		holds(0);
+		for (orders = 1; orders <= 6 && p(0.85); orders++) {
 			const [before, gapsBefore] = [ofTheWork(), gapPlans()];
 			syncs = [];
 			if (p(0.5) && !orderProblems(h.state, { do: "integrate" }).length) {
@@ -307,7 +315,7 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 				else h.feedBack("more", p(0.5) ? ["a"] : []);
 				drive();
 			}
-			holds(gapsBefore, orders);
+			holds(gapsBefore);
 			assert.ok(h.state.deliveries.every((x) => x.result), `seed ${seed}`);
 			const [merged, ...more] = h.state.deliveries.filter((x) => "commit" in x.result!);
 			assert.equal(more.length, 0, `seed ${seed}`);
@@ -316,5 +324,5 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			break; // nothing can be ordered after it
 		}
 	}
-	assert.ok(taken.ruled > 30 && taken.fed_back > 100 && taken.merged > 50 && taken.refused > 50 && taken.late_syncs > 20, JSON.stringify(taken));
+	assert.ok(taken.ruled > 30 && taken.fed_back > 100 && taken.merged > 50 && taken.refused > 50 && taken.late_syncs > 20 && taken.overtaken > 50, JSON.stringify(taken));
 });

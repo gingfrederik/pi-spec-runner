@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { apply } from "../core/apply.ts";
 import { closeRound } from "../core/end.ts";
 import { outcome } from "../core/outcome.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -207,6 +208,136 @@ test("a gap plan that is blocked brings another round, and the last one may brin
 	assert.deepEqual(h.report("audit2").slice(0, 2), ["verify end", "start p3 lane 0"]);
 	assert.deepEqual(h.report("p3-plan", { status: "blocked" }), ["audit3"]);
 	assert.deepEqual(h.report("audit3"), ["verify end", ...over]);
+});
+
+const rounds = (h: Host) => h.state.audits.map(({ commit, overtaken = false }) => [commit, overtaken]);
+
+test("a commit on the integration branch after its audit began brings a new round, once what runs has ended", () => {
+	const h = toAudit({ endPrompts: ["look", "call"] });
+	h.report("audit1", { gaps: ["x"] });
+	assert.deepEqual(h.moveTip("x1"), []);
+	assert.deepEqual(h.report("end1-check1"), ["audit2"]);
+	assert.deepEqual([h.state.audits[0].closed, h.state.audits[0].gap_plan, h.state.plans.length], [true, null, 1]); // the new audit looks for that gap too
+	assert.deepEqual(h.report("audit2"), ["verify end", "end2-check1"]);
+	h.report("end2-check1");
+	assert.deepEqual(h.report("end2-check2"), over);
+	assert.deepEqual([rounds(h), outcome(h.state)], [[["m1", true], ["x1", false]], { result: "complete", items: [] }]);
+});
+
+test("a commit that no plan brought is judged by every check, also by those for plans", () => {
+	const h = toAudit({ checks: ["test", "load"], prompts: ["call"], endChecks: ["load"], endPrompts: ["look"] });
+	h.report("p1-check1");
+	h.moveTip("x1");
+	assert.deepEqual(h.report("audit1"), ["audit2"]);
+	h.red.end = ["test"];
+	assert.deepEqual(h.report("audit2"), ["verify end", "end2-check1"]);
+	assert.deepEqual(h.report("end2-check1"), ["end2-check2"]);
+	const { results, prompts } = h.state.audits[1].checks!;
+	assert.deepEqual([results.map((r) => r.check), prompts], [["test", "load", "call"], ["call", "look"]]);
+	assert.deepEqual(items(h), ["check: test", "check: look"]);
+	assert.equal(h.report("end2-check2")[0], "start p2 lane 0");
+	assert.match(h.plan(2).scope, /^Make the check `test` pass: it is red at the end of the run\./);
+	h.report("p2-plan");
+	h.report("p2-execute");
+	h.report("p2-review1");
+	assert.deepEqual(h.report("p2-check1").at(-1), "audit3");
+	assert.equal(h.report("audit3")[0], "verify end");
+	assert.deepEqual(h.state.audits[2].checks!.results.map((r) => r.check), ["load"]); // the plan's own checks saw that commit
+	h.report("end3-check1");
+	assert.equal(outcome(h.state).result, "complete");
+});
+
+test("in a repo without end checks such a commit is checked at the end all the same", () => {
+	const h = toAudit();
+	h.moveTip("x1");
+	h.report("audit1");
+	assert.deepEqual(h.report("audit2"), ["verify end", ...over]);
+	assert.deepEqual(h.state.audits[1].checks!.results.map((r) => r.check), ["test"]);
+});
+
+test("checks that could not judge such a commit are all open, also those for plans", () => {
+	const h = toAudit({ endChecks: ["load"] });
+	h.moveTip("x1");
+	h.report("audit1");
+	h.endNotDone = "files";
+	h.report("audit2");
+	assert.deepEqual(items(h), ["check: test", "check: load"]);
+});
+
+test("a commit before the ruling on an end check's stop brings a new round, and one before the ruling on an audit's stop only the audit again", () => {
+	const h = toAudit({ endPrompts: ["look"] });
+	h.report("audit1", stopAt("x"));
+	const rule = (commit: string) => {
+		h.send({ type: "ruled", ruling: "go on", choices: [] });
+		return h.moveTip(commit);
+	};
+	assert.deepEqual(rule("x1"), ["audit1-2"]);
+	assert.deepEqual([rounds(h), h.state.audits[0].every_check], [[["x1", false]], true]);
+	h.report("audit1-2");
+	h.report("end1-check1", stopAt("y"));
+	assert.deepEqual(rule("x2"), ["audit2"]);
+	h.report("audit2");
+	assert.deepEqual(h.report("end2-check1"), over);
+	assert.deepEqual([rounds(h), outcome(h.state).result], [[["x1", true], ["x2", false]], "complete"]);
+});
+
+for (const seen of ["before", "after"])
+	test(`a commit that is seen right ${seen} the model gave the report's first lines brings a new round, and the report waits for it`, () => {
+		const h = toAudit();
+		const answer = h.answer;
+		h.answer = (d) => {
+			h.answer = answer;
+			h.tip = "x1";
+			if (seen === "before") h.send({ type: "tip_moved", commit: "x1" });
+			return answer(d);
+		};
+		assert.deepEqual(h.report("audit1"), ["ask finish", "audit2"]);
+		assert.equal(h.state.opening, null);
+		assert.deepEqual(h.report("audit2"), ["verify end", ...over]);
+		assert.equal(outcome(h.state).result, "complete");
+	});
+
+test("an end check that commits each time does not run for ever: the report says that nobody audited the final commit", () => {
+	const h = toAudit({ endChecks: ["load"] });
+	const work = h.work.bind(h);
+	let commits = 0;
+	h.work = (w) => {
+		work(w);
+		if (w.do === "verify" && w.plan === "end") h.tip = `x${++commits}`;
+	};
+	assert.deepEqual(h.report("audit1"), ["verify end", "audit2"]);
+	assert.deepEqual(h.report("audit2"), ["verify end", "audit3"]);
+	assert.deepEqual(h.report("audit3"), ["verify end", ...over]);
+	assert.deepEqual([rounds(h), items(h)], [[["m1", true], ["x1", true], ["x2", false]], ["audit: no audit of the final commit"]]);
+	h.mainFails = "in the way";
+	assert.deepEqual(h.integrate(), ["sync_main", "verify main", "merge_main", "write_report"]); // no new round
+	h.feedBack();
+	assert.equal(merge(h, 2).at(-1), "audit4");
+	assert.equal(h.report("audit4").at(-1), "audit5"); // an order gives it new tries
+});
+
+test("the integration branch may move without a new round: to a plan's merge, before the end, and for the merge into the main branch", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	const none = (commit: string) => {
+		const before = h.state;
+		h.send({ type: "tip_moved", commit });
+		assert.equal(h.state, before);
+	};
+	none("x1");
+	merge(h, 1);
+	none("m1");
+	h.report("audit1");
+	none("x1");
+	const halted = toAudit();
+	halted.report("audit1", stopAt("x"));
+	assert.equal(apply(halted.state, { at: halted.now(), type: "tip_moved", commit: "x1" }), halted.state);
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	none("x1");
+	h.report("main1-sync", lost);
+	none("x1");
+	assert.equal(outcome(h.state).items.some(({ kind }) => kind === "audit"), false);
 });
 
 test("a round is closed once", () => {
