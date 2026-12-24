@@ -22,9 +22,12 @@ const ANSWER_FINDINGS =
 	"`id`: `result` is `fixed` with the commit as `detail`, `rejected` with the reason, or `deferred` for one that is not blocking. " +
 	"These are on file: do not report one again under `findings`, also not one that you reject or defer.";
 
+/** What git says of the plan's branch when a step begins. lacks: the merged plans that a sync brings. head: what a review looks at. */
+export type FromGit = { lacks?: Plan[]; head?: string };
+
 /** The prompt that starts the step, and its line in the contract. */
-export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[] = []): StepText {
-	const { role, prompt } = usualText(run, dir, work, lacks);
+export function stepText(run: RunState, dir: RunDir, work: Launch, from_git: FromGit = {}): StepText {
+	const { role, prompt } = usualText(run, dir, work, from_git);
 	const { plan, audit, delivery } = stepOf(run, work.step)!;
 	return { role, prompt: asMessage(`${prompt}${ruledText((plan ?? audit ?? delivery)!.steps, work.step)}`) };
 }
@@ -38,7 +41,7 @@ function ruledText(steps: Step[], name: string): string {
 	return `\n\nThe step before you, \`${before.name}\`, stopped: ${saw}\nThe owner ruled on that: ${before.ruling}\nGo on from what is already done.`;
 }
 
-function usualText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[]): StepText {
+function usualText(run: RunState, dir: RunDir, work: Launch, { lacks = [], head }: FromGit): StepText {
 	if (work.kind === "audit") return auditText(run, dir, work);
 	if (work.kind === "check") return checkText(run, dir, work);
 	const { delivery } = stepOf(run, work.step)!;
@@ -48,7 +51,7 @@ function usualText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[]): Ste
 		case "plan": return planText(run, dir, plan);
 		case "execute": return executeText(plan);
 		case "sync": return syncText(run, plan, lacks);
-		case "review": return reviewText(dir, plan, work.round!);
+		case "review": return reviewText(dir, plan, work.round!, head);
 		case "fix": return fixText(dir, plan, work);
 		case "redfix": return redfixText(run, dir, plan, work.step);
 	}
@@ -74,10 +77,10 @@ export function stepLaunch(
 	run: RunState,
 	dir: RunDir,
 	work: Launch,
-	{ first, why, lacks }: { first: boolean; why: string; lacks?: Plan[] },
+	{ first, why, ...from_git }: { first: boolean; why: string } & FromGit,
 ): StepLaunch {
 	const plan = work.plan === null ? null : planOf(run, work.plan);
-	const { role, prompt } = stepText(run, dir, work, lacks);
+	const { role, prompt } = stepText(run, dir, work, from_git);
 	const go_on =
 		`Your session was closed (${why}) and is open again. Look at what is already done, go on from there, ` +
 		"and end the step with `report_step`.";
@@ -186,12 +189,12 @@ export function findingLine({ id, blocking, text, answer }: Finding): string {
 	return `- ${id} (${blocking ? "blocking" : "not blocking"}) — ${oneLine(text)} — ${answered}`;
 }
 
-function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
+function reviewText(dir: RunDir, plan: Plan, round: number, head: string | undefined): StepText {
 	const confirm = toRecheck(plan);
 	// What is confirmed as fixed is gone. Everything else is on file already.
 	const known = plan.findings.filter((f) => !confirm.includes(f) && f.answer?.result !== "fixed");
 	const listed = (title: string, findings: Finding[]) => (findings.length ? [title, ...findings.map(findingLine)] : []);
-	const { scope, start } = reviewScope(plan, confirm.length > 0);
+	const { scope, start } = reviewScope(plan, confirm.length > 0, head);
 	const recheck = confirm.length
 		? "Confirm each finding listed under To confirm in the code as it is now, and report it under `rechecked` with its `id`, `holds` " +
 			"and `why`: `holds` is true when it is fixed, or when the reason of its rejection is right. "
@@ -211,14 +214,14 @@ function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
 }
 
 /** What a round looks at: the role's sentence about it, and the prompt's first line. */
-function reviewScope(plan: Plan, to_confirm: boolean): { scope: string; start: string } {
+function reviewScope(plan: Plan, to_confirm: boolean, head: string | undefined): { scope: string; start: string } {
 	const review = lastReview(plan);
 	const since = review?.report?.head;
 	const newer = plan.steps.slice(plan.steps.indexOf(review!) + 1);
 	// A sync also brought what is not this plan's, so a diff since the last round would show too much.
 	if (!since || newer.some((s) => s.kind === "sync")) return { scope: "The review scope is `git diff @{upstream}...HEAD`.", start: "/skill:code-review high" };
-	// A fix names its commit in its answer, and models often leave `commits` empty.
-	if (newer.some(({ report }) => report?.commits.length || report?.answers?.some((a) => a.result === "fixed")))
+	// Git says it, not the reports: models often leave `commits` empty, and the owner can commit before a ruling.
+	if (head !== since)
 		return { scope: `Look for new problems only in \`git diff ${since}..HEAD\`.`, start: `/skill:code-review high ${since}..HEAD` };
 	const nothing = "Nothing has changed since the last round";
 	return {

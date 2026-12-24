@@ -4,8 +4,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { planOf } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
-import type { CheckResult, Plan } from "../core/state.ts";
-import { findingsFile, findingsText, stepLaunch, stepText } from "../host/prompts.ts";
+import type { CheckResult } from "../core/state.ts";
+import { findingsFile, findingsText, type FromGit, stepLaunch, stepText } from "../host/prompts.ts";
 import { runDir } from "../io/dir.ts";
 import { roleEnv } from "../role.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -20,8 +20,8 @@ function workOf(h: Host, step: string): Launch {
 	return work;
 }
 
-const launchOf = (h: Host, step: string, lacks?: Plan[]) => stepLaunch(h.state, dir, workOf(h, step), { first: true, why: "", lacks });
-const textOf = (h: Host, step: string, lacks?: Plan[]) => stepText(h.state, dir, workOf(h, step), lacks);
+const launchOf = (h: Host, step: string, x?: FromGit) => stepLaunch(h.state, dir, workOf(h, step), { first: true, why: "", ...x });
+const textOf = (h: Host, step: string, x?: FromGit) => stepText(h.state, dir, workOf(h, step), x);
 
 function started(h = new Host({ plans: [draft("a")] })): Host {
 	h.go();
@@ -170,14 +170,14 @@ test("the merger is told of exactly the plans its branch lacks", () => {
 	after(["p2-plan", "p2-execute", "p2-review1", "p3-plan"], h);
 	h.facts.behind = [3];
 	h.report("p3-execute");
-	const { prompt } = launchOf(h, "p3-sync", [h.plan(1)]);
+	const { prompt } = launchOf(h, "p3-sync", { lacks: [h.plan(1)] });
 	assert.ok(prompt.startsWith("Merge `demo` into this branch with `git merge demo`; never rebase."), prompt);
 	assert.ok(prompt.includes("these plans merged:\n- plan 1 `a`: added the parser\nResolve each conflict"), prompt);
 	assert.doesNotMatch(prompt, /plan 2/);
 	assert.ok(prompt.endsWith("Then make `run_checks` green."), prompt);
 	assert.match(textOf(h, "p3-sync").role, /do not copy it in\. List the conflicted files under `notes`\./);
 	// The integration branch can also move by a commit that is no plan's.
-	assert.doesNotMatch(launchOf(h, "p3-sync", []).prompt, /these plans merged/);
+	assert.doesNotMatch(launchOf(h, "p3-sync", { lacks: [] }).prompt, /these plans merged/);
 });
 
 test("the merger is told what a repeated execution did, not the one that stopped", () => {
@@ -188,7 +188,7 @@ test("the merger is told what a repeated execution did, not the one that stopped
 	after(["p1-review1", "p2-plan"], h);
 	h.facts.behind = [2];
 	h.report("p2-execute");
-	assert.match(launchOf(h, "p2-sync", [h.plan(1)]).prompt, /- plan 1 `a`: all of it\n/);
+	assert.match(launchOf(h, "p2-sync", { lacks: [h.plan(1)] }).prompt, /- plan 1 `a`: all of it\n/);
 });
 
 const ON_FILE = "These are on file: do not report one again under `findings`, also not one that you reject or defer.";
@@ -275,7 +275,7 @@ test("a round after which nothing was committed only confirms", () => {
 	h.report("p1-review1", { head: "abc1234", ...blockers(1, 1) });
 	h.report("p1-fix1", { answers: [answer("F1", "rejected", "no"), answer("F2", "rejected", "no")] });
 	assert.equal(
-		launchOf(h, "p1-review2").prompt,
+		launchOf(h, "p1-review2", { head: "abc1234" }).prompt,
 		[
 			"Nothing has changed since the last round. Only confirm these findings.",
 			"To confirm:",
@@ -283,7 +283,7 @@ test("a round after which nothing was committed only confirms", () => {
 			"- F2 (not blocking) — f1 — rejected: no",
 		].join("\n"),
 	);
-	const { role } = textOf(h, "p1-review2");
+	const { role } = textOf(h, "p1-review2", { head: "abc1234" });
 	assert.ok(role.includes("Nothing has changed since the last round: do not look for new problems."), role);
 	assert.doesNotMatch(role, /git diff/);
 });
@@ -294,7 +294,7 @@ test("a round with nothing new and nothing to confirm says so", () => {
 	h.report("p1-review1", { head: "abc1234" });
 	h.report("p1-redfix", blockers(1));
 	assert.equal(
-		launchOf(h, "p1-review2").prompt,
+		launchOf(h, "p1-review2", { head: "abc1234" }).prompt,
 		[
 			"Nothing has changed since the last round, and there is nothing to confirm: report `findings: []`.",
 			"Known, not to be reported again:",
@@ -303,13 +303,14 @@ test("a round with nothing new and nothing to confirm says so", () => {
 	);
 });
 
-test("a finding answered as fixed is something new, also when the report lists no commit", () => {
+test("commits that no report names are new: git tells it, not the steps", () => {
 	const h = after(["p1-plan", "p1-execute"]);
-	h.report("p1-review1", { head: "abc1234", ...blockers(1) });
-	h.report("p1-fix1", { answers: [answer("F1", "fixed", "def5678")] });
-	assert.match(launchOf(h, "p1-review2").prompt, /^\/skill:code-review high abc1234\.\.HEAD\nTo confirm:\n/);
-	const { role } = textOf(h, "p1-review2");
-	assert.ok(role.includes("Look for new problems only in `git diff abc1234..HEAD`."), role);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1", { head: "abc1234" });
+	h.report("p1-redfix", blockers(1)); // and its repair is not under `commits`
+	const { prompt, contract } = launchOf(h, "p1-review2", { head: "def5678" });
+	assert.equal(prompt, "/skill:code-review high abc1234..HEAD\nKnown, not to be reported again:\n- F1 (blocking) — f0 — not answered");
+	assert.ok(contract.includes("Look for new problems only in `git diff abc1234..HEAD`."), contract);
 });
 
 test("a commit from before the last round is not new, and what a recheck accepted is not confirmed again", () => {
@@ -320,7 +321,7 @@ test("a commit from before the last round is not new, and what a recheck accepte
 	h.report("p1-fix2", { answers: [answer("F3", "rejected", "never")] });
 	// F1 is confirmed as fixed, so it is not listed at all.
 	assert.equal(
-		launchOf(h, "p1-review3").prompt,
+		launchOf(h, "p1-review3", { head: "def5678" }).prompt,
 		[
 			"Nothing has changed since the last round. Only confirm these findings.",
 			"To confirm:",

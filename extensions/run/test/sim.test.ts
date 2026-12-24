@@ -8,6 +8,7 @@ import { isTail, planOf, stepOf } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { RunState } from "../core/state.ts";
+import { writeJson } from "../io/dir.ts";
 import { blockers, draft, stopAt } from "./host.ts";
 import { commit, git, write } from "./repo.ts";
 import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated, until } from "./sim.ts";
@@ -72,6 +73,47 @@ test("a finding of the executor holds the merge", async (t) => {
 	const { head } = stepOf(run, "p1-review1")!.step.report!;
 	assert.match(fs.readFileSync(dir.step("p1-review2").launch, "utf8"), new RegExp(`/skill:code-review high ${head}\\.\\.HEAD\n`));
 	assert.deepEqual(planOf(run, 1).unresolved_blocking, []);
+});
+
+/** The step rejects the finding and commits nothing. A fake session always commits, so this writes the report itself. */
+function rejects(sim: Sim, step: string, id: string): "gone" {
+	const answers = [{ id, result: "rejected", detail: "it is meant so" }];
+	const report = { step, status: "done", summary: "", commits: [], decisions: [], manual_checks: [], notes: "", answers };
+	writeJson(sim.dir.step(step).report, report);
+	return "gone";
+}
+
+test("a review looks at what git has since the last round, whatever the steps' reports say", async (t) => {
+	const { run, dir } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step, time, sim) => {
+			if (step === "p1-execute") leave(sim, step, { "health.txt": "bad\n" });
+			if (step === "p1-redfix") leave(sim, step, { "health.txt": "good\n" });
+			if (step === "p1-redfix") return { commits: [], ...blockers(1) };
+			return step === "p1-fix2" ? rejects(sim, step, "F1") : {};
+		},
+	});
+	assert.deepEqual(steps(run, 1), ["p1-plan", "p1-execute", "p1-review1", "p1-redfix", "p1-review2", "p1-fix2", "p1-review3"]);
+	const { head } = stepOf(run, "p1-review1")!.step.report!;
+	const prompt = (step: string) => fs.readFileSync(dir.step(step).launch, "utf8");
+	assert.match(prompt("p1-review2"), new RegExp(`/skill:code-review high ${head}\\.\\.HEAD\n`));
+	assert.match(prompt("p1-review3"), /Nothing has changed since the last round\. Only confirm these findings\./);
+});
+
+test("a commit that the owner makes before a ruling is reviewed", async (t) => {
+	const { run, dir } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step, _, sim) => {
+			if (step === "p1-review1") return blockers(1);
+			if (step === "p1-fix1") return rejects(sim, step, "F1");
+			if (step !== "p1-review2") return {};
+			commit(stepOf(sim.run, step)!.plan!.worktree!, { "mine.txt": "" }, "the owner's");
+			return stopAt(STOP);
+		},
+		then: [{ do: "rule", ruling: "Go on." }],
+	});
+	const { head } = stepOf(run, "p1-review1")!.step.report!;
+	assert.match(fs.readFileSync(dir.step("p1-review2-2").launch, "utf8"), new RegExp(`/skill:code-review high ${head}\\.\\.HEAD\n`));
 });
 
 test("two lanes, three plans", async (t) => {

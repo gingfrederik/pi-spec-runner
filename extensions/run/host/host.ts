@@ -19,7 +19,7 @@ import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
-import { behind, branchRef, lacks, takePlan } from "../io/git.ts";
+import { behind, branchRef, git, lacks, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
@@ -627,7 +627,8 @@ export class RunHost {
 		const launch = stepLaunch(run, this.dir, work, {
 			first: !session_file || !fs.existsSync(session_file),
 			why: this.closed_because.get(work.step) ?? "it had stopped",
-			lacks: plan && work.kind === "sync" ? lacks(run, plan) : [],
+			...(plan && work.kind === "sync" && { lacks: lacks(run, plan) }),
+			...(plan && work.kind === "review" && { head: git(plan.worktree!, "rev-parse", "HEAD") }),
 		});
 		return { ...launch, env: { ...launch.env, ...this.options.env }, flags: this.options.flags };
 	}
