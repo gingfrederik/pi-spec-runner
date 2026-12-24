@@ -110,15 +110,17 @@ A ruling and feedback end in a new report.
 - One message is one order. A second wish is not kept: type it again after the next report.
 - When the run halted, your ruling comes first, and feedback after it.
 - A plan that is blocked because something failed does not start again, and the plans that waited for it stay
-  skipped. Ask for the work of all of them in one feedback.
+  skipped. Ask for the work of all of them in one feedback. Only a plan whose branch had commits of an earlier
+  attempt starts again after a ruling.
 
 **"Merge it"** takes in what is new on your local main branch, runs checks again and merges. It does not fetch
 or push.
 
 - It is the last order: after it no ruling and no feedback is possible, because the run's worktree is gone.
   Open items in the report do not stop it. So read them first, and give your feedback before.
-- All checks that are commands run again. A skill's check runs again only when your main branch has new commits,
-  and one for the end never does: the merge goes on even when that one is red in the report.
+- All checks that are commands count again. A green result for the same content is taken over, unless the repo says
+  that it must not be. A skill's check runs again only when your main branch has new commits, and one for the end
+  never does: the merge goes on even when that one is red in the report.
 - Blocked and skipped plans are not in the merge. When there are some, or when the run halted, the
   orchestrator says so first. Say it again, and it merges what is there.
 
@@ -126,7 +128,7 @@ The merge is refused, and your main branch stays where it is, when for example:
 
 - you have changes that are not committed in the same files;
 - your main branch is being rebased;
-- one of the checks that run again is red, or a conflict could not be resolved.
+- one of these checks is red now, or a conflict could not be resolved.
 
 The tab then says "Not merged into" and why, and the report does too. Set that right and type "merge it"
 again, or type feedback that repairs it. In a halted run a ruling has to come before feedback.
@@ -140,9 +142,10 @@ again, or type feedback that repairs it. In a halted run a ruling has to come be
 - The branches and worktrees of plans that are not merged stay, and so does the run directory. The report names them.
 - What you have not committed in your main checkout stays as it is.
 
-**When a new run is needed.** After a finished merge, and when a run could not start because a command is wrong or
-a skill is missing: there a ruling only tries the same again. Commit the repair on your main branch, because a run
-starts from its commits. Then give the spec a new file name. Another date or `-design` at the end is not enough.
+**When a new run is needed.** After a finished merge. And when a run could not start because a command is wrong or
+a skill is missing, because a ruling on that only tries the same again. Commit the repair on your main branch: a run
+starts from its commits. For every new run give the spec a new file name. Another date or `-design` at the end is
+not enough.
 
 ## What the repo decides
 
@@ -159,12 +162,14 @@ At the end, `npm run test:slow` has to pass.
 - A check is a command, or a prompt for a Pi session of its own, most often a skill. That session wrote none
   of the code.
 - It runs before every merge of a plan, or only at the end. You can also say for which files it is needed.
-- A plan with red checks gets one repair for all of them together. When one is red after that, the plan does not
-  merge. What is red at the end becomes a new plan, together with what the audit finds missing, two times at most.
+- A plan with red checks after its work gets one repair for all of them together. When one is red after that, or
+  when one is red before the plan's first step, the plan does not merge. What is red at the end becomes a new plan,
+  together with what the audit finds missing, two times at most.
 - A command that was red before the run counts only when it now fails for a new reason.
 - Pi has to find the skill. Commit it in `.pi/skills/` on your main branch and trust the project in Pi, or
   install it for yourself. A missing skill ends the run at its start, and so does a command that cannot run at
-  all. One that is there but not committed passes the start, and then the check's session does not have it.
+  all. A skill that is in `.pi/skills/` but not committed passes the start, and then the check's session does not
+  have it.
 
 **Reviews.** A plan gets at most three review rounds. The first one reads the whole change. The second and third
 check the repairs and what is new. Not only a review: any step of a plan can report a problem that holds the
