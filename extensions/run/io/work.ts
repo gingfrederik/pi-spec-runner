@@ -89,7 +89,6 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			if ("reason" in merged) return failed(work, merged.reason, at);
 			// The plan is merged: nothing below can change that.
 			const stayed = removePlan(run, plan);
-			if (stayed) warn(stayed);
 			if (merged.changed.some(changesInstall)) {
 				// Later worktrees are cloned from this one.
 				const problem = await install(placeOf(at, run.integration_worktree, 0), at).catch((e: Error) => {
@@ -98,7 +97,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 				});
 				if (problem) warn(`after the merge of plan ${plan.n}: ${problem}`);
 			}
-			return { type: "merged", plan: work.plan, commit: merged.commit, leaked_plan_files: merged.leaked_plan_files };
+			return { type: "merged", plan: work.plan, commit: merged.commit, leaked_plan_files: merged.leaked_plan_files, stayed };
 		}
 		case "sync_main": {
 			const synced = await syncMain(run, at);

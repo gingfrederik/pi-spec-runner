@@ -76,7 +76,7 @@ test("a plan goes from the baseline to its merge, and the same content is checke
 	commit(plan().worktree!, { "b.txt": "b" });
 	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
 	const merged = await go(merge);
-	assert.deepEqual(merged, { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+	assert.deepEqual(merged, { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [], stayed: null });
 	assert.deepEqual([plan().status, list().slice(3), warnings], ["merged", ["test demo-1-core [0]"], []]);
 	assert.equal(fs.existsSync(path.join(repo, ".worktrees/demo-1-core")), false);
 	assert.deepEqual(oks(await doWork({ do: "baseline" }, at)), [["test", true]]); // the merge has the plan's content
@@ -137,8 +137,9 @@ test("a merge stays a merge when what follows it fails", async (t) => {
 	git(repo, "worktree", "lock", plan().worktree!);
 	at.run.setup!.install_command = "exit 7";
 	assert.equal((await go(merge)).type, "merged");
-	assert.equal(warnings.length, 2);
-	assert.match(warnings.join("\n"), /plan 1 is still there.*exit 7/s);
+	assert.match(plan().merged!.stayed!, /plan 1 is still there/);
+	assert.equal(warnings.length, 1); // what stayed is no lasting one
+	assert.match(warnings[0], /exit 7/);
 });
 
 test("checks that cannot be done at all are red, not left out", async (t) => {
@@ -296,7 +297,7 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
 	});
 
-const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [], stayed: null });
 
 for (const [name, theirs] of [
 	["a clean worktree", {}], ["one with someone's changes", { "draft.md": "not committed", "c.txt": "edited" }],

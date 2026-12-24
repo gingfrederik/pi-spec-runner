@@ -34,7 +34,7 @@ test("a merge that is under way when the other plan stops still counts", () => {
 	h.send({ type: "checked", plan: 1, results: [], prompts: [] });
 	h.send({ type: "intended", work: { do: "merge", plan: 1 }, session_id: null });
 	h.report("p2-plan", stopAt("x"));
-	h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files: [] });
+	h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files: [], stayed: null });
 	assert.deepEqual(h.state.plans.map((p) => p.status), ["merged", "blocked"]);
 });
 

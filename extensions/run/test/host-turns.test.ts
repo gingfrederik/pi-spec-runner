@@ -501,7 +501,7 @@ test("a turn that ends twice counts once", async (t) => {
 
 /** A run after its report. Its integration branch does not have `head`, so an order to merge is refused at once. */
 const ENDED: Partial<RunState> = {
-	plans: [{ ...newPlan(1, "split", planDraft("a")), status: "merged", merged: { commit: "c1", at: "2026-01-01T00:00:00Z", leaked_plan_files: [] } }],
+	plans: [{ ...newPlan(1, "split", planDraft("a")), status: "merged", merged: { commit: "c1", at: "2026-01-01T00:00:00Z", leaked_plan_files: [], stayed: null } }],
 	head: "0000000000000000000000000000000000000000", opening: { text: "Done." }, ended: "2026-01-01T00:00:00Z",
 };
 const blue: Order = { do: "feedback", scope: "Make it blue.", paths: [] };

@@ -171,7 +171,7 @@ test("a plan lacks the plans that merged after its branch was cut, not those bef
 	const merged = async (plan: Plan) => {
 		const result = await merge(plan);
 		assert.ok("commit" in result);
-		plan.merged = { commit: result.commit, at: "2026-01-01T00:00:00Z", leaked_plan_files: [] };
+		plan.merged = { commit: result.commit, at: "2026-01-01T00:00:00Z", leaked_plan_files: [], stayed: null };
 	};
 	commit(worktrees[0], { "a1.txt": "a" });
 	commit(worktrees[1], { "b1.txt": "b" });

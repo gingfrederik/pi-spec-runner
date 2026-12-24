@@ -46,7 +46,7 @@ test("an event the state does not wait for changes nothing", () => {
 	const at = h.now();
 	const report = { step: "p1-plan", status: "failed" as const, summary: "", commits: [], decisions: [], manual_checks: [], notes: "" };
 	assert.equal(apply(h.state, { at, type: "reported", step: "p1-plan", report }), h.state);
-	assert.equal(apply(h.state, { at, type: "merged", plan: 1, commit: "x", leaked_plan_files: [] }), h.state);
+	assert.equal(apply(h.state, { at, type: "merged", plan: 1, commit: "x", leaked_plan_files: [], stayed: null }), h.state);
 	assert.equal(apply(h.state, { at, type: "baseline_done", results: [] }), h.state);
 	assert.equal(apply(h.state, { at, type: "intended", work: h.state.doing[0].work, session_id: "other" }), h.state);
 });

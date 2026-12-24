@@ -212,7 +212,7 @@ test("the choices, the warnings, the leaked plan files, the run's files and the 
 	const h = new Host({ plans: [draft("a")] });
 	const work = h.work.bind(h);
 	const leaked_plan_files = ["docs/superpowers/plans/a.md"];
-	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files }) : work(w));
+	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files, stayed: null }) : work(w));
 	h.go();
 	const choice = { choice: "SQLite", reason: "it is small", alternatives: ["files", "Redis"] };
 	h.send({ type: "noted", notes: [], changes: [], choices: [choice] });
@@ -518,6 +518,99 @@ test("an open check says too what it did before the merge into the main branch",
 	assertHas(section(report(h), "Open items"), "- Check `lint`: red, Log: `p1 merge.log` — green, at the merge into `main`\n");
 });
 
+test("a check that ran at the end after a refused merge has that result, also in a round that a ruling reopened", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"], endChecks: ["load"], endPrompts: ["look"] });
+	h.finish({ audit1: stopAt("x") });
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main1-check1", blockers(1));
+	h.red.main = ["load"];
+	h.integrate();
+	assert.match(row(h, "load")!, /red, at the merge into `main`/);
+	h.rule();
+	h.finish();
+	assert.equal(h.state.audits.length, 1);
+	assert.match(row(h, "load")!, /green, at the end \| `end\.log` \|$/);
+	assert.match(row(h, "look")!, /green, at the end \| `[^`]*end1-check1/);
+	assert.doesNotMatch(report(h), /Findings not fixed/);
+});
+
+test("a round at the end that went on after a refused merge is newer only for what ran after it", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look"] });
+	h.finish({ "end1-check1": stopAt("x") });
+	h.red.main = ["load"];
+	h.integrate();
+	h.rule();
+	h.finish();
+	assert.match(row(h, "load")!, /red, at the merge into `main`/);
+	assert.match(row(h, "look")!, /green, at the end \| `[^`]*end1-check2/);
+});
+
+test("what two sessions of a check found and could not check is said once", () => {
+	const lost = { status: "failed" as const, not_checked: ["dark mode"], ...blockers(1) };
+	const h = endedPrompts({ prompts: ["look"] });
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main1-check1", lost);
+	h.report("main1-check2", { ...lost, ...blockers(1, 1) });
+	assert.equal(section(report(h), "Checks").match(/could not check: dark mode/g)!.length, 1);
+	assert.deepEqual(section(report(h), "Findings not fixed").trim().split("\n").slice(2), [
+		"- Check `look`, at the merge into `main` (blocking, filed by main1-check1, main1-check2): f0",
+		"- Check `look`, at the merge into `main` (not blocking, filed by main1-check2): f1",
+	]);
+});
+
+test("a check whose session did not open has no log", () => {
+	const h = new Host({ plans: [draft("a")], endPrompts: ["look"] });
+	const work = h.work.bind(h);
+	h.work = (w) => (w.do === "launch" && w.kind === "check" ? h.send({ type: "launch_failed", step: w.step, reason: "no window" }) : work(w));
+	h.finish();
+	assert.match(row(h, "look")!, /did not finish, at the end \| — \|$/);
+	assert.match(section(report(h), "Open items"), /- Check `look`: did not finish — .*no window/);
+	assert.doesNotMatch(report(h), /report\.json/);
+});
+
+test("what a merge that was refused before had found says so once more was ordered", () => {
+	const h = endedPrompts({ prompts: ["look"] });
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", blockers(0, 1));
+	h.report("main1-check1", blockers(1));
+	const found = () => section(report(h), "Findings not fixed").trim().split("\n").slice(2);
+	assert.deepEqual(found(), [
+		"- Check `look`, at the merge into `main` (blocking, filed by main1-check1): f0",
+		"- at the merge into `main` (not blocking, filed by main1-sync): f0",
+	]);
+	h.integrate(); // the main branch did not move, so that no prompt check runs again
+	assert.ok("commit" in h.state.deliveries[1].result!);
+	assert.deepEqual(found(), [
+		"- Check `look`, at an earlier, refused merge into `main` (blocking, filed by main1-check1): f0",
+		"- at an earlier, refused merge into `main` (not blocking, filed by main1-sync): f0",
+	]);
+});
+
+test("what stayed of a merged plan is said until the clean-up after the merge into the main branch, which tries again", () => {
+	const there = "the branch of plan 1 is still there: locked";
+	for (const stayed of [[there], []]) {
+		const h = new Host({ plans: [draft("a")] });
+		const work = h.work.bind(h);
+		h.work = (w) => {
+			if (w.do === "merge") return h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files: [], stayed: there });
+			if (w.do === "merge_main" && !h.mainFails) return h.send({ type: "delivered", commit: "main2", stayed });
+			work(w);
+		};
+		h.finish();
+		assertHas(section(report(h), "Also"), `- ${there}\n`);
+		h.mainFails = "main moved";
+		h.integrate();
+		assertHas(section(report(h), "Also"), `- ${there}\n`);
+		h.mainFails = null;
+		h.integrate();
+		assert.equal(report(h).split(there).length - 1, stayed.length);
+		assert.doesNotMatch(section(report(h), "Also"), /still there/);
+	}
+});
+
 test("what the steps of a merge decided, found and left to the owner is in the report", () => {
 	const h = endedPrompts({});
 	h.syncs = [{ conflict: "a.txt" }];
@@ -578,8 +671,26 @@ test("a second report does not say that it has no opening lines, when only the f
 	h.feedBack();
 	h.finish();
 	assert.ok(h.state.opening!.text);
-	assert.match(section(report(h), "Choices made for you"), /- The report of 2026-01-01 00:0\d UTC has no opening lines/);
+	assert.match(section(report(h), "Choices made for you"), /- The report of 2026-01-01 00:0\d UTC has no opening lines\. — /);
 	assert.ok(ended);
+});
+
+test("a report without opening lines says that the owner's list is the steps' only when they left something", () => {
+	const h = new Host({ plans: [draft("a")] });
+	silent(h, "finish");
+	h.finish({ "p1-execute": { manual_checks: ["try it"] } });
+	assert.match(section(report(h), "Choices made for you"), /has no opening lines, and lists what only you can do as the steps wrote it\. — /);
+});
+
+test("a run that ended without a setup and went on says when that was", () => {
+	const h = new Host({ plans: [draft("a")] });
+	silent(h, "setup");
+	h.go();
+	h.answer = (d) => h.answerDefault(d);
+	h.rule();
+	h.finish();
+	assert.equal(report(h).split("\n")[0], "# demo: complete");
+	assert.match(section(report(h), "Choices made for you"), /- At 2026-01-01 00:0\d UTC the run ended before its first plan\. — /);
 });
 
 /** Runs whose reports have every section and every label between them, without a word of a label in what sessions and the repo wrote. */
@@ -590,7 +701,7 @@ function everything(): RunState[] {
 	h.results = (key) => results(key).filter((x) => x.check !== "v");
 	h.alwaysRed["p1 merge"] = ["u"];
 	const work = h.work.bind(h);
-	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: w.plan, commit: "m1", leaked_plan_files: ["x.md"] }) : work(w));
+	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: w.plan, commit: "m1", leaked_plan_files: ["x.md"], stayed: null }) : work(w));
 	h.go();
 	const running = h.state;
 	h.send({ type: "noted", notes: [], changes: [], choices: [{ choice: "c1", reason: "r1", alternatives: ["a1"] }] });
@@ -608,7 +719,9 @@ function everything(): RunState[] {
 	});
 	const halted = h.state;
 	h.mainFails = "e1";
+	h.syncs = [{ conflict: "e2" }];
 	h.integrate();
+	h.report("main1-sync", findings);
 	const refused = h.state;
 	h.rule("r5");
 	h.finish(Object.fromEntries(["audit2-2", "audit3", "audit4"].map((step) => [step, { gaps: ["g1"] }])));

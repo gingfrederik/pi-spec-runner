@@ -2,7 +2,7 @@
 import { isPrompt, lastRun } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
 import { revisionIsDue, stopIsOpen } from "./plans.ts";
-import type { Check, CheckResult, CheckRun, RunState, Step } from "./state.ts";
+import type { Audit, Check, CheckResult, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** text: of a check its name; of `unchecked` what the `check` could not check. plan: null at the end of the run too. */
 export type OpenItem = { kind: "plan" | "audit" | "gap" | "finding" | "check" | "unchecked"; plan: number | null; text: string; check?: string };
@@ -75,13 +75,13 @@ export function lastResults({ setup, baseline, plans, audits, deliveries, resume
 	const orders = resumed.filter((r) => r.by === "merge"); // one for each delivery
 	// A halt closes no round, but what its checks found until then counts.
 	const places = [
-		...plans.flatMap((p) => (p.merged ? { at: p.n, time: p.merged.at, run: lastRun(p), steps: p.steps } : [])),
-		...audits.flatMap((a) => (a.checks ? { at: "end" as const, time: a.steps[0].started, run: a.checks, steps: a.steps } : [])),
-		...deliveries.flatMap((d, i) => (d.checks ? { at: "main" as const, time: orders[i].at, run: d.checks, steps: d.steps } : [])),
-	].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-	for (const { at, run, steps } of places)
-		for (const check of checks) {
-			const { name, paths } = check;
+		...plans.flatMap((p) => (p.merged ? { at: p.n, run: lastRun(p), steps: p.steps, when: () => p.merged!.at } : [])),
+		...audits.flatMap((a) => (a.checks ? { at: "end" as const, run: a.checks, steps: a.steps, when: (check: string) => endTime(a, check) } : [])),
+		...deliveries.flatMap((d, i) => (d.checks ? { at: "main" as const, run: d.checks, steps: d.steps, when: () => orders[i].at } : [])),
+	];
+	for (const check of checks) {
+		const { name, paths } = check;
+		for (const { at, run, steps } of places.toSorted((a, b) => Date.parse(a.when(name)) - Date.parse(b.when(name)))) {
 			const asked = at === "main" || check.at.includes(at === "end" ? "end" : "plan");
 			const result = run?.results.find((r) => r.check === name) ?? null;
 			const always = at !== "main" && !paths.length; // that merge does not repeat every prompt check
@@ -93,7 +93,16 @@ export function lastResults({ setup, baseline, plans, audits, deliveries, resume
 				last.set(name, before(check, !isPrompt(check)));
 			}
 		}
+	}
 	return last;
+}
+
+/**
+ * When a round at the end came to a check: at its last session, or else after the step that the commands followed.
+ * A ruling opens the round again, and the owner can have ordered a merge before it.
+ */
+function endTime({ steps, checks }: Audit, check: string): Time {
+	return steps.findLast((s) => s.check === check && s.report)?.started ?? steps.find((s) => s.name === checks!.after)!.ended!;
 }
 
 /** The same without the merge into the main branch: the outcome is that of the run. */

@@ -3,7 +3,7 @@ import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, 
 import { blockWhenRed, isPrompt } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
-import { block, changePlans, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
+import { block, changePlans, didNotOpen, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -95,7 +95,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			const step = stepOf(s, e.step)?.step;
 			if (!step || !finished(s, e.step)) return false;
 			step.launch_failures++;
-			if (step.launch_failures > 1)
+			if (didNotOpen(step))
 				takeReport(s, e.step, {
 					step: e.step, status: "failed", summary: e.reason, commits: [], decisions: [], manual_checks: [], notes: "",
 				}, e.at);
@@ -113,7 +113,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!finished(s, `merge ${e.plan}`)) return false;
 			Object.assign(planOf(s, e.plan), {
 				status: "merged",
-				merged: { commit: e.commit, at: e.at, leaked_plan_files: e.leaked_plan_files },
+				merged: { commit: e.commit, at: e.at, leaked_plan_files: e.leaked_plan_files, stayed: e.stayed },
 				revision: s.plans.some((p) => p.status === "pending") ? "due" : "none",
 				unresolved_blocking: unresolvedBlocking(planOf(s, e.plan)),
 			});

@@ -2,7 +2,7 @@
 import { isPrompt } from "./checks.ts";
 import { fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
-import { changedBy, lastEndStep, planOf } from "./plans.ts";
+import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
 import type { Check, CheckResult, Choice, Delivery, Finding, Plan, RunState, Step, Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
@@ -20,7 +20,8 @@ export const LABELS = [
 	// Checks
 	"Check", "Asked by", "Command", "Baseline", "Last result", "Log", "green", "red", "timed out", "never ran", "did not run",
 	"did not run before the merge of", "did not finish", "not needed", "ran only for a plan that did not merge", "could not check",
-	"at the end", "at the merge into", "Nothing else was checked.", "No file of this repo asks for a check: nobody checked this work.",
+	"at the end", "at the merge into", "at an earlier, refused merge into", "Nothing else was checked.",
+	"No file of this repo asks for a check: nobody checked this work.",
 	"It is not known what this repo checks: nobody checked this work.",
 	// Result, audit, choices, findings and the rest
 	"Integration branch", "Head", "Changes", "none", "git could not tell", "Not merged into", "Gaps", "Gaps left", "Reason",
@@ -68,6 +69,12 @@ const section = (heading: string, lines: string[]) => (lines.length ? `## ${head
 
 const planName = (plan: Plan, say: Say) => `${say("Plan")} ${plan.n} \`${plan.slug}\``;
 const intoMain = (run: RunState, say: Say) => `${say("at the merge into")} \`${run.main_branch}\``;
+
+/** The merge into the main branch that the step belongs to. What an earlier one found can be repaired since: nobody knows. */
+function mergeOf(run: RunState, step: Step, say: Say): string {
+	const last = run.resumed.at(-1)!.by === "merge" && run.deliveries.at(-1)!.steps.includes(step);
+	return last ? intoMain(run, say) : `${say("at an earlier, refused merge into")} \`${run.main_branch}\``;
+}
 
 export function cut(text: string): string {
 	const whole = oneLine(text);
@@ -145,10 +152,11 @@ function lastTime(run: RunState, name: string, last: LastResult, say: Say): stri
 	return `${word}, ${at === "end" ? say("at the end") : at === "main" ? intoMain(run, say) : `${say("Plan")} ${at}`}`;
 }
 
-/** A session has no log: its report says what it saw. */
+/** A session has no log: its report says what it saw. One that did not open wrote none. */
 function logOf({ result, sessions }: LastResult, { report_of }: Facts): string {
 	const session = sessions.at(-1);
-	return session ? report_of(session.name) : (result?.log ?? "");
+	if (!session) return result?.log ?? "";
+	return didNotOpen(session) ? "" : report_of(session.name);
 }
 
 /** Why a check is open: it was red the last time, it never ran or did not finish, or it did not run before the last merge. */
@@ -193,9 +201,9 @@ function checkLines(run: RunState, facts: Facts, say: Say): string[] {
 	const rows = run.setup.checks.map((check) => checkRow(run, check, last.get(check.name)!, facts, say));
 	// What the run itself could not check is among the open items.
 	const left = [...last].filter(([, { at }]) => at === "main").flatMap(([name, { sessions }]) =>
-		sessions.flatMap((s) => s.report!.not_checked ?? []).map((what) => `- ${couldNotCheck(name, what, intoMain(run, say), say)}`),
+		sessions.flatMap((s) => (s.report!.not_checked ?? []).map((what) => `- ${couldNotCheck(name, what, mergeOf(run, s, say), say)}`)),
 	);
-	return [...table(head, rows), "", ...(left.length ? [...left, ""] : []), say("Nothing else was checked.")];
+	return [...table(head, rows), "", ...(left.length ? [...new Set(left), ""] : []), say("Nothing else was checked.")];
 }
 
 /** The last result can be the one of the merge into the main branch, which is no part of the outcome. */
@@ -331,15 +339,19 @@ function findingLines(run: RunState, say: Say): string[] {
 	const filed = run.plans.flatMap((plan) =>
 		plan.findings.filter(open).map((f) => line(`${planName(plan, say)}, ${f.id}`, f, f.by, ` — ${answerOf(f, say)}`)),
 	);
-	const found = (where: string, { name, report }: Step) => (report?.findings ?? []).map((f) => line(where, f, name));
+	// Two sessions of a check that did not finish can have found the same.
+	const found = (where: string, steps: Step[]) => {
+		const all = steps.flatMap(({ name, report }) => (report?.findings ?? []).map((f) => ({ ...f, by: name })));
+		const same = (f: (typeof all)[number]) => all.filter((x) => x.blocking === f.blocking && oneLine(x.text) === oneLine(f.text));
+		return all.filter((f) => same(f)[0] === f).map((f) => line(where, f, [...new Set(same(f).map(({ by }) => by))].join(", ")));
+	};
 	// Outside the plans nobody answers a finding. A later session of the same check looks at everything again.
 	const checked = [...lastResults(run)].flatMap(([name, { at, sessions }]) => {
-		if (at !== "end" && at !== "main") return [];
-		const where = `${say("Check")} \`${name}\`, ${at === "end" ? say("at the end") : intoMain(run, say)}`;
-		return sessions.flatMap((step) => found(where, step));
+		if ((at !== "end" && at !== "main") || !sessions.length) return [];
+		return found(`${say("Check")} \`${name}\`, ${at === "end" ? say("at the end") : mergeOf(run, sessions[0], say)}`, sessions);
 	});
 	const syncs = run.deliveries.flatMap((d) => d.steps.filter((s) => s.kind === "sync"));
-	return [...filed, ...checked, ...syncs.flatMap((step) => found(intoMain(run, say), step))];
+	return [...filed, ...checked, ...syncs.flatMap((step) => found(mergeOf(run, step, say), [step]))];
 }
 
 function answerOf({ answer, rechecked }: Finding, say: Say): string {
@@ -358,6 +370,8 @@ function alsoLines(run: RunState, { report_dir }: Facts, say: Say): string[] {
 	const end = run.ended ?? run.doing.find((d) => d.work.do === "write_report")?.since;
 	return [
 		...run.warnings.map((warning) => `- ${oneLine(warning)}`),
+		// That merge says itself what still stayed after it.
+		...(mergedAs(run) === null ? run.plans.flatMap((p) => (p.merged?.stayed ? [`- ${oneLine(p.merged.stayed)}`] : [])) : []),
 		...leaked,
 		...(end ? [`- ${say("Total time")}: ${duration(run, run.started, end)}`] : []),
 		`- ${say("Run files")}: \`${report_dir}\``,

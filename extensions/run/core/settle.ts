@@ -1,6 +1,7 @@
 /** What the model's answer to a decision means. */
 import { blockWhenRed, newCheck, runAt } from "./checks.ts";
 import { oneLine, utc } from "./markdown.ts";
+import { ownerItems } from "./outcome.ts";
 import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
@@ -93,7 +94,8 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 				kind: "answer", text: FALLBACK_ANSWER, choices: [],
 			});
 		case "setup":
-			record("The run ended before its first plan.");
+			// With its time, as below: it can go on after a ruling.
+			record(`At ${utc(at)} the run ended before its first plan.`);
 			return haltAt(s, {
 				why: "setup", plan: null, words: null, evidence: "it is not known what the repo checks, so nothing can be verified", at,
 			});
@@ -116,7 +118,7 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 			});
 		case "finish":
 			// With its time: a later report can have some.
-			record(`The report of ${utc(at)} has no opening lines, and lists what only you can do as the steps wrote it.`);
+			record(`The report of ${utc(at)} has no opening lines${ownerItems(s).length ? ", and lists what only you can do as the steps wrote it" : ""}.`);
 			s.opening = { text: null };
 	}
 }

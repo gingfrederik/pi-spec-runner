@@ -192,7 +192,7 @@ export class Host {
 			case "merge": {
 				const { plan } = work;
 				if (this.mergeFails[plan]) return this.send({ type: "merge_failed", plan, reason: this.mergeFails[plan] });
-				return this.send({ type: "merged", plan, commit: `m${plan}`, leaked_plan_files: [] });
+				return this.send({ type: "merged", plan, commit: `m${plan}`, leaked_plan_files: [], stayed: null });
 			}
 			case "sync_main": {
 				const did = this.syncs.shift() ?? { moved: false };

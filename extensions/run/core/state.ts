@@ -130,7 +130,8 @@ export type Plan = {
 	findings: Finding[];
 	unresolved_blocking: string[]; // ids, set at the merge: blocking, not fixed, and no recheck accepts the answer
 	check_runs: CheckRun[];
-	merged: { commit: string; at: Time; leaked_plan_files: string[] } | null;
+	// stayed: its worktree or branch, and why. The clean-up after the merge into the main branch tries again
+	merged: { commit: string; at: Time; leaked_plan_files: string[]; stayed: string | null } | null;
 	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none. true after a ruling on it, too
 	revision: "none" | "due" | "done"; // of the later plans, after this one merged
 };

@@ -84,7 +84,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }
-	| { type: "merged"; plan: number; commit: string; leaked_plan_files: string[] }
+	| { type: "merged"; plan: number; commit: string; leaked_plan_files: string[]; stayed: string | null }
 	| { type: "merge_failed"; plan: number; reason: string }
 	| { type: "asked"; id: string; step: string; text: string }
 	| { type: "answer_written"; question: string }

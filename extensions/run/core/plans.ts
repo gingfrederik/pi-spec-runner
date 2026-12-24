@@ -97,6 +97,9 @@ export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { w
 	haltAt(s, { why: "stop_point", plan: plan?.n ?? null, words, evidence, at });
 }
 
+/** Its session did not open, also not at the second try: `apply` wrote its report, and there is no file of it. */
+export const didNotOpen = (step: Step) => step.launch_failures > 1;
+
 type OpenStop = { step: string; words: string | null; evidence: string };
 
 /** A stop that does not say which stop point it met has no words: its summary is all there is. One with a ruling is settled. */
