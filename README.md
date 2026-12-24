@@ -136,7 +136,7 @@ The merge is refused, and your main branch stays where it is, when for example:
 The tab then says "Not merged into" and why, and the report does too. Set that right and type "merge it"
 again, or type feedback that repairs it. In a halted run a ruling has to come before feedback.
 When a session that merged your branch failed or reported something wrong with that merge, the next "merge it" opens
-another one that looks at it again.
+another one that looks at it again. Until one ends well, every report lists this as an open item.
 
 **What is lost, and what stays.**
 

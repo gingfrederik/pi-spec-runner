@@ -131,6 +131,7 @@ function openItem(run: RunState, { kind, plan: n, text, check }: OpenItem, facts
 		case "audit": return say(text as "the audit did not finish" | "no audit of the final commit");
 		case "gap": return `${say("Gap")}: ${oneLine(text)}`;
 		case "finding": return `${say("Unresolved blocking finding")}, ${planName(planOf(run, n!), say)}: ${oneLine(text)}`;
+		case "sync": return `${say("Merge into")} \`${run.main_branch}\`: ${cut(text)}`;
 		case "check": return `${say("Check")} \`${text}\`: ${openCheck(run, text, facts, say)}`;
 		case "unchecked": return couldNotCheck(check!, text, n === null ? say("at the end") : planName(planOf(run, n), say), say);
 	}

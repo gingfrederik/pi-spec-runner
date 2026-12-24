@@ -292,6 +292,18 @@ test("the finish names what the checks at the end left open", () => {
 	textFor(asked, "finish", ["- check `look`: red\n", "- not checked by call: dark mode\n"]);
 });
 
+test("the finish says what a session that merged the main branch left", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	h.report("main1-sync", blockers(1));
+	const asked = recording(h);
+	h.feedBack();
+	h.finish();
+	textFor(asked, "finish", ["complete with open items", "- merge of `main` into the run's branch: main1-sync found: f0\n"]);
+});
+
 test("the finish says why a check at the end did not run", () => {
 	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
 	h.endNotDone = "files are not committed";

@@ -13,8 +13,9 @@
  * After the report the owner can order that the run goes on. A ruling on what halted it stays with the
  * step that stopped, which is done again under a new name, and reopens the plans that the halt had
  * ended. Feedback becomes a plan of its own. An order to merge becomes a delivery, with steps and checks
- * of its own: it changes no plan and no audit, so the outcome stays. After one that merged, nothing more
- * can be ordered: the integration worktree is gone. After a refused one, everything can.
+ * of its own: it changes no plan and no audit. Only what a session that merged the main branch left when it
+ * did not end well is an open item, until another one ends well. After a delivery that merged, nothing more can
+ * be ordered: the integration worktree is gone. After a refused one, everything can.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
 import type { Decision, Work } from "./protocol.ts";

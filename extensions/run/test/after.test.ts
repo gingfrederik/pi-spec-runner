@@ -594,7 +594,9 @@ test("merge it: a stop of its steps refuses it, and halts nothing", () => {
 			h.integrate();
 			assert.deepEqual(h.report(step, stopAt("stop when slow", in_spec)), ["write_report"]);
 			assert.equal(refusal(h), `${step} stopped: stop when slow: seen`);
-			assert.deepEqual([h.state.halt, statuses(h), outcome(h.state).result], [null, ["merged"], "complete"]);
+			// What a sync session left can be in the integration branch. A check changes nothing.
+			const result = step === "main1-sync" ? "complete with open items" : "complete";
+			assert.deepEqual([h.state.halt, statuses(h), outcome(h.state).result], [null, ["merged"], result]);
 		}
 });
 
@@ -784,6 +786,21 @@ test("merge it: the outcome stays what it was", () => {
 			assert.ok(h.state.ended && lastDelivery(h).result);
 			assert.deepEqual(outcome(h.state), before);
 		}
+});
+
+test("merge it: a sync session that did not end well stays open, also after feedback, until another one ends well", () => {
+	const h = ended();
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", blockers(1, 1));
+	const open = { result: "complete with open items", items: [{ kind: "sync", plan: null, text: "main1-sync found: f0" }] };
+	assert.deepEqual(outcome(h.state), open);
+	h.feedBack();
+	h.finish();
+	assert.deepEqual(outcome(h.state), open);
+	h.integrate();
+	h.report("main2-sync");
+	assert.deepEqual(outcome(h.state), { result: "complete", items: [] });
 });
 
 test("merge it: an order ends an outage, and leaves the gap plans that were left", () => {

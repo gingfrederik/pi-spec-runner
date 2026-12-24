@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { orderProblems } from "../core/after.ts";
+import { openSync, orderProblems } from "../core/after.ts";
 import { auditsDone, lastResults, outcome, ownerItems, plansDone } from "../core/outcome.ts";
 import { verdict } from "../core/checks.ts";
 import { inTail } from "../core/plans.ts";
@@ -268,6 +268,11 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			}
 		};
 		const gapPlans = () => h.state.plans.filter((x) => x.kind === "gap").length;
+		/** What an order to merge leaves as it was: all but what its own session left. */
+		const ofTheWork = () => {
+			const { result, items } = outcome(h.state);
+			return [result === "halted", items.filter((x) => x.kind !== "sync")];
+		};
 		const holds = (gapsBefore: number, orders: number) => {
 			const merges = h.log.filter((x) => x.startsWith("merge p"));
 			assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
@@ -279,7 +284,7 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			assert.equal(h.state.resumed.length, orders, `seed ${seed}`);
 			if (outcome(h.state).result !== "complete") return;
 			const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
-			assert.ok(clean && !h.state.halt, `seed ${seed}`);
+			assert.ok(clean && !h.state.halt && openSync(h.state) === null, `seed ${seed}`);
 			const { results, prompts } = h.state.audits.at(-1)!.checks ?? { results: [], prompts: [] };
 			assert.ok(results.every((x) => x.ok) && prompts.every((name) => results.some((x) => x.check === name)), `seed ${seed}`);
 		};
@@ -287,14 +292,14 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 		drive();
 		holds(0, 0);
 		for (let orders = 1; orders <= 6 && p(0.85); orders++) {
-			const [before, gapsBefore] = [outcome(h.state), gapPlans()];
+			const [before, gapsBefore] = [ofTheWork(), gapPlans()];
 			syncs = [];
 			if (p(0.5) && !orderProblems(h.state, { do: "integrate" }).length) {
 				h.syncs = Array.from({ length: 2 }, () => (p(0.3) ? { conflict: "a.txt" } : p(0.05) ? { reason: "git" } : { moved: p(0.5) }));
 				h.mainFails = p(0.1) ? "in the way" : null;
 				h.integrate();
 				drive();
-				assert.deepEqual([outcome(h.state), gapPlans()], [before, gapsBefore], `seed ${seed}`);
+				assert.deepEqual([ofTheWork(), gapPlans()], [before, gapsBefore], `seed ${seed}`);
 				taken["commit" in h.state.deliveries.at(-1)!.result! ? "merged" : "refused"]++;
 			} else {
 				taken[h.state.halt ? "ruled" : "fed_back"]++;

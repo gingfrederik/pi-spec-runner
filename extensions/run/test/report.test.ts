@@ -618,6 +618,16 @@ test("what a sync session found that must not merge is settled by the next one t
 	assert.deepEqual(found(), ["- at an earlier, refused merge into `main` (not blocking, filed by main1-sync): f1"]);
 });
 
+test("a sync session that did not end well is an open item of the next report", () => {
+	const h = endedPrompts({});
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	h.report("main1-sync", { status: "failed", summary: "lost\nit" });
+	h.feedBack();
+	h.finish();
+	assertHas(firstTen(report(h)), "# demo: complete with open items", "Open items: 1", "- Merge into `main`: main1-sync failed: lost it");
+});
+
 test("what stayed of a merged plan is said until the clean-up after the merge into the main branch, which tries again", () => {
 	const there = "the branch of plan 1 is still there: locked";
 	for (const stayed of [[there], []]) {

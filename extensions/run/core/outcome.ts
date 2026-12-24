@@ -1,11 +1,12 @@
 /** When a run is over, and what came out of it. Code says so, not the model. */
+import { openSync } from "./after.ts";
 import { isPrompt, lastRun } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
 import { revisionIsDue, stopIsOpen } from "./plans.ts";
 import type { Audit, Check, CheckResult, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** text: of a check its name; of `unchecked` what the `check` could not check. plan: null at the end of the run too. */
-export type OpenItem = { kind: "plan" | "audit" | "gap" | "finding" | "check" | "unchecked"; plan: number | null; text: string; check?: string };
+export type OpenItem = { kind: "plan" | "audit" | "gap" | "finding" | "sync" | "check" | "unchecked"; plan: number | null; text: string; check?: string };
 export type Outcome = { result: "complete" | "halted" | "complete with open items"; items: OpenItem[] };
 
 /** Every plan has ended, and nothing after a merge is still open. */
@@ -27,7 +28,9 @@ export function runOver(state: RunState): boolean {
 }
 
 export function outcome(state: RunState): Outcome {
-	const items = [...openPlans(state), ...openAudit(state), ...unresolvedFindings(state), ...redChecks(state), ...unchecked(state)];
+	const items = [
+		...openPlans(state), ...openAudit(state), ...unresolvedFindings(state), ...openMerge(state), ...redChecks(state), ...unchecked(state),
+	];
 	if (state.halt) return { result: "halted", items };
 	return { result: items.length ? "complete with open items" : "complete", items };
 }
@@ -52,6 +55,12 @@ function unresolvedFindings({ plans }: RunState): OpenItem[] {
 	return plans
 		.filter((p) => p.status === "merged")
 		.flatMap((p) => p.findings.filter((f) => p.unresolved_blocking.includes(f.id)).map((f) => ({ kind: "finding", plan: p.n, text: f.text })));
+}
+
+/** What a session that merged the main branch left can be in the integration branch, whatever became of the order to merge. */
+function openMerge(state: RunState): OpenItem[] {
+	const text = openSync(state);
+	return text === null ? [] : [{ kind: "sync", plan: null, text }];
 }
 
 export type LastResult = {

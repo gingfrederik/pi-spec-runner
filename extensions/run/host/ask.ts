@@ -303,6 +303,7 @@ function openItem(run: RunState, { kind, plan, text, check }: OpenItem): string 
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
+		case "sync": return `merge of \`${run.main_branch}\` into the run's branch: ${text}`;
 		case "check": return `check \`${text}\`: ${whyOpen(run, text, ownResults(run).get(text)!)}`;
 		case "unchecked": return `not checked by ${check}: ${text}`;
 	}
