@@ -85,6 +85,13 @@ test("a step's contract names the checks that the run does in sessions of their 
 	assert.ok(launchOf(started(), "p1-plan").contract.includes("of a clean worktree.\n"));
 });
 
+test("the contract of a session that does a check does not call that check the work of others", () => {
+	const both = after(["p1-plan", "p1-execute", "p1-review1"], started(new Host({ plans: [draft("a")], prompts: ["look"], endPrompts: ["call"] })));
+	assert.ok(launchOf(both, "p1-check1").contract.includes("so they are nobody else's work: call (AGENTS.md).\n"));
+	const one = after(["p1-plan", "p1-execute", "p1-review1"], started(new Host({ plans: [draft("a")], prompts: ["look"] })));
+	assert.ok(launchOf(one, "p1-check1").contract.includes("of a clean worktree.\n"));
+});
+
 test("every step's contract holds the rules of a step, and stays short", () => {
 	const { contract } = launchOf(started(), "p1-plan");
 	const rules = [
