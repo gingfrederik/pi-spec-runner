@@ -87,7 +87,8 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 	assert.doesNotMatch(contract, /own words/);
 	const left =
 		"`manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does " +
-		"itself is never in it: its own reviews, its merges, the other plans, the check of a stop point.";
+		"itself is never in it: its own reviews, the checks that the repo asks for before a merge, its merges, the other plans, the " +
+		"check of a stop point.";
 	assert.ok(contract.includes(left), contract);
 	const findings =
 		"**Findings.** Something broken, or much worse than before, that you see and do not fix goes into `findings` where `report_step` has " +

@@ -20,6 +20,6 @@ Ask with `ask_run`. The orchestrator may research before it answers; when the to
 
 **Findings.** Something broken, or much worse than before, that you see and do not fix goes into `findings` where `report_step` has that field. `blocking`: a correctness problem, or a failed requirement of the spec or the plan. A blocking one holds the merge.
 
-**Report.** End the step with `report_step`, alone and as your last call. It tells you what to change when a report does not hold. Write `summary`, `decisions`, `manual_checks`, `notes`, findings and gaps in {{LANGUAGE}}: the owner reads them. `manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does itself is never in it: its own reviews, its merges, the other plans, the check of a stop point.
+**Report.** End the step with `report_step`, alone and as your last call. It tells you what to change when a report does not hold. Write `summary`, `decisions`, `manual_checks`, `notes`, findings and gaps in {{LANGUAGE}}: the owner reads them. `manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does itself is never in it: its own reviews, the checks that the repo asks for before a merge, its merges, the other plans, the check of a stop point.
 
 **Sources.** The spec is `{{SPEC}}`.{{NOTES}}
