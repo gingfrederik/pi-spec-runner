@@ -306,7 +306,7 @@ test("the finish says of a check that only a blocked plan had what the report sa
 	h.go();
 	h.finish({ "p1-check1": blockers(1), "p1-check2": blockers(1) });
 	const text = textFor(asked, "finish", ["- check `look`: ran only for a plan that did not merge\n"]);
-	assert.doesNotMatch(text, /they passed/);
+	assert.doesNotMatch(text, /They passed/);
 });
 
 test("the finish says that a check at the end did not finish", () => {
@@ -329,19 +329,20 @@ test("the finish says how each plan ended, also one that merged after the model 
 	]);
 });
 
-test("the finish says what a merged plan had to do that came after a blocked one", () => {
+test("the finish says in full what a plan built that merged after a blocked one", () => {
 	const h = new Host({ plans: twoPlans() });
 	const asked = recording(h);
 	h.go();
 	h.finish({ "p1-plan": { status: "blocked" } });
-	assert.doesNotMatch(textFor(asked, "finish", ["- plan 1 `a`: blocked"]), /came after/);
+	assert.doesNotMatch(textFor(asked, "finish", ["- plan 1 `a`: blocked"]), /these later plans/);
 	asked.length = 0;
-	h.feedBack("do the work of plan 1,\nwithout the token");
-	h.finish();
+	h.feedBack("do the work of plan 1");
+	const summary = `${"the parser, without the token; ".repeat(20)}\nand its tests`;
+	h.finish({ "p3-execute": { summary } });
 	textFor(asked, "finish", [
 		"- plan 1 `a`: blocked",
-		"\n\nThese plans merged after another was blocked or skipped. Work of that one which they had to do is merged with them, unless an open item names it as a gap. They had to do:\n" +
-			"- plan 3 `feedback-1`: do the work of plan 1, without the token\n",
+		"\nThat a plan is blocked or skipped does not say that its work is not built: a later plan can have done it. Before you write that " +
+			`something is not built, look for it in what these later plans built and merged:\n- plan 3 \`feedback-1\`: ${summary.replace("\n", "")}\n`,
 	]);
 });
 
@@ -352,7 +353,7 @@ test("the finish names the checks that passed in the end, also one that was red 
 	h.finish({ "p1-check1": blockers(1) });
 	assert.equal(h.state.plans[0].status, "merged");
 	textFor(asked, "finish", [
-		"The run itself did these checks, and they passed: `test` at the merge of plan 1, `look` at the merge of plan 1, `call` at the merge of plan 1.\n",
+		"The run does these checks by itself, so never write that someone has to run them. They passed: `test` at the merge of plan 1, `look` at the merge of plan 1, `call` at the merge of plan 1.\n\nWrite `opening`",
 	]);
 });
 
@@ -362,7 +363,7 @@ test("the finish says where a check passed that is red since, for a plan that di
 	h.go();
 	h.finish({ "p2-check1": blockers(1), "p2-check2": blockers(1) });
 	assert.deepEqual(h.state.plans.map((p) => p.status), ["merged", "blocked"]);
-	textFor(asked, "finish", ["they passed: `test` at the merge of plan 1, `look` at the merge of plan 1.\n", "- plan 2 `b`: blocked"]);
+	textFor(asked, "finish", ["They passed: `test` at the merge of plan 1, `look` at the merge of plan 1.\n", "- plan 2 `b`: blocked"]);
 });
 
 test("the finish names the round of a check at the end, and does not call one passed that only the baseline had", () => {
@@ -373,8 +374,8 @@ test("the finish names the round of a check at the end, and does not call one pa
 		h.finish(reports);
 		return textFor(asked, "finish", []);
 	};
-	assert.ok(ended({}).includes("they passed: `test` at the merge of plan 1, `load` at the end, in round 1.\n"));
-	assert.ok(ended({ audit1: stopAt(WORDS) }).includes("they passed: `test` at the merge of plan 1.\n"));
+	assert.ok(ended({}).includes("They passed: `test` at the merge of plan 1, `load` at the end, in round 1.\n"));
+	assert.ok(ended({ audit1: stopAt(WORDS) }).includes("They passed: `test` at the merge of plan 1.\n"));
 });
 
 test("the finish says what the fixes changed after the executor's summary", () => {

@@ -8,7 +8,7 @@ import { type LastResult, type OpenItem, outcome, ownerItems, ownResults } from 
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import type { CommandCheck, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
+import type { CommandCheck, Plan, RunInfo, RunState, Step, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -230,27 +230,34 @@ function pendingPlan(plan: Plan): string {
 function finishFacts(run: RunState): string {
 	const { result, items } = outcome(run);
 	const passed = passedChecks(run);
-	const later = laterPlans(run).filter((p) => p.merged);
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
-		// A blocked plan stays blocked in the list. Without this the opening doubts that its work was done.
-		...(later.length
-			? ["", "These plans merged after another was blocked or skipped. Work of that one which they had to do is merged with them, " +
-				"unless an open item names it as a gap. They had to do:", bullets(later.map((p) => `${planName(p)}: ${p.scope}`))]
-			: []),
-		// The steps' texts tell of a check that was red, or that has to run yet. Without this the opening says so too.
-		...(passed.length ? ["", `The run itself did these checks, and they passed: ${passed.join(", ")}.`] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),
 		...(run.halt ? ["", haltText(run)] : []),
 		...ownerTasksAsked(run),
+		// The steps' texts above tell of a check that was red, or that has to run yet. Before them this did not help: the opening said so too.
+		...(passed.length ? ["", `The run does these checks by itself, so never write that someone has to run them. They passed: ${passed.join(", ")}.`] : []),
 		"",
 		"Write `opening`, at most 5 lines: what was built and what to look at first. Do not repeat the result or call the run complete " +
 			`when it is not. Write it in ${run.language}.`,
+		...laterWork(run),
 		"The report's first line says what the run left undone. Work that only the owner can do is not open: the report lists it under " +
 			"“Only you can do”, so never call it open.",
 		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
 	].join("\n");
+}
+
+/** A blocked or skipped plan stays so in the list. Without this the opening says that its work is not built, also when a later plan did it. */
+function laterWork(run: RunState): string[] {
+	const later = laterPlans(run).filter((p) => p.merged);
+	if (!later.length) return [];
+	const built = (p: Plan) => `${planName(p)}: ${executed(p)?.report!.summary ?? ""}`;
+	return [
+		"That a plan is blocked or skipped does not say that its work is not built: a later plan can have done it. Before you write that " +
+			"something is not built, look for it in what these later plans built and merged:",
+		bullets(later.map(built)),
+	];
 }
 
 /** With the place: a check that passed there can be red since, for a plan that did not merge. The baseline says nothing about the work. */
@@ -261,12 +268,14 @@ function passedChecks(run: RunState): string[] {
 		.map(([name, last]) => `\`${name}\` ${last.at === "end" ? `at the end, in round ${round(last)}` : `at the merge of plan ${last.at}`}`);
 }
 
+const executed = (plan: Plan) => plan.steps.find((s) => s.kind === "execute" && s.report?.status === "done");
+
 /** The model hears of no plan's end, unless it had something to decide about it. */
 function endedPlan(plan: Plan): string {
-	const ended = (kind: StepKind) => plan.steps.filter((s) => s.kind === kind && s.report?.status === "done");
+	const reviews = plan.steps.filter((s) => s.kind === "review" && s.report?.status === "done");
 	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
 	// The executor says that it left out the review: the run does it.
-	const built = plan.merged ? `, reviews: ${ended("review").length} — ${summary(ended("execute")[0])}` : "";
+	const built = plan.merged ? `, reviews: ${reviews.length} — ${summary(executed(plan))}` : "";
 	return [`${statusLine(plan)}${built}`, ...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`)].join("\n");
 }
 
