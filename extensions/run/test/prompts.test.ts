@@ -148,6 +148,7 @@ test("the merger is told of exactly the plans its branch lacks", () => {
 	assert.doesNotMatch(launchOf(h, "p3-sync", []).prompt, /these plans merged/);
 });
 
+const ON_FILE = "These are on file: do not report one again under `findings`, also not one that you reject or defer.";
 const answer = (id: string, result: "fixed" | "rejected" | "deferred", detail: string) => ({ id, result, detail });
 
 test("round 2 confirms the answered findings and reviews only what is new", () => {
@@ -179,6 +180,7 @@ test("round 2 confirms the answered findings and reviews only what is new", () =
 	assert.ok(role.includes("in the code as it is now"), role);
 	assert.ok(role.includes("under `rechecked` with its `id`, `holds` and `why`"), role);
 	assert.ok(role.includes("`holds` is true when it is fixed, or when the reason of its rejection is right."), role);
+	assert.ok(role.includes("These are on file: do not report one again under `findings`, also not one that does not hold."), role);
 	assert.ok(role.includes("spec at `/runs/demo/spec.md` or of the plan `/plans/p1-plan.md`"), role);
 });
 
@@ -204,6 +206,35 @@ test("a round after which nothing was committed only confirms", () => {
 			"- F2 (not blocking) — f1 — rejected: no",
 		].join("\n"),
 	);
+	const { role } = textOf(h, "p1-review2");
+	assert.ok(role.includes("Nothing has changed since the last round: do not look for new problems."), role);
+	assert.doesNotMatch(role, /git diff/);
+});
+
+// 2
+test("a round with nothing new and nothing to confirm says so", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1", { head: "abc1234" });
+	h.report("p1-redfix", blockers(1));
+	assert.equal(
+		launchOf(h, "p1-review2").prompt,
+		[
+			"Nothing has changed since the last round, and there is nothing to confirm: report `findings: []`.",
+			"Known, not to be reported again:",
+			"- F1 (blocking) — f0 — not answered",
+		].join("\n"),
+	);
+});
+
+// 4
+test("a finding answered as fixed is something new, also when the report lists no commit", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1) });
+	h.report("p1-fix1", { answers: [answer("F1", "fixed", "def5678")] });
+	assert.match(launchOf(h, "p1-review2").prompt, /^\/skill:code-review high abc1234\.\.HEAD\nTo confirm:\n/);
+	const { role } = textOf(h, "p1-review2");
+	assert.ok(role.includes("Look for new problems only in `git diff abc1234..HEAD`."), role);
 });
 
 test("a commit from before the last round is not new, and what a recheck accepted is not confirmed again", () => {
@@ -231,7 +262,9 @@ test("the fixer reads the open findings, each with its id, category, whether it 
 	h.report("p1-review1", blockers(0, 1));
 	assert.equal(findingsFile(dir, "p1-fix1"), path.join("/runs/demo/steps/p1-fix1/findings.md"));
 	assert.equal(launchOf(h, "p1-fix1").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-fix1")}`);
-	assert.ok(textOf(h, "p1-fix1").role.includes("Answer every finding under `answers` by its `id`"));
+	const { role } = textOf(h, "p1-fix1");
+	assert.ok(role.includes("Answer every finding under `answers` by its `id`"), role);
+	assert.ok(role.includes(ON_FILE), role);
 	assert.equal(
 		findingsText(h.plan(1)),
 		"# Open findings of plan 1\n\n" +
@@ -261,6 +294,7 @@ test("a redfix is told of findings only when one is open", () => {
 	const { role, prompt } = textOf(h, "p1-redfix");
 	assert.ok(role.includes(`\`${findingsFile(dir, "p1-redfix")}\` lists the open findings.`), role);
 	assert.ok(role.includes("Answer every finding under `answers` by its `id`"), role);
+	assert.ok(role.includes(ON_FILE), role);
 	assert.match(prompt, /^\/skill:systematic-debugging Verification fails: test\n/);
 	const plain = textOf(atRedfix(), "p1-redfix");
 	assert.doesNotMatch(plain.role + plain.prompt, /finding|answers/);

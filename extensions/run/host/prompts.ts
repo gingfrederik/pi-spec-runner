@@ -18,7 +18,8 @@ const LOG_LINES = 80;
 /** For a fix and a redfix. */
 const ANSWER_FINDINGS =
 	"Fix every finding that holds, blocking or not, test first where a test can show the bug. Answer every finding under `answers` by its " +
-	"`id`: `result` is `fixed` with the commit as `detail`, `rejected` with the reason, or `deferred` for one that is not blocking.";
+	"`id`: `result` is `fixed` with the commit as `detail`, `rejected` with the reason, or `deferred` for one that is not blocking. " +
+	"These are on file: do not report one again under `findings`, also not one that you reject or defer.";
 
 /** The prompt that starts the step, and its line in the contract. */
 export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[] = []): StepText {
@@ -126,15 +127,15 @@ export function findingLine({ id, blocking, text, answer }: Finding): string {
 }
 
 function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
-	const since = lastReview(plan)?.report?.head;
 	const confirm = toRecheck(plan);
 	// What is confirmed as fixed is gone. Everything else is on file already.
 	const known = plan.findings.filter((f) => !confirm.includes(f) && f.answer?.result !== "fixed");
 	const listed = (title: string, findings: Finding[]) => (findings.length ? [title, ...findings.map(findingLine)] : []);
-	const scope = since ? `Look for new problems only in \`git diff ${since}..HEAD\`.` : "The review scope is `git diff @{upstream}...HEAD`.";
+	const { scope, start } = reviewScope(plan, confirm.length > 0);
 	const recheck = confirm.length
 		? "Confirm each finding listed under To confirm in the code as it is now, and report it under `rechecked` with its `id`, `holds` " +
-			"and `why`: `holds` is true when it is fixed, or when the reason of its rejection is right. "
+			"and `why`: `holds` is true when it is fixed, or when the reason of its rejection is right. These are on file: do not report " +
+			"one again under `findings`, also not one that does not hold. "
 		: "";
 	return {
 		role:
@@ -143,16 +144,26 @@ function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
 			"`conventions`, or a narrower slug) and `blocking` (true for `correctness`, or when the code fails a requirement or a " +
 			`Done-when item of the spec at \`${dir.spec}\` or of the plan \`${plan.plan_path}\`; false otherwise). Report every finding ` +
 			"with `report_step`.",
-		prompt: [reviewStart(plan, since), ...listed("To confirm:", confirm), ...listed("Known, not to be reported again:", known)].join("\n"),
+		prompt: [start, ...listed("To confirm:", confirm), ...listed("Known, not to be reported again:", known)].join("\n"),
 	};
 }
 
-/** `since`: the commit that the last review looked at, when there was one. */
-function reviewStart(plan: Plan, since: string | undefined): string {
-	if (!since) return "/skill:code-review high";
-	const newer = plan.steps.slice(plan.steps.indexOf(lastReview(plan)!) + 1);
-	if (!newer.some((s) => s.report?.commits.length)) return "Nothing has changed since the last round. Only confirm these findings.";
-	return `/skill:code-review high ${since}..HEAD`;
+/** What a round looks at: the role's sentence about it, and the prompt's first line. */
+function reviewScope(plan: Plan, to_confirm: boolean): { scope: string; start: string } {
+	const review = lastReview(plan);
+	const since = review?.report?.head;
+	if (!since) return { scope: "The review scope is `git diff @{upstream}...HEAD`.", start: "/skill:code-review high" };
+	// A fix names its commit in its answer, and models often leave `commits` empty.
+	const newer = plan.steps.slice(plan.steps.indexOf(review!) + 1);
+	if (newer.some(({ report }) => report?.commits.length || report?.answers?.some((a) => a.result === "fixed")))
+		return { scope: `Look for new problems only in \`git diff ${since}..HEAD\`.`, start: `/skill:code-review high ${since}..HEAD` };
+	const nothing = "Nothing has changed since the last round";
+	return {
+		scope: `${nothing}: do not look for new problems.`,
+		start: to_confirm
+			? `${nothing}. Only confirm these findings.`
+			: `${nothing}, and there is nothing to confirm: report \`findings: []\`.`,
+	};
 }
 
 function fixText(dir: RunDir, plan: Plan, { step, round }: Launch): StepText {
