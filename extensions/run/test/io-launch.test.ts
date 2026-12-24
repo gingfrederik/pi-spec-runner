@@ -81,6 +81,12 @@ test("a step's session gets its arguments and environment byte for byte", async 
 	assert.deepEqual(Object.fromEntries(Object.keys(expected).map((key) => [key, env[key]])), expected);
 });
 
+test("a step in Rex gets its launch file alone", async (t) => {
+	const s = setUp(t, { mux: "rex" });
+	await launchStep(s.run, s.dir, s.launch, s.tools);
+	assert.deepEqual(s.calls, [["open", "rex", "demo", "p1-plan", s.launch.cwd, s.files.launch]]);
+});
+
 test("the session is trusted only when the owner's was, and the repo can replace PATH", async (t) => {
 	const s = setUp(t, { trust: false });
 	const PATH = `${s.tools.PATH}:/own`;

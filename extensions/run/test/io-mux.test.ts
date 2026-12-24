@@ -59,6 +59,19 @@ test("rex: a step is a tab of the first session with that label", async () => {
 	]);
 });
 
+test("a command of several words reaches Rex word by word, and tmux as one quoted line", async () => {
+	const command = ["/p/rex-tab.sh", "/r dir/it's.sh"] as const;
+	const made = fake({ "rex ls": sessions(), "rex new": { out: { initial_windows: [{ block_ids: ["block:b1"] }] } } });
+	await made.mux.open("rex", "demo", "orchestrator", "/w", ...command);
+	assert.deepEqual(made.calls, [LIST, ["rex", "new", "demo", "-c", "/w", "--window", "orchestrator", "--json", "--", ...command]]);
+	const added = fake({ "rex ls": sessions("demo"), "rex window new": { out: { block_ids: ["block:b2"] } } });
+	await added.mux.open("rex", "demo", "orchestrator", "/w", ...command);
+	assert.deepEqual(added.calls[1], ["rex", "window", "new", "-s", "session:0", "orchestrator", "-c", "/w", "--focus=false", "--json", "--", ...command]);
+	const tmux = fake({ "tmux new-window": { out: "@42\n" } });
+	await tmux.mux.open("tmux", "demo", "orchestrator", "/w", ...command);
+	assert.deepEqual(tmux.calls[1].slice(-3), ["-c", "/w", "'/p/rex-tab.sh' '/r dir/it'\\''s.sh'"]);
+});
+
 test("open fails without a handle, and makes no session when the sessions are unknown", async () => {
 	await assert.rejects(open(fake().mux, "tmux"), /no window/);
 	await assert.rejects(open(fake({ "rex ls": sessions(), "rex new": { out: {} } }).mux, "rex"), /no window/);

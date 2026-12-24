@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { RunInfo } from "../core/state.ts";
 import { readIntact, readJson, type RunDir, writeAtomic, writeJson } from "./dir.ts";
@@ -10,6 +11,12 @@ import { holds, type Owner } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
 
 export type OrchestratorLaunch = { session_id: string; contract: string; env: Record<string, string>; flags: string[] };
+
+/**
+ * The command of the orchestrator's tab in Rex, before its launch file: it has Rex run the tab again after a restart.
+ * The rule in the owner's Rex configuration names this file, so it stays where it is.
+ */
+export const REX_TAB = fileURLToPath(new URL("../bin/rex-tab.sh", import.meta.url));
 
 export function orchestratorFile(
 	run: RunInfo,
@@ -91,8 +98,10 @@ export async function openOrchestrator(
 	// by then a dead shell's pid can belong to another program.
 	const written = fs.statSync(files.process, { throwIfNoEntry: false })?.mtime;
 	fs.rmSync(files.process, { force: true });
+	// Only this tab, and only in Rex: tmux has nothing like it, and a step is reopened by the run alone.
+	const command: [string, ...string[]] = run.mux === "rex" ? [REX_TAB, files.launch] : [files.launch];
 	try {
-		return { handle: await mux.open(run.mux, run.slug, "orchestrator", run.main_checkout, files.launch), how: "opened" };
+		return { handle: await mux.open(run.mux, run.slug, "orchestrator", run.main_checkout, ...command), how: "opened" };
 	} catch (e) {
 		if (old && written && !fs.existsSync(files.process)) {
 			writeJson(files.process, old); // the next try opens the same session

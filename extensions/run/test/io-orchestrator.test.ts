@@ -8,7 +8,7 @@ import { readJson, runDir, writeAtomic, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
-import { openOrchestrator, type OrchestratorLaunch, orchestratorFile } from "../io/orchestrator.ts";
+import { openOrchestrator, type OrchestratorLaunch, orchestratorFile, REX_TAB } from "../io/orchestrator.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
 const OLD = "200001010000"; // for `touch -t`
@@ -241,6 +241,15 @@ test("openOrchestrator shows a live one, and reopens a dead one with its session
 	fs.rmSync(s.dir.owner);
 	await openOrchestrator(s.run, s.dir, given, recording().mux);
 	assert.match(sessionIn(s.files.launch), /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+});
+
+test("in Rex the orchestrator's tab runs the entry script with the launch file", async (t) => {
+	const s = setUp(t);
+	const { calls, mux } = recording();
+	await openOrchestrator({ ...s.run, mux: "rex" }, s.dir, given, mux);
+	assert.deepEqual(calls, [["open", "rex", "demo", "orchestrator", s.main, REX_TAB, s.files.launch]]);
+	assert.equal(REX_TAB, path.resolve(import.meta.dirname, "../bin/rex-tab.sh"));
+	assert.ok(fs.statSync(REX_TAB).mode & 0o100);
 });
 
 test("a tab that does not open keeps the session for the next try", async (t) => {
