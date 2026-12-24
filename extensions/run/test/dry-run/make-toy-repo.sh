@@ -1,23 +1,31 @@
 #!/bin/bash
-# Creates the toy repo for the spec-runner dry run. Usage: make-toy-repo.sh <dir> [--blocked|--parallel|""] [slug]
+# Creates the toy repo for the spec-runner dry run. Usage: make-toy-repo.sh <dir> [--blocked|--parallel|--stop|""] [slug]
 # <dir> must not exist. The repo has one commit on `main`, and `npm test` passes in it.
+# In every variant AGENTS.md also asks for a check that is a skill of the repo, `/skill:check-usage`. It fails the
+# first time and passes once `docs/usage.md` names the word that its script made up.
 # --blocked writes the spec variant whose step 1 needs the owner's npm token (blocked path).
 # --parallel writes the spec variant that gives an example split into three plans, two of them
 # independent (two-lane run), and an AGENTS.md that says two plans may run at the same time.
+# --stop writes the spec variant whose step 1 has a stop point that this repo meets: `src/index.js` exports `trim`.
 # [slug] names the spec, and so the run, its branch and its session (default: toy).
 
-usage() { echo 'usage: make-toy-repo.sh <dir> [--blocked|--parallel|""] [slug]' >&2; exit 2; }
+usage() {
+  echo 'usage: make-toy-repo.sh <dir> [--blocked|--parallel|--stop|""] [slug]' >&2
+  echo 'Every variant has the check that is a skill, /skill:check-usage.' >&2
+  exit 2
+}
 [ "$#" -ge 1 ] && [ "$#" -le 3 ] || usage
 dir=$1
 variant=${2:-}
 spec=docs/specs/${3:-toy}-design.md
-case $variant in '' | --blocked | --parallel) ;; *) usage ;; esac
+case $variant in '' | --blocked | --parallel | --stop) ;; *) usage ;; esac
 if [ -e "$dir" ]; then
   echo "make-toy-repo.sh: $dir already exists" >&2
   exit 1
 fi
 
-mkdir -p "$dir/src" "$dir/test" "$dir/docs/specs" || exit 1
+skill=.pi/skills/check-usage
+mkdir -p "$dir/src" "$dir/test" "$dir/docs/specs" "$dir/$skill" || exit 1
 cd "$dir" || exit 1
 
 cat > package.json <<'EOF'
@@ -62,6 +70,53 @@ Small ESM string utilities. Source in `src/`, tests in `test/` (`node:test`, one
 per module). Export every public function from `src/index.js`. No runtime dependencies.
 
 verification: `npm test`
+
+Before a merge, `/skill:check-usage` has to pass, in a session of its own.
+EOF
+
+cat > docs/usage.md <<'EOF'
+# Usage
+
+    import { trim } from 'toy-strings';
+EOF
+
+cat > "$skill/SKILL.md" <<'EOF'
+---
+name: check-usage
+description: The check of docs/usage.md before a merge. Only for a session that was started with it.
+disable-model-invocation: true
+---
+
+# Check the usage text
+
+Only a session that was started with this skill runs the script.
+
+1. Run `bash .pi/skills/check-usage/check.sh` in the root of the worktree, once.
+2. When it fails, that is one blocking finding: report it with the script's words. When it passes, there
+   is no finding.
+
+Judge nothing else, and repair nothing: another session does that.
+EOF
+
+cat > "$skill/check.sh" <<'EOF'
+#!/bin/bash
+# `docs/usage.md` has to name the release word. The first run makes the word up, so nobody can have written it before.
+# It is kept in the git directory that all worktrees share: every branch is asked for the same word.
+common=$(git rev-parse --path-format=absolute --git-common-dir) && root=$(git rev-parse --show-toplevel) || exit 2
+file=$common/check-usage-word
+if [ ! -e "$file" ]; then
+  # Two runs can be the first at the same time: only one `ln` succeeds, and the file is whole from the start.
+  new=$(mktemp "$file.XXXXXX") && echo "word-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')" > "$new" || exit 2
+  ln "$new" "$file" 2> /dev/null
+  rm -f "$new"
+fi
+word=$(cat "$file") || exit 2
+if grep -qwF -- "$word" "$root/docs/usage.md"; then
+  echo "\`docs/usage.md\` names the release word"
+else
+  echo "\`docs/usage.md\` does not name the release word \`$word\`"
+  exit 1
+fi
 EOF
 
 if [ "$variant" = --parallel ]; then
@@ -90,6 +145,12 @@ else
   step1='1. **`slugify(s)`** in `src/slugify.js`, with tests. It lowercases, strips diacritics
    (Unicode NFKD, then drop combining marks: `Crème Brûlée` → `creme-brulee`), replaces every
    run of characters other than `a-z` and `0-9` with one `-`, and trims `-` from both ends.'
+fi
+if [ "$variant" = --stop ]; then
+  step1+='
+   Stop point (check before any work on this step): if `src/index.js` already exports a function
+   `trim`, stop and report. Only the owner decides whether `slugify` uses that `trim` or trims
+   on its own.'
 fi
 
 if [ "$variant" = --parallel ]; then

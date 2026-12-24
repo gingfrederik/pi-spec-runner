@@ -7,24 +7,37 @@ watches and closes sessions: no other test shows how a model reads those.
 ## The toy repo
 
 ```bash
-bash extensions/run/test/dry-run/make-toy-repo.sh <dir> [--blocked|--parallel|""] [slug]
+bash extensions/run/test/dry-run/make-toy-repo.sh <dir> [--blocked|--parallel|--stop|""] [slug]
 ```
 
 One commit on `main`: `package.json` (`"test": "node --test"`, with a lockfile, so `npm ci` works),
-`src/trim.js` with a passing test, `AGENTS.md` ("verification: `npm test`") and `docs/specs/<slug>-design.md`
-(default slug: `toy`), which asks for:
+`src/trim.js` with a passing test, `docs/usage.md`, `AGENTS.md`, the skill `check-usage` and
+`docs/specs/<slug>-design.md` (default slug: `toy`).
+
+`AGENTS.md` asks for two checks before a merge: the command `npm test`, and `/skill:check-usage` in a session of its
+own. The skill has a script. Its first run makes up a word, keeps it in the git directory that all worktrees share,
+and fails, because `docs/usage.md` does not name the word. It passes once that file does. So the check is red once,
+whatever the planner has read, and green from then on. Pi does not show the skill to the model of any other session.
+
+The spec asks for:
 
 1. `slugify(s)` with tests;
 2. `titleCase(s)` with the same word splitting, and before it the stop point "if `slugify` cannot handle
    Unicode input, stop and report";
 3. publishing to npm with the owner's token.
 
-`--blocked`: step 1 needs a private package that only the owner can fetch. `--parallel`: an example split into
-three plans, two of them independent, and an `AGENTS.md` that says two plans may run at the same time.
+The variants. All of them have both checks:
+
+- `--blocked`: step 1 needs a private package that only the owner can fetch.
+- `--parallel`: an example split into three plans, two of them independent, and an `AGENTS.md` that says two plans
+  may run at the same time.
+- `--stop`: step 1 begins with a stop point that the repo meets: "if `src/index.js` already exports a function
+  `trim`, stop and report". It does. One sentence of the owner settles it.
 
 ## Start a run
 
-From the package's root. The slug names the run's tmux or Rex session, so it has to be new each time.
+From the package's root. The slug names the run's tmux or Rex session, so it has to be new each time. A variant goes
+in the place of the `""`.
 
 ```bash
 W=$PWD; D=$(mktemp -d); S=toy-$(openssl rand -hex 3)
@@ -45,9 +58,12 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
   of the run the extension of this checkout. The sessions themselves are kept in `~/.pi/agent/sessions`, as always.
 - From inside a Pi session, start it without that session's variables (`env -i` with `HOME`, `PATH`, `SHELL`,
   `TERM` and the like), or the new sessions take themselves for a part of it.
+- `--approve` has to stay: Pi loads a repo's skills only when the project is trusted, and the sessions of the run
+  take that over. Without it the run halts at its start: "there is no skill check-usage here".
 - The run is over when `run.json` has `ended`. It is in `$D/home/state/spec-runner/*/$S/`, with `events.jsonl`,
   `report.md` and a folder for each step.
-- At the end: `tmux -L "$S" kill-server`, or `rex kill` with the ids of `$S` and `$S-owner` from `rex ls --json`.
+- When you are done with it, also with what follows the report: `tmux -L "$S" kill-server`, or `rex kill` with
+  the ids of `$S` and `$S-owner` from `rex ls --json`.
 
 ## What to check
 
@@ -56,10 +72,14 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
 | The version under test ran | every `steps/*/launch.sh` and `orchestrator/launch.sh` names this checkout's `extensions/run/index.ts` |
 | Nobody asked the owner, and the hand-over was printed | the owner's window; `notes` in `run.json` has the sentence on `titleCase` |
 | Two plans; publishing is no plan, but in "Only you can do" | `run.json`, `report.md` |
-| The stop point was asked, and not met | the `decided` event of kind `stop_check` |
+| The stop point of step 2 was asked, and not met | the `decided` event of kind `stop_check` |
+| The skill's check: `p1-check1` red, one `p1-redfix`, `p1-check2` green, and every later one green | `steps/*/report.json` |
+| No other session ran its script | `.git/check-usage-word` of the toy is newer than `steps/p1-execute/report.json` |
+| The report has both checks, and `AGENTS.md` as the file that asks for them | the table "Checks" in `report.md` |
+| "Only you can do" has each thing once, and nothing that the run did | `report.md` |
 | The model answers with the right tool the first time | `call_refused`, `turn_ended` and `fell_back` in `events.jsonl` |
 | No turn of the model for a report that is `done` | the orchestrator's session file has one message of ours for each decision |
-| Merged with `--no-ff`, worktrees and branches gone, `main` unmoved | `git log --graph`, `git worktree list`, `git rev-parse main` |
+| Plans merged with `--no-ff`, their worktrees and branches gone, `main` unmoved | `git log --graph`, `git worktree list`, `git rev-parse main` |
 | The report is true, also its opening, which the model writes | `report.md`, read next to `run.json` |
 | Only the orchestrator's window is left | `tmux -L "$S" list-windows -a`, `rex window ls -s "$S"` |
 
@@ -70,9 +90,38 @@ Then disturb a run:
 - `kill -9` the pi of a step, the child of the pid in its `process.json`: one `reopening`, the same session id.
 - Call `start_run` a second time while a step's tab is the active one: the orchestrator's tab becomes active, and
   nothing else changes.
-- Ask the orchestrator "What did the audit find?" after the end: it answers, and `run.json` stays as it is.
 - `--blocked`: plan 1 is blocked and keeps its branch and worktree, plan 2 is skipped, the audit leaves both out,
-  and the report gives a reason for each.
+  and the report gives a reason for each. No plan came to its merge, so `check-usage` is an open item: "never ran".
+
+## After the end
+
+Type to the orchestrator as the owner does, in its tab: `tmux -L "$S" attach -t "=$S:"`, or the tab `orchestrator` of
+the Rex session `$S`. Or from outside; for the run this is the same as typing:
+
+```bash
+R=$(echo "$D"/home/state/spec-runner/*/"$S")
+H=$(sed -n 's/.*"handle":"\([^"]*\)".*/\1/p' "$R/orchestrator/process.json")
+say() { tmux -L "$S" send-keys -t "$H" -l -- "$1"; tmux -L "$S" send-keys -t "$H" Enter; }     # tmux
+say() { rex send -s "$H" -b "$H" -- "$1"; rex send-key -s "$H" -b "$H" enter; }                # or Rex
+say 'slugify should turn ß into ss'
+```
+
+One message is one order. It is taken when `resumed` in `run.json` has one entry more and `ended` is null. Wait until
+`ended` is there again before the next one.
+
+| Type | What to check |
+|---|---|
+| "What did the audit find?" | it answers, and `run.json` stays as it is |
+| "slugify should turn ß into ss" | one plan `feedback-1` with its reviews and checks, a new audit, a new report with "Feedback" under "After the report" |
+| "merge it", as the last one | one new merge commit on `main`, whose first parent is the commit in `$D/main-before`; the run's worktrees and branches are gone; the run's folder is there; the tab says "Merged into `main` as …" |
+| "merge it" after `--blocked` | nothing was merged, so it is refused, and `main` stays |
+
+With `--stop` the run halts first. Look for:
+
+- a step of plan 1 with the status `stop` and the spec's words, no step after it, and "halted" at the top of the report
+  with these words;
+- after "slugify trims on its own, leave trim as it is and go on": the step again with a `-2` behind its name, in the same
+  worktree; the ruling in `notes` of `run.json`; no second halt at this stop point; then plan 2, the audit and a new report.
 
 ## Outcomes
 

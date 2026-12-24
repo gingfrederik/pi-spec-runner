@@ -3,8 +3,9 @@
 A [Pi](https://pi.dev) package that turns one approved spec into a finished integration branch
 without supervision. Code drives the run: it splits the spec into plans, runs every plan step
 (plan, execute, review, fix, merge) as its own Pi session in tmux or Rex, merges into an integration
-branch, audits the result against the spec, and reports once. A Pi session, the orchestrator, makes
-the judgements that the code asks it for.
+branch, audits the result against the spec, and reports. A Pi session, the orchestrator, makes the
+judgements that the code asks it for. After the report you type to it what comes next, for example
+"merge it".
 
 ## What it ships
 
@@ -19,7 +20,7 @@ the judgements that the code asks it for.
 ## Requirements
 
 - Pi 1.11.0 or later
-- `tmux` or [Rex](https://www.superlogical.com/rex), `git`, and Node 24 or later for the tests
+- `git` 2.38 or later, `tmux` or [Rex](https://www.superlogical.com/rex), and Node 24 or later for the tests
 - [superpowers](https://github.com/obra/superpowers): the steps run its `writing-plans`,
   `executing-plans`, `subagent-driven-development`, `receiving-code-review` and
   `systematic-debugging` skills
@@ -58,7 +59,7 @@ never asks you anything.
 
 - it is not called in a git repository, or the session has no model;
 - the spec or a reference is not found, a reference cannot be copied, or a reference holds a whole checkout;
-- there is no main branch to start from;
+- there is no main branch to start from, or the spec is named like it (`main.md`);
 - the run's branch `<slug>` is checked out in the main checkout or another worktree, git's worktree for it
   is gone, or something else is in `.worktrees/<slug>`;
 - another spec has a run of the same name, or this spec has a run of the old version;
@@ -74,7 +75,8 @@ orchestrator and one for each running step; in Rex they are named `orchestrator`
 The report appears in the orchestrator's tab, which stays open.
 
 The integration branch is the result, in `.worktrees/<slug>`. The run never merges into your main
-branch and never pushes. A plan that could not be finished keeps its branch and worktree.
+branch unless you order it after the report, and it never pushes. A plan that could not be finished
+keeps its branch and worktree.
 
 Step sessions are unattended, so they stay quiet: they run with `PI_PROGRAM_STATUS=0` (no tab
 badge, sound or notification from Rex) and `PI_HIDE_STATUS=1`. An extension of yours that sends
@@ -83,25 +85,92 @@ neither variable.
 
 **Writing to the orchestrator.** You can type into its tab during a run. It answers, and records what
 you decide with `run_note`, which can also change plans that have not started. A running step does not
-see it, and no message gets a run past a stop point or a red check.
+see it, and while the run goes on, no message gets it past a stop point or a red check.
 
 **The run directory** is `<agent dir>/state/spec-runner/<repo>/<slug>/`, where `<agent dir>` is
 `~/.pi/agent` unless you moved it, and `<repo>` is the checkout's folder name with a short hash. It
 holds `run.json`, the events, the spec, each step's files and `report.md`, and it stays after the run.
 
+## After the report
+
+Type into the orchestrator's tab what comes next, in your own words. When the tab is closed,
+`/skill:spec-runner <spec>` opens it again.
+
+| You type | What follows | Tool |
+|---|---|---|
+| your ruling on what stopped the run: "Keep the old name and go on" | the stopped plan goes on in its worktree, then the plans after it | `run_rule` |
+| what should be different: "slugify should turn ß into ss" | a new plan of the same run, with the same reviews and checks | `run_feedback` |
+| "merge it" | the merge into your main branch | `run_integrate` |
+| a question | an answer, and nothing else | |
+
+A ruling and feedback end in a new report.
+
+- Only a message that you type in this tab can start one of these.
+- One message is one order. Anything more waits for the next report.
+- When the run halted, your ruling comes first, and feedback after it.
+- A plan that is blocked because something failed does not start again. Say in your feedback what should
+  happen with its work.
+- When the run could not start because the install command or a check cannot run, a ruling only tries the
+  same again. When the command itself is wrong, or a skill is missing, repair that in the repo and start a
+  new run: give the spec a new file name for it.
+
+**"Merge it"** takes in what is new on your local main branch, checks the result and merges it. It does not
+fetch or push.
+
+- It is the last order. After it no ruling and no feedback is possible, because the run's worktree is gone.
+  Anything more needs a new run.
+- Blocked and skipped plans are not in the merge. When there are some, or when the run halted, the
+  orchestrator says so first. Say it again, and it merges what is there.
+- The integration branch and its worktree are removed, and with them the ignored files in it, such as
+  `node_modules`.
+- What stays: the run directory, the branches and worktrees of plans that are not merged, and every worktree or
+  branch with work that is not in your main branch. The report names them.
+- Your own changes that are not committed stay as they are.
+
+The merge is refused, and your main branch stays where it is, when for example:
+
+- you have changes that are not committed in the same files;
+- your main branch is being rebased;
+- a check is red, or a conflict could not be resolved.
+
+The tab then says "Not merged into" and why, and the report does too. Set that right and type "merge it"
+again, or type feedback that repairs it.
+
 ## What the repo decides
 
-The repo's `AGENTS.md` (or `CLAUDE.md`) decides which checks run: the run takes the install command
-and every check that is required before a merge, adds none of its own, and holds every merge to them.
+The repo's `AGENTS.md` (or `CLAUDE.md`) decides which checks run. The run takes the install command and every
+check from there, and adds none of its own. Write them like this:
+
+```markdown
+Before a merge, `npm test` has to pass.
+Before a merge, `/skill:check-usage` has to pass, in a session of its own.
+At the end, `npm run test:slow` has to pass.
+```
+
+- A check is a command, or a prompt for a Pi session of its own, most often a skill. That session wrote none
+  of the code.
+- It runs before every merge of a plan, or only at the end. You can also say for which files it is needed.
+- When it is red, the run tries one repair. A plan that is still red does not merge. What is red at the end
+  becomes a new plan, and so does what the audit misses, two times at most.
+- A command that was red before the run counts only when it now fails for a new reason.
+- Pi has to find the skill: commit it in the repo's `.pi/skills/` and trust the project in Pi, or install it for
+  yourself. A missing skill ends the run at its start, and so does a command that cannot run at all.
+
+**Reviews.** A plan gets at most three review rounds. The first one reads the whole change. The second and third
+check the repairs and what is new. Not only a review: any step of a plan can report a problem that holds the
+merge until a repair has answered it. What is still open after the third round merges all the same, and the
+report lists it under "Open items". What must never merge has to be a check.
 
 Plans run one after the other unless those instructions say that two may run at the same time, for
 example: "Two plans may run at the same time; a second lane needs no environment variables." Give the
 variables of the second lane there when it needs its own, such as another device or port. Even then,
 the second lane opens only when no other run is active on the computer, and only for plans that write
-in different places.
+in different places and do not end at a stop point.
 
 ## When something stops
 
+- When a stop point of the spec is met, or the run cannot start, the run ends with the report "halted", and
+  waits for your ruling. See [After the report](#after-the-report).
 - A step's session that dies, or in which nothing happens for a long time, is opened again, twice at
   most; then the step counts as failed. An outage or a usage limit of the model is waited out,
   for up to 8 days.
