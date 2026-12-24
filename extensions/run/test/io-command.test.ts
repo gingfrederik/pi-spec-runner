@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import type { JobResult } from "../../jobs/jobs.ts";
+import { type JobResult, JobTable } from "../../jobs/jobs.ts";
 import { endLeftovers, type Jobs, runCommand, type Running } from "../io/command.ts";
 import { writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
@@ -90,6 +90,25 @@ test("time that the computer sleeps does not count: the limit is a number of sho
 	assert.deepEqual(waits, [30_000, 30_000, 15_000]);
 	results = [{ state: "running", tail: "" }, { state: "exited", code: 0, tail: "" }];
 	assert.equal((await runCommand("x", { ...o, jobs })).ok, true);
+});
+
+test("a command's group is recorded before it begins: its host can die at any moment", async (t) => {
+	const { cwd, o } = setUp(t);
+	const seen = path.join(cwd, "seen");
+	const table = new JobTable({ logDir: cwd });
+	let pid: number | undefined;
+	const jobs: Jobs = {
+		start(...args) {
+			const job = table.start(...args);
+			pid = job.pid;
+			execFileSync("bash", ["-c", `until [ -e ${seen} ]; do sleep 0.01; done`], { timeout: 20_000 }); // the host gets no further
+			return job;
+		},
+		wait: (...args) => table.wait(...args),
+		stop: (id) => table.stop(id),
+	};
+	assert.equal((await runCommand(`cat verify/running-*/group > seen.tmp; mv seen.tmp seen`, { ...o, jobs })).ok, true);
+	assert.equal(fs.readFileSync(seen, "utf8").trim(), `${pid}`);
 });
 
 const dead = spawnSync("true").pid;

@@ -12,6 +12,7 @@ import { aDraft, makeStep, type T, write } from "./repo.ts";
 
 const report = (x: Partial<Draft> = {}): Say => [["report_step", aDraft(x)]];
 const bash = (command: string): [string, Record<string, unknown>] => ["bash", { command }];
+const F1: Finding = { id: "F1", by: "p1-review1", text: "x", category: "correctness", blocking: true, answer: null };
 
 test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) => {
 	const it = (name: string, fn: (t: T) => Promise<void>) => void t.test(name, fn);
@@ -75,6 +76,20 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop, ran.state?.refusals], [0, "stop", { ...stop, in_spec: false }, 5]);
 	});
 
+	it("a report whose fields ended up in the text of another one is taken", async (t) => {
+		const s = makeStep(t, "fix", { findings: [F1] });
+		const answers = [{ id: "F1", result: "rejected" as const, detail: "holds not" }];
+		const { commits, ...sent } = aDraft();
+		const swallowed = `</summary>\n<parameter name="commits">${JSON.stringify(commits)}</parameter>\n<parameter name="answers">${JSON.stringify(answers)}`;
+		const ran = await runStep(t, s, [[["report_step", { ...sent, summary: `${sent.summary}${swallowed}` }]]]);
+		assert.deepEqual([ran.exit, ran.state?.refusals, ran.report], [0, 0, { step: s.name, ...aDraft({ answers }) }]);
+	});
+	it("a stop that ended up in the text of another field is kept", async (t) => {
+		const summary = `too dear</summary>\n<parameter name="stop">${JSON.stringify(stop)}`;
+		const ran = await runStep(t, makeStep(t, "execute"), [[["report_step", { status: "stop", summary }]], "a", "b", "c", "d"]);
+		assert.deepEqual([ran.exit, ran.report?.status, ran.report?.stop], [0, "stop", { ...stop, in_spec: false }]);
+	});
+
 	it("a session that only talks fails after 3 reminders", async (t) => {
 		const ran = await runStep(t, makeStep(t, "execute"), ["a", "b", "c", "d", "e"]);
 		assert.deepEqual([ran.exit, ran.report?.status, ran.seen.length], [0, "failed", 4]);
@@ -87,8 +102,17 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 			session_id, until: (now) => now.state?.ending === "error" && !now.state.busy,
 		});
 		assert.deepEqual([ran.exit, ran.report, ran.state?.reminders, ran.state?.error], [null, null, 0, "invalid api key"]);
+		const { answered, at } = ran.state!;
+		assert.ok(answered && answered < at, `the refused report was answered, the error is no answer: ${answered}, ${at}`);
 		ran = await runStep(t, s, [report()], { session_id, role: null });
 		assert.deepEqual([ran.exit, ran.report?.status, ran.state?.refusals], [0, "done", 1]);
+	});
+
+	it("an error is no answer of the model", async (t) => {
+		const ran = await runStep(t, makeStep(t, "execute"), [{ error: "invalid api key" }], {
+			until: (now) => now.state?.ending === "error" && !now.state.busy,
+		});
+		assert.deepEqual([ran.exit, ran.state?.error, ran.state?.answered], [null, "invalid api key", null]);
 	});
 
 	it("a live subagent keeps the guard quiet", async (t) => {
@@ -145,7 +169,6 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.equal(ran.exit, 0);
 	});
 
-	const F1: Finding = { id: "F1", by: "p1-review1", text: "x", category: "correctness", blocking: true, answer: null };
 	for (const [kind, drafted] of [
 		["review", () => ({ findings: [{ text: "x", category: "correctness", blocking: true }] })],
 		["fix", () => ({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] })],

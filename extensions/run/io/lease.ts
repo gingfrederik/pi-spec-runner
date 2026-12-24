@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
-import type { Time } from "../core/state.ts";
-import { readJson, runsRoot, writeJson } from "./dir.ts";
+import type { RunState, Time } from "../core/state.ts";
+import { readJson, runDir, runsRoot, writeJson } from "./dir.ts";
 
 export type Proc = { pid: number; boot_id: string };
 export type Owner = Proc & { session_id: string; beat: Time };
@@ -42,6 +42,23 @@ export function isAlive({ pid, boot_id }: Proc): boolean {
 	}
 }
 
+export const SAME_TIME_MS = 5000; // `ps` gives whole seconds
+
+/** When a process started. NaN when that is unknown, and then no comparison holds: a holder counts as alive, a command as another's. */
+export function startOf(pid: number): number {
+	const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
+	try {
+		return Date.parse(`${execFileSync("ps", ["-o", "lstart=", "-p", `${pid}`], { env, stdio: "pipe" }).toString().trim()} UTC`);
+	} catch {
+		return Number.NaN;
+	}
+}
+
+/** The owner's process still runs. Another program can have its id by now: one that started after its last beat. */
+export function holds(owner: Owner): boolean {
+	return isAlive(owner) && !(startOf(owner.pid) - Date.parse(owner.beat) > SAME_TIME_MS);
+}
+
 const isMine = (owner: Owner) => owner.pid === process.pid && isThisBoot(owner.boot_id);
 
 /**
@@ -57,7 +74,7 @@ export async function takeLease(
 	const beat = () => writeJson(file, { pid: process.pid, boot_id: bootId(), session_id, beat: new Date().toISOString() });
 
 	const holder = readJson<Owner>(file);
-	if (holder && !isMine(holder) && isAlive(holder)) return { held_by: holder };
+	if (holder && !isMine(holder) && holds(holder)) return { held_by: holder };
 	beat();
 	// Two processes can both have found it free. The one that wrote last is in the file.
 	await new Promise((resolve) => setTimeout(resolve, settle_ms));
@@ -91,9 +108,21 @@ export async function takeLease(
 /** Another run on this computer, also one of the old version, whose steps have a `watchdog.sh` each. */
 export async function otherRunActive(agent_dir: string, own_root: string, run: Runner = defaultRun): Promise<boolean> {
 	const roots = foldersIn(runsRoot(agent_dir)).flatMap(foldersIn);
-	const owners = roots.filter((root) => root !== own_root).map((root) => readJson<Owner>(path.join(root, "owner.json")));
-	if (owners.some((owner) => owner && isAlive(owner))) return true;
+	const isActive = (root: string) => {
+		const owner = readJson<Owner>(runDir(root).owner);
+		return owner !== null && holds(owner) && !hasEnded(root);
+	};
+	if (roots.some((root) => root !== own_root && isActive(root))) return true;
 	return (await run("pgrep", ["-f", "scripts/watchdog\\.sh"], {})).code === 0;
+}
+
+/** The tab of an ended run stays open and keeps the lease. A run whose state cannot be read counts as one that goes on. */
+function hasEnded(root: string): boolean {
+	try {
+		return Boolean(readJson<RunState>(runDir(root).state)?.ended);
+	} catch {
+		return false;
+	}
 }
 
 function foldersIn(folder: string): string[] {

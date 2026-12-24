@@ -6,7 +6,7 @@ import { newPlan } from "../core/plans.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
 import {
-	behind, branchOf, excludeWorktrees, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
+	behind, branchOf, excludeWorktrees, lacks, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
 } from "../io/git.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
@@ -167,6 +167,26 @@ test("the plan file moves out of the worktree, and moving it again changes nothi
 	assert.throws(() => takePlan(dir, 3, path.join(worktree, "none.md")), /none\.md/);
 });
 
+test("a plan lacks the plans that merged after its branch was cut, not those before", async (t) => {
+	const { run, worktrees, merge } = withPlans(t, "a", "b");
+	const merged = async (plan: Plan) => {
+		const result = await merge(plan);
+		assert.ok("commit" in result);
+		plan.merged = { commit: result.commit, at: "2026-01-01T00:00:00Z", leaked_plan_files: [] };
+	};
+	commit(worktrees[0], { "a1.txt": "a" });
+	commit(worktrees[1], { "b1.txt": "b" });
+	await merged(run.plans[0]);
+	const c = newPlan(3, "split", { slug: "c", scope: "c", depends_on: [], paths: [], stop_point: null });
+	const third: Plan = { ...c, status: "running", ...(openPlan(run, c) as Open) };
+	run.plans.push(third);
+	assert.deepEqual(lacks(run, third), []);
+	await merged(run.plans[1]);
+	assert.deepEqual(lacks(run, third).map((p) => p.n), [2]);
+	git(third.worktree!, "merge", "-q", "demo");
+	assert.deepEqual(lacks(run, third), []);
+});
+
 const PLAN_FILE = "docs/superpowers/plans/p.md";
 
 test("a merge is a commit of its own and names what it brought", async (t) => {
@@ -272,4 +292,51 @@ test("a merge goes only into the integration branch, and only from a branch that
 	git(run.integration_worktree, "switch", "-q", "-c", "elsewhere");
 	const elsewhere = await merge(run.plans[0]);
 	assert.match("reason" in elsewhere ? elsewhere.reason : "", /elsewhere/);
+});
+
+test("what a killed git left is named with its path", (t) => {
+	const { repo, run } = withPlans(t);
+	assert.deepEqual(leftByGit(run, "demo-1-core"), []);
+	write(run.integration_worktree, { "new.txt": "x" });
+	git(run.integration_worktree, "add", "new.txt"); // before the lock, which stops it
+	const [index, ref, record] = ["worktrees/demo/index.lock", "refs/heads/demo-1-core.lock", "worktrees/demo-1-core"];
+	write(path.join(repo, ".git"), { [index]: "", [ref]: "", [`${record}/commondir`]: "" });
+	write(repo, { ".worktrees/demo-1-core/a.txt": "" });
+	const said = leftByGit(run, "demo-1-core").join("\n");
+	for (const file of [index, ref, record, ".worktrees/demo-1-core", "new.txt"])
+		assert.ok(said.includes(file), `${file} is not in: ${said}`);
+});
+
+const REMOVE = "when no git runs in this repo, remove it";
+
+test("a lock in a plan's worktree is named, and the worktree itself is not", (t) => {
+	const { repo, run } = withPlans(t, "core");
+	assert.deepEqual(leftByGit(run, "demo-1-core"), []);
+	const lock = path.join(repo, ".git/worktrees/demo-1-core/index.lock");
+	write(repo, { ".git/worktrees/demo-1-core/index.lock": "" });
+	assert.deepEqual(leftByGit(run, "demo-1-core"), [`${lock} is a lock of git: ${REMOVE}`]);
+});
+
+test("a worktree's record with an empty commondir is named with its folder; another one's says nothing of this folder", (t) => {
+	const { repo, run } = withPlans(t, "a", "b");
+	write(repo, { ".git/worktrees/demo-1-a/commondir": "" });
+	assert.throws(() => git(repo, "worktree", "list")); // git cannot tell its worktrees apart now
+	assert.deepEqual(leftByGit(run, "demo-2-b"), []);
+	assert.deepEqual(leftByGit(run, "demo-1-a"), [
+		`${path.join(repo, ".git/worktrees/demo-1-a")} is a worktree's record with an empty commondir: ${REMOVE}`,
+		`${path.join(repo, ".worktrees/demo-1-a")} is no worktree of git and is in the way of one: ${REMOVE}`,
+	]);
+});
+
+test("of many staged files ten are named", (t) => {
+	const { run } = withPlans(t);
+	const at = run.integration_worktree;
+	write(at, Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`s${i + 10}.txt`, "x"])));
+	git(at, "add", "-A");
+	const names = Array.from({ length: 10 }, (_, i) => `s${i + 10}.txt`).join(", ");
+	assert.deepEqual(leftByGit(run, "demo-1-core"), [`${at} has staged files (${names} and 2 more): commit or unstage them`]);
+});
+
+test("a run whose repository is gone has nothing to say", (t) => {
+	assert.deepEqual(leftByGit(aRun(path.join(makeTmp(t), "gone")), "demo-1-core"), []);
 });

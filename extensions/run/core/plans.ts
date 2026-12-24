@@ -41,6 +41,11 @@ export function changed(plan: Plan, { carry, scope, depends_on, paths, stop_poin
 	};
 }
 
+/** Changes `s`. */
+export function changePlans(s: RunState, changes: PlanChange[]): void {
+	for (const change of changes) Object.assign(planOf(s, change.n), changed(planOf(s, change.n), change));
+}
+
 export function planOf(s: RunState, n: number): Plan {
 	const plan = s.plans.find((p) => p.n === n);
 	if (!plan) throw new Error(`there is no plan ${n}`);
@@ -80,14 +85,25 @@ export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { w
 	haltAt(s, { why: "stop_point", plan: plan?.n ?? null, words, evidence, at });
 }
 
-/**
- * What a running plan's last step stopped for, when it is not in the spec word for word. A stop that
- * does not say which stop point it met has no words: its summary is all there is.
- */
-export function openStop(plan: Plan): { step: string; words: string | null; evidence: string } | null {
-	const { name, report } = plan.steps.at(-1) ?? {};
-	if (plan.status !== "running" || !name || report?.status !== "stop") return null;
+type OpenStop = { step: string; words: string | null; evidence: string };
+
+/** A stop that does not say which stop point it met has no words: its summary is all there is. */
+function stopOf(step: Step | undefined): OpenStop | null {
+	const { name, report } = step ?? {};
+	if (!name || report?.status !== "stop") return null;
 	return { step: name, words: report.stop?.words ?? null, evidence: report.stop?.evidence ?? report.summary };
+}
+
+/** What a running plan's last step stopped for, when it is not in the spec word for word. */
+export function openStop(plan: Plan): OpenStop | null {
+	return plan.status === "running" ? stopOf(plan.steps.at(-1)) : null;
+}
+
+/** The same for the last audit, until someone looked at it. A halt ends the looking. */
+export function openAuditStop(s: RunState): OpenStop | null {
+	const audit = s.audits.at(-1);
+	const stop = s.halt ? null : stopOf(audit?.steps.at(-1));
+	return stop && !audit?.checked_stops.includes(stop.step) ? stop : null;
 }
 
 /** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
@@ -131,6 +147,11 @@ export function revisionIsDue(plan: Plan): boolean {
 /** The findings a step filed. */
 export function foundBy(plan: Plan, step: string): Finding[] {
 	return plan.findings.filter((f) => f.by === step);
+}
+
+/** The steps that changed what the executor had built: its own summary knows nothing of them. */
+export function changedBy(plan: Plan): Step[] {
+	return plan.steps.filter((s) => ["sync", "fix", "redfix"].includes(s.kind) && s.report?.status === "done");
 }
 
 /** Two works with the same key are the same work. A plan never has two of one kind at a time. */

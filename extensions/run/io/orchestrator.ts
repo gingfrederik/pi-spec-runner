@@ -1,0 +1,103 @@
+/** The orchestrator's tab: its launch file, which opens its session again after a crash, and the window that runs that file. */
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { shellQuote } from "../../worktree/rewrite.ts";
+import type { RunInfo } from "../core/state.ts";
+import { readIntact, readJson, type RunDir, writeAtomic, writeJson } from "./dir.ts";
+import { closeStep, exportLines, launchHeader, type StepProcess } from "./launch.ts";
+import { holds, type Owner } from "./lease.ts";
+import type { Multiplexer } from "./mux.ts";
+
+export type OrchestratorLaunch = { session_id: string; contract: string; env: Record<string, string>; flags: string[] };
+
+export function orchestratorFile(
+	run: RunInfo,
+	dir: RunDir,
+	launch: OrchestratorLaunch,
+	{ PATH = process.env.PATH ?? "", first_pause_s = 5, check_s = 300 }: { PATH?: string; first_pause_s?: number; check_s?: number } = {},
+): string {
+	const q = shellQuote;
+	const files = dir.orchestrator;
+	const [record, state, owner] = [files.process, dir.state, dir.owner].map(q);
+	const [pid, stuck] = ["pi.pid", "stuck"].map((name) => q(path.join(files.root, name)));
+	const pi = [
+		"--session-id", launch.session_id, "--model", run.model, "--thinking", run.thinking,
+		run.trust ? "--approve" : "--no-approve", // so no tab waits at pi's trust prompt
+		...launch.flags,
+		"--append-system-prompt", files.contract, "-n", `${run.slug}-orchestrator`,
+	];
+	// The pid file names a stuck pi, which may never have written the lease.
+	return `#!/bin/bash
+# Runs the orchestrator's pi, and opens its session again after a crash, until the run has ended or the owner quits pi.
+${launchHeader(run.mux, launch.session_id, files, PATH)}
+unset PI_HIDE_STATUS PI_PROGRAM_STATUS
+${exportLines(launch.env)}
+old=$(sed -n 's/.*"pid":\\([0-9]*\\),"boot_id":"'"$boot"'".*/\\1/p' ${record} 2> /dev/null)
+[ -n "$old" ] && kill -0 "$old" 2> /dev/null && { echo 'Another tab drives this run.'; exit 0; }
+record null
+cd ${q(run.main_checkout)} || exit 1
+rm -f ${stuck}
+over() { grep -q '^  "ended": "' ${state}; } # the top level of writeJson
+stale() { [ -n "$(find ${owner} -mmin +10 2> /dev/null)" ]; } # every beat writes the file
+watch() {
+  while sleep ${check_s}; do
+    stale && sleep ${check_s} && stale || continue
+    p=$(cat ${pid}); touch ${stuck}; kill "$p"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$p" 2> /dev/null || return; sleep 1; done
+    kill -9 "$p"; return
+  done
+}
+pause=${first_pause_s}
+while :; do
+  begun=$(date +%s)
+  watch & watcher=$!
+  /bin/sh -c 'echo $$ > "$0"; exec "$@"' ${pid} pi ${pi.map(q).join(" ")}
+  code=$?
+  kill "$watcher" 2> /dev/null; wait "$watcher" 2> /dev/null
+  stty sane 2> /dev/null # a killed pi leaves the terminal raw
+  [ -e ${stuck} ] && { rm -f ${stuck}; code=1; } # it can hang before our extension is there to mark the signal
+  [ "$code" -eq 0 ] && break # the owner quit pi
+  over && break
+  [ $(($(date +%s) - begun)) -ge 600 ] && pause=${first_pause_s}
+  echo "[pi ended with $code and starts again in $pause s]"
+  sleep "$pause"
+  pause=$((pause * 3 > 1800 ? 1800 : pause * 3))
+done
+`;
+}
+
+/** Shows the tab when its process drives the run, and opens it otherwise, with the same session. */
+export async function openOrchestrator(
+	run: RunInfo,
+	dir: RunDir,
+	launch: Omit<OrchestratorLaunch, "session_id">,
+	mux: Multiplexer,
+	at?: Parameters<typeof orchestratorFile>[3],
+): Promise<{ handle: string; how: "opened" | "shown" }> {
+	const files = dir.orchestrator;
+	const driver = readJson<Owner>(dir.owner);
+	const old = readIntact<StepProcess>(files.process);
+	if (driver && holds(driver)) {
+		if (!old) throw new Error(`process ${driver.pid} drives the run, and its window is not known`);
+		await mux.focus(old.handle);
+		return { handle: old.handle, how: "shown" };
+	}
+	await closeStep(files, mux); // a tab that waits to start its pi again, or one whose pi hangs
+	writeAtomic(files.contract, launch.contract);
+	writeAtomic(files.launch, orchestratorFile(run, dir, { ...launch, session_id: old?.session_id ?? randomUUID() }, at));
+	fs.chmodSync(files.launch, 0o755);
+	// Removed last: it holds the session's id, and a write above can fail. The new tab must not find it:
+	// by then a dead shell's pid can belong to another program.
+	const written = fs.statSync(files.process, { throwIfNoEntry: false })?.mtime;
+	fs.rmSync(files.process, { force: true });
+	try {
+		return { handle: await mux.open(run.mux, run.slug, "orchestrator", run.main_checkout, files.launch), how: "opened" };
+	} catch (e) {
+		if (old && written && !fs.existsSync(files.process)) {
+			writeJson(files.process, old); // the next try opens the same session
+			fs.utimesSync(files.process, written, written); // `shellOf` asks for its age
+		}
+		throw e;
+	}
+}

@@ -1,8 +1,12 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
 import type { Answer, Decision, PlanChange, PlanDraft } from "./protocol.ts";
+import { isEnglish, LABELS } from "./report.ts";
 import type { Plan, RunState, Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
+
+/** The report's first 10 lines say the outcome and what to look at first; these are the model's share. */
+const MAX_OPENING_LINES = 5;
 
 const blank = (text: string) => !text.trim();
 
@@ -26,8 +30,30 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 		case "stop_check":
 			return blank(answer.evidence) ? ["evidence is empty: say what shows whether the stop point is met."] : [];
 		case "finish":
-			return blank(answer.opening) ? ["opening is empty: write the first lines of the report."] : [];
+			return [...openingProblems(answer.opening), ...labelProblems(state.language, answer.labels)];
 	}
+}
+
+/** What is wrong with what the owner said during the run, as `noted` would record it. */
+export function noteProblems(state: RunState, { notes, changes }: { notes: string[]; changes: PlanChange[] }, spec: string): string[] {
+	if (!notes.length && !changes.length) return ["There is nothing to record: give a note or a change of a plan."];
+	const empty = notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : [];
+	return [...empty, ...reviseProblems(state, changes, spec)];
+}
+
+function openingProblems(opening: string): string[] {
+	if (blank(opening)) return ["opening is empty: write the first lines of the report."];
+	return opening.trim().split("\n").length > MAX_OPENING_LINES
+		? [`opening is too long: write at most ${MAX_OPENING_LINES} lines.`]
+		: [];
+}
+
+/** The report's own words are in its language too, or half of it stays English. */
+function labelProblems(language: string, labels: Record<string, string> = {}): string[] {
+	const missing = isEnglish(language) ? [] : LABELS.filter((label) => !labels[label]?.trim());
+	if (!missing.length) return [];
+	const words = missing.map((label) => JSON.stringify(label)).join(", ");
+	return [`labels lacks these words: give each of them in ${language}, with the English word as its key: ${words}.`];
 }
 
 function setupProblems({ checks, lane_env }: Setup): string[] {

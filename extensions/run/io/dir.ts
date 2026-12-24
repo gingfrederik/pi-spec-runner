@@ -17,6 +17,7 @@ export type RunDir = {
 	questions: string;
 	verify: string;
 	report: string;
+	orchestrator: StepDir;
 	plan(n: number): string;
 	step(name: string): StepDir;
 	question(id: string): string;
@@ -36,6 +37,14 @@ export function runRoot(agent_dir: string, main_checkout: string, slug: string):
 /** Names only: creates nothing. */
 export function runDir(root: string): RunDir {
 	const at = (...names: string[]) => path.join(root, ...names);
+	const session = (...names: string[]): StepDir => ({
+		root: at(...names),
+		contract: at(...names, "contract.md"),
+		launch: at(...names, "launch.sh"),
+		process: at(...names, "process.json"),
+		state: at(...names, "state.json"),
+		report: at(...names, "report.json"),
+	});
 	return {
 		root,
 		state: at("run.json"),
@@ -47,15 +56,9 @@ export function runDir(root: string): RunDir {
 		questions: at("questions"),
 		verify: at("verify"),
 		report: at("report.md"),
+		orchestrator: session("orchestrator"),
 		plan: (n) => at("plans", `${n}.md`),
-		step: (name) => ({
-			root: at("steps", name),
-			contract: at("steps", name, "contract.md"),
-			launch: at("steps", name, "launch.sh"),
-			process: at("steps", name, "process.json"),
-			state: at("steps", name, "state.json"),
-			report: at("steps", name, "report.json"),
-		}),
+		step: (name) => session("steps", name),
 		question: (id) => at("questions", `${id}.json`),
 	};
 }
@@ -89,6 +92,9 @@ export function writeJson(file: string, value: unknown): void {
 	writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+/** The file is there, but its text is no JSON. */
+export class NotJson extends Error {}
+
 /** Null when there is no such file. */
 export function readJson<T>(file: string): T | null {
 	let text: string;
@@ -101,7 +107,37 @@ export function readJson<T>(file: string): T | null {
 	try {
 		return JSON.parse(text) as T;
 	} catch (e) {
-		throw new Error(`${file} is not JSON: ${(e as Error).message}`);
+		throw new NotJson(`${file} is not JSON: ${(e as Error).message}`);
+	}
+}
+
+/** As `readJson`, but a file that is no JSON counts as missing: a power loss can leave one empty. */
+export function readIntact<T>(file: string): T | null {
+	try {
+		return readJson<T>(file);
+	} catch (e) {
+		if (e instanceof NotJson) return null;
+		throw e;
+	}
+}
+
+/** The newest change, in ms, of these files and of the files in these folders. 0 when there is none. */
+export function lastWrite(paths: string[]): number {
+	let newest = 0;
+	for (const file of paths) {
+		const stat = fs.statSync(file, { throwIfNoEntry: false });
+		if (stat) newest = Math.max(newest, stat.isDirectory() ? lastWrite(filesIn(file)) : stat.mtimeMs);
+	}
+	return newest;
+}
+
+function filesIn(folder: string): string[] {
+	try {
+		return fs.readdirSync(folder).map((name) => path.join(folder, name));
+	} catch (e) {
+		// Removed meanwhile. Any other error must not read as "nothing was written".
+		if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) return [];
+		throw e;
 	}
 }
 
@@ -127,5 +163,19 @@ export function logEvent(dir: RunDir, event: RunEvent): void {
 		fs.writeSync(fd, `${gap}${JSON.stringify(event)}\n`);
 	} finally {
 		fs.closeSync(fd);
+	}
+}
+
+/** Logs the event and saves the state it led to: both, or neither when it throws. */
+export function saveEvent(dir: RunDir, event: RunEvent, state: RunState): void {
+	const size = fs.statSync(dir.events, { throwIfNoEntry: false })?.size;
+	try {
+		logEvent(dir, event);
+		saveState(dir, state);
+	} catch (e) {
+		// Making a file shorter needs no room on the disk.
+		if (size !== undefined) fs.truncateSync(dir.events, size);
+		else fs.rmSync(dir.events, { force: true });
+		throw e;
 	}
 }

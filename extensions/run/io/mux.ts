@@ -14,8 +14,8 @@ export type Multiplexer = {
 	/** Types `text`, then Enter. */
 	send(handle: string, text: string): Promise<void>;
 	close(handle: string): Promise<void>;
-	/** Closes a Rex session that has no tab left. tmux does that by itself. */
-	end(mux: Mux, session: string): Promise<void>;
+	/** Shows the window to whoever looks at the multiplexer. Never rejects: nobody may be looking. */
+	focus(handle: string): Promise<void>;
 };
 
 const LIMIT_MS = 30_000;
@@ -23,6 +23,11 @@ const LIMIT_MS = 30_000;
 /** Rex inside tmux is tmux: that is where the owner looks. */
 export function currentMux(env: NodeJS.ProcessEnv = process.env): Mux {
 	return env.REX_BLOCK && !env.TMUX ? "rex" : "tmux";
+}
+
+/** For `-t`. "=" matches the whole name, not its start. Without the colon tmux reads `v1.2` as a session and a pane. */
+export function tmuxTarget(session: string): string {
+	return `=${session}:`;
 }
 
 function kindOf(handle: string): Mux {
@@ -58,8 +63,7 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 	const openNow: Multiplexer["open"] = async (mux, session, step, cwd, file) => {
 		let handle: string | undefined;
 		if (mux === "tmux") {
-			// "=" matches the whole name, not its start. Without the colon tmux reads `v1.2` as a session and a pane.
-			const target = `=${session}:`;
+			const target = tmuxTarget(session);
 			const print = ["-d", "-P", "-F", "#{window_id}"];
 			const what = ["-c", cwd, shellQuote(file)]; // tmux gives its last argument to a shell
 			const exists = (await call("tmux", "has-session", "-t", target)).code === 0;
@@ -119,13 +123,15 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 			const { code, stderr } = await call(kindOf(handle), ...args);
 			if (code !== 0 && (await alive(handle))) throw new Error(`window ${handle} stays open: ${stderr.trim() || `exit ${code}`}`);
 		},
-		async end(mux, session) {
-			if (mux === "tmux") return;
-			const id = await rexSession(session);
-			if (!id) return;
-			const { windows } = JSON.parse(await output("rex", "window", "ls", "-s", id, "--json"));
-			// Only a list that is there and empty: any other answer is not "no tab left".
-			if (Array.isArray(windows) && !windows.length) await output("rex", "kill", id);
+		async focus(handle) {
+			try {
+				if (kindOf(handle) === "tmux") {
+					await call("tmux", "select-window", "-t", handle);
+					await call("tmux", "switch-client", "-t", handle);
+				} else await call("rex", "focus", "-s", handle, handle);
+			} catch {
+				// no handle of ours, or no answer, and then no more is asked
+			}
 		},
 	};
 }

@@ -35,7 +35,7 @@ test("gaps become a gap plan, at most twice; the third audit's gaps stay", () =>
 	assert.deepEqual([h.state.plans.length, h.state.audits[2].gaps, h.state.audits[2].gap_plan], [3, ["y"], null]);
 });
 
-for (const report of [{ status: "failed" as const }, { status: "blocked" as const }, stopAt("x", false)])
+for (const report of [{ status: "failed" as const }, { status: "blocked" as const }])
 	test(`an audit that ends ${report.status} is repeated once, then it is incomplete`, () => {
 		const h = toAudit();
 		assert.deepEqual(h.report("audit1", report), ["audit1-2"]);

@@ -1,10 +1,11 @@
-/** Starts a step: writes its contract and launch file, and runs that file in a new window. */
+/** Starts and ends a step's session: its contract and launch file, and the window that runs that file. */
 import fs from "node:fs";
 import path from "node:path";
+import { defaultRun } from "../../worktree/fill.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { RunInfo, RunState, Setup } from "../core/state.ts";
-import { readJson, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
-import { isAlive, type Proc } from "./lease.ts";
+import { readIntact, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
+import { isAlive, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
 
 export type StepLaunch = {
@@ -15,13 +16,22 @@ export type StepLaunch = {
 	contract: string; // from contractText
 	prompt: string;
 	env: Record<string, string>; // for our extension in the step's session; wins over the repo's variables
+	flags?: string[]; // more flags for this pi
 };
 /**
- * `process.json`, written by the launch file. `handle` is its window while `isAlive(p)`; afterwards a
- * tmux id can be another window. The shell lives a moment longer than a window that is closed, so
- * only the multiplexer knows whether it is open. pi itself runs while `exit_code` is null.
+ * `process.json`, written by the launch file. `handle` is its window while the shell runs (`shellOf`);
+ * afterwards a tmux id can be another window. The shell lives a moment longer than a window that is
+ * closed, so only the multiplexer knows whether it is open. pi itself runs while `exit_code` is null.
  */
 export type StepProcess = Proc & { session_id: string; handle: string; exit_code: number | null };
+
+/** The record while its shell runs. Another program can have its id by now: one that started after the shell wrote the file. */
+export function shellOf(files: StepDir): StepProcess | null {
+	const record = readIntact<StepProcess>(files.process);
+	if (!record || !isAlive(record)) return null;
+	const written = fs.statSync(files.process, { throwIfNoEntry: false })?.mtimeMs ?? Number.NaN;
+	return startOf(record.pid) - written > SAME_TIME_MS ? null : record;
+}
 
 /** Fills in each `{{NAME}}` once: a value that holds one itself stays as it is. */
 export function contractText(template: string, values: Record<string, string>, references: RunInfo["references"]): string {
@@ -41,42 +51,59 @@ export function laneEnv(setup: Setup | null, lane: number): Record<string, strin
 	return { ...setup?.env, ...own };
 }
 
-export function launchFile(run: RunState, launch: StepLaunch, files: StepDir, { agent_dir, PATH }: { agent_dir: string; PATH: string }): string {
+export function exportLines(env: Record<string, string>): string {
+	return Object.entries(env).map(([name, value]) => `export ${name}=${shellQuote(value)}`).join("\n");
+}
+
+/**
+ * The lines every launch file needs: our PATH, its window, and `record <exit code>`, which writes `process.json`.
+ * - PATH: a tab starts with the login shell's, and a session runs the repo's commands with ours.
+ * - OSC7577_TOKEN: with it pi registers a resume command with Rex, which would restart the session
+ *   after a server restart as a bare one: no contract, model or flags.
+ */
+export function launchHeader(mux: RunInfo["mux"], session_id: string, files: StepDir, PATH: string): string {
 	const q = shellQuote;
 	const [record, temp] = [q(files.process), q(`${files.process}.tmp`)];
+	return `export PATH=${q(PATH)}
+unset OSC7577_TOKEN
+boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid 2> /dev/null || cat /proc/sys/kernel/random/boot_id 2> /dev/null)
+handle="${mux === "tmux" ? `$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}')` : "$REX_BLOCK"}"
+record() {
+  printf '{"pid":%s,"boot_id":"%s","session_id":"%s","handle":"%s","exit_code":%s}\\n' \\
+    "$$" "$boot" ${q(session_id)} "$handle" "$1" > ${temp} && /bin/mv -f ${temp} ${record}
+}`;
+}
+
+/** Where `auto-resume.ts` keeps a file for each session that it will continue, named by the session's id. */
+export function pauseDir(agent_dir: string): string {
+	return path.join(agent_dir, "state", "spec-runner-paused");
+}
+
+export function launchFile(run: RunState, launch: StepLaunch, files: StepDir, { agent_dir, PATH }: { agent_dir: string; PATH: string }): string {
+	const q = shellQuote;
 	const env = {
 		PI_INTERCOM_ASK_TIMEOUT_MS: "1800000",
 		// Nobody looks at the pane, and nobody attends a step: no footer or widgets, a pause is told by a
 		// file, and no state goes to the terminal, where Rex would raise a badge or a sound for every step.
 		PI_HIDE_STATUS: "1",
 		PI_PROGRAM_STATUS: "0",
-		PI_AUTO_RESUME_PAUSE_DIR: path.join(agent_dir, "state", "spec-runner-paused"),
+		PI_AUTO_RESUME_PAUSE_DIR: pauseDir(agent_dir),
 		...laneEnv(run.setup, launch.lane),
 		...launch.env,
 	};
 	const pi = [
 		"--session-id", launch.session_id, "--model", run.model, "--thinking", run.thinking,
 		run.trust ? "--approve" : "--no-approve", // so no tab waits at pi's trust prompt
-		...(run.setup?.pi_flags ?? []),
+		...(run.setup?.pi_flags ?? []), ...(launch.flags ?? []),
 		"--append-system-prompt", files.contract, "-n", `${run.slug} ${launch.step}`, launch.prompt,
 	];
-	// - PATH: a tab starts with the login shell's, and a step runs the repo's commands with ours.
-	// - OSC7577_TOKEN: with it pi registers a resume command with Rex, which would restart the step
-	//   after a server restart as a bare session: no contract, model or flags.
-	// - A failed cd skips pi, not the end: the window stays open, and the record says what happened.
+	// A failed cd skips pi, not the end: the window stays open, and the record says what happened.
 	return `#!/bin/bash
 # A restored tab may run this again. Only the engine reopens a step.
-[ -e ${record} ] && exit 0
-export PATH=${q(PATH)}
-unset OSC7577_TOKEN
-boot=$(/usr/sbin/sysctl -n kern.bootsessionuuid 2> /dev/null || cat /proc/sys/kernel/random/boot_id 2> /dev/null)
-handle="${run.mux === "tmux" ? `$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}')` : "$REX_BLOCK"}"
-record() {
-  printf '{"pid":%s,"boot_id":"%s","session_id":"%s","handle":"%s","exit_code":%s}\\n' \\
-    "$$" "$boot" ${q(launch.session_id)} "$handle" "$1" > ${temp} && /bin/mv -f ${temp} ${record}
-}
+[ -e ${q(files.process)} ] && exit 0
+${launchHeader(run.mux, launch.session_id, files, PATH)}
 record null
-${Object.entries(env).map(([name, value]) => `export ${name}=${q(value)}`).join("\n")}
+${exportLines(env)}
 cd ${q(launch.cwd)} && pi ${pi.map(q).join(" ")}
 record $?
 echo '[pi exited]'
@@ -95,8 +122,8 @@ export async function launchStep(
 	if (!fs.statSync(launch.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`there is no folder ${launch.cwd}`);
 	const text = launchFile(run, launch, files, { agent_dir, PATH });
 
-	const old = readJson<StepProcess>(files.process);
-	if (old && isAlive(old) && (await mux.alive(old.handle))) {
+	const old = shellOf(files);
+	if (old && (await mux.alive(old.handle))) {
 		if (old.session_id === launch.session_id && old.exit_code === null) return old.handle;
 		await mux.close(old.handle);
 	}
@@ -109,9 +136,50 @@ export async function launchStep(
 	} catch (e) {
 		// The multiplexer can be late with its answer and open the window all the same.
 		await new Promise((resolve) => setTimeout(resolve, wait_ms));
-		const late = readJson<StepProcess>(files.process);
-		if (late && isAlive(late)) return late.handle;
+		const late = shellOf(files);
+		if (late) return late.handle;
 		fs.rmSync(files.launch, { force: true }); // a tab that appears later still runs nothing
 		throw e;
+	}
+}
+
+const CARRIED = ["PI_CODING_AGENT_DIR", "SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS"];
+
+/** What a new tab does not get from us: it starts with the login shell's environment. */
+export function carriedEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+	return Object.fromEntries(CARRIED.flatMap((name) => (env[name] ? [[name, env[name]]] : [])));
+}
+
+/** Its pi runs in an open window. Null: the launch file has not written its record yet. */
+export async function sessionRuns(files: StepDir, mux: Multiplexer): Promise<boolean | null> {
+	if (!readIntact<StepProcess>(files.process)) return null;
+	const record = shellOf(files);
+	return record !== null && record.exit_code === null && (await mux.alive(record.handle));
+}
+
+/** Closes the step's window and returns when its pi is gone; ends that pi by its id after `wait_ms`. */
+export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
+	const record = shellOf(files);
+	if (!record) return; // a tmux id can be another window by now
+	const children = await childrenOf(record.pid); // asked now: without its shell a process has another parent
+	await mux.close(record.handle);
+	const limit = Date.now() + wait_ms;
+	const running = () => children.filter((pid) => isAlive({ pid, boot_id: record.boot_id }));
+	for (let left = running(); left.length; left = running()) {
+		if (Date.now() >= limit) left.forEach(endProcess);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
+}
+
+async function childrenOf(parent: number): Promise<number[]> {
+	const { stdout } = await defaultRun("pgrep", ["-P", `${parent}`], {});
+	return stdout.split("\n").filter(Boolean).map(Number);
+}
+
+function endProcess(pid: number): void {
+	try {
+		process.kill(pid, "SIGKILL");
+	} catch {
+		// it has ended by itself
 	}
 }

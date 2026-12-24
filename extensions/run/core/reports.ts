@@ -12,8 +12,9 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	step.report = report;
 	step.ended = at;
 	if (report.status === "stop" && report.stop?.in_spec) return stopRun(s, plan, report.stop, at);
+	if (report.status === "stop") return; // its plan or audit waits for a `stop_check`
 	if (audit) return takeAudit(s, audit, report);
-	if (!plan || report.status === "stop") return; // a stopped plan waits for a `stop_check`
+	if (!plan) return;
 	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
 	switch (step.kind) {
 		case "plan":
@@ -37,15 +38,14 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	}
 }
 
-/**
- * An audit counts as finished only when it says which gaps it found, and where they are written down.
- * A stop whose words are not in the spec does not finish it either.
- */
+/** An audit that did not finish is repeated once; after that it is incomplete. */
+export function leaveUnfinished(audit: Audit): void {
+	audit.incomplete = audit.steps.length > 1;
+}
+
+/** An audit counts as finished only when it says which gaps it found, and where they are written down. */
 function takeAudit(s: RunState, audit: Audit, { status, audit_file, gaps }: StepReport): void {
-	if (status !== "done" || !audit_file || !gaps) {
-		audit.incomplete = audit.steps.length > 1;
-		return;
-	}
+	if (status !== "done" || !audit_file || !gaps) return leaveUnfinished(audit);
 	Object.assign(audit, { file: audit_file, gaps });
 	if (!gaps.length || audit.g >= MAX_AUDITS) return;
 	audit.gap_plan = Math.max(...s.plans.map((p) => p.n)) + 1;

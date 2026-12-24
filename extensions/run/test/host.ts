@@ -29,7 +29,7 @@ function deepFreeze<T>(value: T): T {
 	return value;
 }
 
-const decisionName = (d: Decision) => ("plan" in d ? `${d.kind} p${d.plan}` : d.kind);
+const decisionName = (d: Decision) => ("plan" in d && d.plan !== null ? `${d.kind} p${d.plan}` : d.kind);
 
 function nameOf(action: Action): string {
 	switch (action.do) {

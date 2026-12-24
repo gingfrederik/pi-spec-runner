@@ -155,6 +155,9 @@ test("the wrong kind of answer and a blank text are refused", () => {
 	const { state } = new Host({ plans: [draft("a")] });
 	assert.match(answerProblems(state, { kind: "setup" }, { kind: "finish", opening: "x" }, SPEC).join(), /open decision is setup/);
 	assert.equal(answerProblems(state, { kind: "finish" }, { kind: "finish", opening: " " }, SPEC).length, 1);
+	const lines = (n: number) => answerProblems(state, { kind: "finish" }, { kind: "finish", opening: "x\n".repeat(n) }, SPEC).join();
+	assert.equal(lines(5), "");
+	assert.match(lines(6), /at most 5 lines/);
 	assert.equal(answerProblems(state, { kind: "stop_check", plan: 1 }, { kind: "stop_check", met: false, evidence: "" }, SPEC).length, 1);
 	assert.equal(answerProblems(state, { kind: "compare", plan: 1, run: 1, check: "t" }, { kind: "compare", new_reason: true, why: "" }, SPEC).length, 1);
 	assert.equal(answerProblems(state, { kind: "answer", question: "q" }, { kind: "answer", text: "", choices: [] }, SPEC).length, 1);

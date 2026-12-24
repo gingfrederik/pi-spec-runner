@@ -25,7 +25,7 @@ export type Decision =
 	| { kind: "setup" }
 	| { kind: "split" }
 	| { kind: "answer"; question: string } // question: its id
-	| { kind: "stop_check"; plan: number }
+	| { kind: "stop_check"; plan: number | null } // null: what the last audit's step stopped for
 	| { kind: "compare"; plan: number; run: number; check: string } // run: length of check_runs
 	| { kind: "revise"; plan: number } // plan: the one that merged
 	| { kind: "finish" };
@@ -45,7 +45,7 @@ export type Answer =
 	| { kind: "answer"; text: string; choices: Choice[] }
 	| { kind: "compare"; new_reason: boolean; why: string }
 	| { kind: "stop_check"; met: boolean; evidence: string }
-	| { kind: "finish"; opening: string };
+	| { kind: "finish"; opening: string; labels?: Record<string, string> }; // labels: the report's own words in the owner's language
 
 /** How a turn ended that brought no answer. */
 export type TurnEnding = "no_call" | "outage" | "other" | "restart";
@@ -69,4 +69,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "decided"; decision: Decision; answer: Answer }
 	| { type: "fell_back"; decision: Decision }
 	| { type: "report_written" }
+	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[] } // the owner said it during the run
+	| { type: "warned"; text: string } // the owner has to read it in the report
+	| { type: "reopening"; step: string; counts: boolean; why: string } // its session is about to be opened again
 );

@@ -1,0 +1,559 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { apply } from "../core/apply.ts";
+import { dueDecisions } from "../core/decisions.ts";
+import { newPlan, stepOf } from "../core/plans.ts";
+import type { Answer, RunEvent } from "../core/protocol.ts";
+import type { Check, RunState, Setup, StepReport } from "../core/state.ts";
+import { type HostOptions, RunHost } from "../host/host.ts";
+import { loadState, readJson, writeJson } from "../io/dir.ts";
+import type { StepProcess } from "../io/launch.ts";
+import { bootId, isAlive } from "../io/lease.ts";
+import type { StepState } from "../step/session.ts";
+import type { QuestionFile } from "../step/wait.ts";
+import { blockers, draft } from "./host.ts";
+import { aDraft, git, makeTmp, type T, write } from "./repo.ts";
+import { atEnd, isOpen, Sim, simRun, until } from "./sim.ts";
+
+const MIN = 60_000, HOUR = 60 * MIN;
+const TICK = 30;
+const ticks = (n: number) => new Promise((resolve) => setTimeout(resolve, n * TICK));
+
+/** A run with a host that has not started, and a clock that the test moves. */
+function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = {}) {
+	const s = simRun(t, x);
+	const sim = new Sim(t, s.dir);
+	const clock = { ahead: 0, asked: 0 };
+	const [shown, recorded]: [string[], RunEvent[]] = [[], []];
+	const host = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model: { ask() {}, abort() {}, busy: () => false },
+		show: (text) => shown.push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
+		recorded: (event) => recorded.push(event), other_run_active: async () => false, ...options,
+	});
+	atEnd(t, () => host.stop());
+	const file = (step: string, name: "process" | "state" | "report") => s.dir.step(step)[name];
+	return {
+		...s, sim, clock, shown, recorded, host,
+		/** The host sees each minute, or it would take them for a sleep. */
+		async minutes(n: number) {
+			for (let i = 0; i < n; i++) {
+				const { asked } = clock;
+				clock.ahead += MIN;
+				await until(() => clock.asked > asked, "a look at the clock");
+			}
+		},
+		step: (name: string) => stepOf(host.state, name)?.step,
+		pid: (step: string) => readJson<StepProcess>(file(step, "process"))!.pid,
+		report: (step: string) => readJson<StepReport>(file(step, "report")),
+		/** Its step says so itself, and its pi goes on for `ms`. */
+		say(step: string, x: Partial<StepReport> = {}, ms = 0) {
+			writeJson(file(step, "report"), { ...aDraft(x), step });
+			const end = () => writeJson(file(step, "process"), { ...readJson<StepProcess>(file(step, "process")), exit_code: 0 });
+			if (!ms) return end();
+			const timer = setTimeout(end, ms);
+			atEnd(t, () => clearTimeout(timer));
+		},
+		log: (): RunEvent[] => fs.readFileSync(s.dir.events, "utf8").trim().split("\n").map((line) => JSON.parse(line)),
+		/** How many windows the step has had. When its plan ends the run goes on, and opens windows of other steps. */
+		openings: (step: string) => sim.opened.filter((name) => name === step).length,
+	};
+}
+
+const withChecks = (...commands: string[]): Setup => ({
+	install_command: null, env: {}, lane_env: [{}], pi_flags: [],
+	checks: commands.map((command, i): Check => ({ name: `c${i}`, source: "AGENTS.md", command, paths: [], fresh: false, timeout_min: 1 })),
+});
+
+test("a plan goes from its worktree to its merge", async (t) => {
+	const s = setUp(t);
+	s.host.start();
+	await until(() => s.host.state.audits[0]?.gaps?.length === 0, "the audit's report");
+	assert.deepEqual(s.sim.opened, ["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	assert.equal(git(s.repo, "log", "--merges", "--format=%s", "demo"), "Merge plan 1: a");
+	assert.equal(git(s.repo, "show", "demo:p1-execute.txt"), "1");
+	const [plan] = s.host.state.plans;
+	assert.deepEqual([plan.status, plan.plan_path], ["merged", s.dir.plan(1)]);
+	assert.equal(fs.readFileSync(s.dir.plan(1), "utf8"), "# p1-plan\n");
+	assert.match(fs.readFileSync(s.dir.step("p1-execute").launch, "utf8"), /\/plans\/1\.md/);
+	assert.equal(s.sim.windows.size, 0);
+	assert.deepEqual([s.log(), s.shown], [s.recorded, []]);
+	assert.deepEqual(s.log().reduce(apply, s.run), loadState(s.dir));
+	assert.deepEqual(s.host.state, loadState(s.dir));
+});
+
+test("a fix gets the findings in a file, and a sync is told what merged", async (t) => {
+	const two = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
+	const s = setUp(t, { plans: two, setup: { ...withChecks(), lane_env: [{}, {}] } }, { env: { SIM: "yes" }, flags: ["--sim"] });
+	const both = () => ["p1-plan", "p2-plan"].every((step) => s.sim.opened.includes(step));
+	s.sim.play = (step) => (step === "p1-review1" ? blockers(0, 1) : step === "p2-execute" ? "silent" : {});
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the first merge");
+	assert.ok(both());
+	assert.match(fs.readFileSync(path.join(s.dir.step("p1-review1").root, "findings.md"), "utf8"), /## F1[\s\S]*f0/);
+	s.say("p2-execute");
+	await until(() => s.host.state.plans[1].status === "merged", "the second merge");
+	assert.ok(s.sim.opened.includes("p2-sync"));
+	const launch = fs.readFileSync(s.dir.step("p2-sync").launch, "utf8");
+	assert.match(launch, /these plans merged:\n- plan 1 `a`: did p1-execute/);
+	assert.match(launch, /export SIM='yes'\n[\s\S]*'--sim'/);
+});
+
+test("a second plan waits when nobody can say whether another run is active", async (t) => {
+	let asked = 0;
+	const other_run_active = async () => {
+		asked++;
+		throw new Error("no pgrep");
+	};
+	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
+	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, { other_run_active });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle && asked > 5, "a look at the other runs");
+	assert.deepEqual([s.sim.opened, s.host.state.plans[1].status], [["p1-plan"], "pending"]);
+});
+
+test("a question reaches the state, and its answer reaches the file with its other fields", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step) => (step === "p1-execute" ? "silent" : {});
+	s.host.start();
+	await until(() => s.sim.opened.includes("p1-execute"), "the step");
+	write(s.dir.questions, { "torn.json": "{" });
+	const id = "p1-execute-q1";
+	const question: QuestionFile = { id, step: "p1-execute", text: "A or B?", asked: "2026-01-01T00:00:00Z", answer: null };
+	writeJson(s.dir.question(id), question);
+	await until(() => s.host.state.questions[0]?.text === "A or B?", "the question in the state");
+	s.host["send"]({ type: "decided", decision: { kind: "answer", question: id }, answer: { kind: "answer", text: "B", choices: [] } });
+	await until(() => s.host.state.questions[0].delivered, "the answer's delivery");
+	assert.deepEqual(readJson(s.dir.question(id)), { ...question, answer: "B" });
+	assert.equal(s.recorded.filter((e) => e.type === "asked").length, 1);
+	assert.deepEqual([s.shown.length, /torn\.json is not JSON/.test(s.shown[0])], [1, true]);
+});
+
+test("a question and a report are found long before the timer", async (t) => {
+	const s = setUp(t, {}, { tick_ms: HOUR });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	await ticks(10); // no look is due any more
+	const id = "p1-plan-q1";
+	const question: QuestionFile = { id, step: "p1-plan", text: "A or B?", asked: "2026-01-01T00:00:00Z", answer: null };
+	writeJson(s.dir.question(id), question);
+	await until(() => s.host.state.questions.length > 0, "the question in the state", 5000);
+	await ticks(10);
+	s.say("p1-plan", { status: "blocked" });
+	await until(() => s.host.state.plans[0].status === "blocked", "the report in the state", 5000);
+});
+
+test("a step whose pi is gone is opened again twice, then it is failed", async (t) => {
+	const s = setUp(t);
+	const launches: string[] = [];
+	const paused = path.join(s.agent_dir, "state/spec-runner-paused");
+	s.sim.onOpen = (step) => {
+		if (step !== "p1-plan") return;
+		launches.push(fs.readFileSync(s.dir.step(step).launch, "utf8"));
+		assert.ok(!fs.existsSync(path.join(paused, s.step(step)!.session_id)), "auto-resume's file is from the last time");
+		write(paused, { [s.step(step)!.session_id]: "" });
+	};
+	s.sim.play = () => "gone";
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	assert.equal(s.openings("p1-plan"), 3);
+	const { session_id } = s.step("p1-plan")!;
+	assert.ok(launches.every((text) => text.includes(`'--session-id' '${session_id}'`)));
+	assert.deepEqual(launches.map((text) => text.includes("Your session was closed (its process is gone)")), [false, true, true]);
+	const report = s.report("p1-plan")!;
+	assert.deepEqual([report.status, report.notes], ["failed", "the pane of p1-plan"]);
+	assert.match(report.summary, /its process is gone, after 2 reopenings/);
+	assert.ok(!isOpen(s.sim, "p1-plan"));
+});
+
+test("a quiet step is closed, and opened only when its pi has ended", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	let first = 0;
+	const lived: boolean[] = [];
+	s.sim.onOpen = () => {
+		if (first) lived.push(isAlive({ pid: first, boot_id: bootId() }));
+		else first = s.pid("p1-plan");
+	};
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	await s.minutes(31);
+	await until(() => s.sim.opened.length === 2, "the second window");
+	assert.deepEqual([lived, s.step("p1-plan")!.reopened], [[false], 1]);
+});
+
+test("a step whose subagents work in a folder that the setup names is not quiet", async (t) => {
+	const tmp = makeTmp(t);
+	const s = setUp(t, { setup: { ...withChecks(), env: { TMPDIR: "/not/there" }, lane_env: [{ TMPDIR: tmp }] } });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	const status = { state: "running", pid: process.pid, bootId: bootId(), sessionId: s.step("p1-plan")!.session_id };
+	write(tmp, { "pi-subagents-uid-1/async-subagent-runs/r1/status.json": JSON.stringify(status) });
+	await s.minutes(40);
+	await ticks(5);
+	assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened], [["p1-plan"], 0]);
+});
+
+for (const [name, tick_ms, sleep] of [
+	["between two looks", TICK, (s, night) => night()],
+	["and a file wakes the host before its timer", 200, (s, night) => (night(), s.host.wake())],
+	["while the host looks at the step", TICK, (s, night) => {
+		const alive = s.sim.alive.bind(s.sim);
+		s.sim.alive = async (handle) => {
+			s.sim.alive = alive;
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			night();
+			return alive(handle);
+		};
+	}],
+] as [string, number, (s: ReturnType<typeof setUp>, night: () => void) => void][])
+	test(`a night of sleep reopens nothing: ${name}`, async (t) => {
+		const s = setUp(t, {}, { tick_ms });
+		s.sim.play = () => "silent";
+		s.host.start();
+		await until(() => !!s.step("p1-plan")?.handle, "the window");
+		await ticks(3);
+		const alive = s.sim.alive.bind(s.sim);
+		let looks = 0; // since the night, once it has come
+		s.sim.alive = (handle) => (looks++, alive(handle));
+		sleep(s, () => void ([s.clock.ahead, looks] = [9 * HOUR, 0]));
+		// Not a fixed time: each look waits for `ps`, which is slow on a busy computer. The sixth begins when five have ended.
+		await until(() => s.clock.ahead > 0 && looks > 5, "five looks after the night");
+		assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened, s.sim.windows.size], [["p1-plan"], 0, 1]);
+	});
+
+for (const [name, closes] of [["reopened", 1], ["given up", 3]] as const)
+	test(`a report that comes while the step is ${name} counts`, async (t) => {
+		const s = setUp(t);
+		s.sim.play = (step) => (step === "p1-execute" ? "gone" : {});
+		const close = s.sim.close.bind(s.sim);
+		let closed = 0;
+		s.sim.close = async (handle) => {
+			if (s.sim.windows.get(handle)?.step === "p1-execute" && ++closed === closes) s.say("p1-execute", { summary: "just in time" });
+			await close(handle);
+		};
+		s.host.start();
+		await until(() => s.sim.opened.includes("p1-review1"), "the step after it");
+		const { report, reopened } = s.step("p1-execute")!;
+		assert.deepEqual([report?.summary, reopened, closed], ["just in time", closes === 1 ? 1 : 2, closes]);
+	});
+
+test("a step's window is closed when its pi has ended by itself", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step) => (step === "p1-execute" ? "silent" : {});
+	const codes: (number | null)[] = [];
+	const close = s.sim.close.bind(s.sim);
+	s.sim.close = async (handle) => {
+		codes.push(readJson<StepProcess>(s.dir.step(s.sim.windows.get(handle)!.step).process)!.exit_code);
+		await close(handle);
+	};
+	s.host.start();
+	await until(() => !!s.step("p1-execute")?.handle, "the step");
+	s.say("p1-execute", {}, 200);
+	await until(() => s.sim.opened.includes("p1-review1"), "the step after it");
+	assert.deepEqual(codes.slice(0, 2), [0, 0]);
+});
+
+test("a window that does not close when its pi has ended holds up nothing", async (t) => {
+	const s = setUp(t);
+	const close = s.sim.close.bind(s.sim);
+	s.sim.close = async (handle) => {
+		if (s.sim.windows.get(handle)?.step !== "p1-plan") return close(handle);
+		throw new Error(`window ${handle} stays open`);
+	};
+	s.host.start();
+	await until(() => s.sim.opened.includes("p1-execute"), "the next step");
+	assert.deepEqual([s.host.state.warnings.length, s.shown], [1, s.host.state.warnings]);
+	assert.match(s.shown[0], /p1-plan.*@1 stays open/);
+	s.sim.close = close;
+});
+
+test("a step whose window does not open is failed the second time", async (t) => {
+	const s = setUp(t);
+	s.sim.open = async () => {
+		throw new Error("no server");
+	};
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	const failed = s.recorded.filter((e) => e.type === "launch_failed" && e.step === "p1-plan");
+	assert.deepEqual(failed.map((e) => e.type === "launch_failed" && e.reason), ["no server", "no server"]);
+});
+
+test("a planner whose plan file is gone blocks its plan", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => ({ plan_path: path.join(s.repo, "gone.md") });
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	assert.match(s.host.state.plans[0].why!.reason, /names no plan file/);
+});
+
+const skip = process.getuid?.() === 0 && "root writes everywhere";
+test("an event that cannot be saved is saved later, and nothing starts before", { skip }, async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step) => (step === "p1-plan" ? {} : "silent");
+	s.host.start();
+	await until(() => !!s.step("p1-execute")?.handle, "the step");
+	fs.chmodSync(s.dir.root, 0o500);
+	atEnd(t, () => fs.chmodSync(s.dir.root, 0o700));
+	s.say("p1-execute");
+	await until(() => s.shown.length > 0, "a word about it");
+	await ticks(10);
+	assert.deepEqual([s.sim.opened, s.step("p1-execute")!.report], [["p1-plan", "p1-execute"], null]);
+	assert.equal(s.shown.length, 1);
+	assert.match(s.shown[0], /EACCES/);
+	fs.chmodSync(s.dir.root, 0o700);
+	await until(() => s.sim.opened.includes("p1-review1"), "the next step");
+	assert.equal(s.log().filter((e) => e.type === "reported" && e.step === "p1-execute").length, 1);
+	assert.deepEqual([s.sim.opened.length, s.recorded.filter((e) => e.type === "reported").length], [3, 2]);
+});
+
+test("a step that waited for room on the disk is as old as its window", { skip }, async (t) => {
+	const s = setUp(t, {}, {
+		recorded: (event) => {
+			if (event.type === "reported" && event.step === "p1-plan") fs.chmodSync(s.dir.root, 0o500);
+		},
+	});
+	atEnd(t, () => fs.chmodSync(s.dir.root, 0o700));
+	s.sim.play = (step) => (step === "p1-execute" ? "silent" : {});
+	s.host.start();
+	await until(() => s.shown.length > 0, "a word about it");
+	await s.minutes(40);
+	assert.deepEqual(s.sim.opened, ["p1-plan"]);
+	fs.chmodSync(s.dir.root, 0o700);
+	await until(() => !!s.step("p1-execute")?.handle, "the step");
+	await ticks(10);
+	assert.deepEqual([s.sim.opened, s.step("p1-execute")!.reopened], [["p1-plan", "p1-execute"], 0]);
+	assert.deepEqual(s.log().reduce(apply, s.run), loadState(s.dir));
+});
+
+test("a reopening that could not be saved is thought over again", { skip }, async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	fs.chmodSync(s.dir.root, 0o500);
+	atEnd(t, () => fs.chmodSync(s.dir.root, 0o700));
+	await s.minutes(31);
+	await until(() => s.shown.length > 0, "a word about it");
+	const { asked } = s.clock;
+	await ticks(10);
+	assert.ok(s.clock.asked - asked < 60, `one try for each tick, not ${s.clock.asked - asked} looks at the clock`);
+	const { state } = s.dir.step("p1-plan");
+	writeJson(state, { ...readJson<StepState>(state), at: new Date(Date.now() + s.clock.ahead).toISOString() }); // it goes on working
+	await ticks(3); // a look that saw it quiet ends
+	fs.chmodSync(s.dir.root, 0o700);
+	await ticks(10);
+	assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened], [["p1-plan"], 0]);
+	assert.deepEqual(s.log().reduce(apply, s.run), loadState(s.dir));
+});
+
+test("a state file that is no JSON counts as missing", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "gone";
+	s.sim.onOpen = (step) => fs.writeFileSync(s.dir.step(step).state, "");
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	assert.deepEqual([s.openings("p1-plan"), s.report("p1-plan")!.status, s.shown], [3, "failed", []]);
+});
+
+test("a process file that is no JSON counts as no record", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step, time) => (step === "p1-plan" && time === 1 ? "silent" : {});
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	fs.writeFileSync(s.dir.step("p1-plan").process, "");
+	await s.minutes(3);
+	await until(() => s.sim.opened.includes("p1-execute"), "the next step");
+	assert.deepEqual([s.sim.opened.slice(0, 3), s.step("p1-plan")!.reopened, s.shown], [["p1-plan", "p1-plan", "p1-execute"], 1, []]);
+});
+
+for (const refused_stop of [null, { words: "too dear", evidence: "it costs 250" }])
+	test(`a report that is no JSON is a ${refused_stop ? "stop to look at, when one was refused" : "failed one"}`, async (t) => {
+		const s = setUp(t);
+		s.sim.play = () => "silent";
+		s.host.start();
+		await until(() => !!s.step("p1-plan")?.handle, "the window");
+		const files = s.dir.step("p1-plan");
+		writeJson(files.state, { ...readJson<StepState>(files.state), refused_stop });
+		s.say("p1-plan");
+		fs.writeFileSync(files.report, "{ torn");
+		await until(() => s.step("p1-plan")!.report !== null, "the end of the step");
+		const { status, summary, stop } = s.step("p1-plan")!.report!;
+		assert.deepEqual([status, stop], refused_stop ? ["stop", { ...refused_stop, in_spec: false }] : ["failed", undefined]);
+		assert.match(summary, /report\.json is not JSON/);
+		assert.equal(fs.readFileSync(`${files.report}.bad`, "utf8"), "{ torn");
+	});
+
+test("an answer reaches its step also when the question's file is no JSON any more", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	const question: QuestionFile = { id: "p1-plan-q1", step: "p1-plan", text: "A or B?", asked: "2026-01-01T00:00:00Z", answer: null };
+	const file = s.dir.question(question.id);
+	writeJson(file, question);
+	await until(() => s.host.state.questions.length > 0, "the question in the state");
+	fs.writeFileSync(file, "");
+	const answer: Answer = { kind: "answer", text: "B", choices: [] };
+	s.host["send"]({ type: "decided", decision: { kind: "answer", question: question.id }, answer });
+	await until(() => s.host.state.questions[0].delivered, "the answer's delivery");
+	assert.deepEqual(readJson(file), { ...question, asked: s.host.state.questions[0].asked, answer: "B" });
+});
+
+test("a wake that came while a look failed is not lost", { skip }, async (t) => {
+	let looks = 0;
+	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
+	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, {
+		tick_ms: HOUR,
+		other_run_active: async () => {
+			if (!fs.existsSync(s.dir.question("p1-plan-q1"))) return true;
+			if (looks++) fs.chmodSync(s.dir.questions, 0o700);
+			else s.host.wake();
+			await ticks(3);
+			return true;
+		},
+	});
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	await ticks(5); // nothing is under way now
+	atEnd(t, () => fs.chmodSync(s.dir.questions, 0o700));
+	s.host["watchers"].splice(0).forEach((watcher) => watcher.close()); // only the wake counts here
+	writeJson(s.dir.question("p1-plan-q1"), { id: "p1-plan-q1", step: "p1-plan", text: "?", asked: "", answer: null });
+	fs.chmodSync(s.dir.questions, 0o500);
+	s.host["send"]({ type: "asked", id: "p1-plan-q1", step: "p1-plan", text: "?" });
+	s.host["send"]({
+		type: "decided", decision: { kind: "answer", question: "p1-plan-q1" }, answer: { kind: "answer", text: "B", choices: [] },
+	});
+	s.host.wake();
+	await until(() => s.host.state.questions[0].delivered, "a second look", 5000);
+	assert.match(s.shown.join(), /EACCES/);
+});
+
+test("a given-up step with a refused stop is a stop to look at", async (t) => {
+	const s = setUp(t);
+	const refused_stop = { words: "too dear", evidence: "it costs 250" };
+	s.sim.play = () => "gone";
+	s.sim.onOpen = (step) => {
+		const { state } = s.dir.step(step);
+		writeJson(state, { ...readJson<StepState>(state), refused_stop });
+	};
+	s.host.start();
+	await until(() => dueDecisions(s.host.state).length > 0, "a decision");
+	assert.deepEqual(dueDecisions(s.host.state), [{ kind: "stop_check", plan: 1 }]);
+	assert.deepEqual(s.report("p1-plan")!.stop, { ...refused_stop, in_spec: false });
+});
+
+test("a plan that git was still starting is tried again", async (t) => {
+	const start = { do: "start_plan", plan: 1, lane: 0 } as const;
+	const plan = { ...newPlan(1, "split", draft("a")), status: "running" as const, lane: 0 };
+	const s = setUp(t, { plans: [plan], doing: [{ work: start, since: "2026-01-01T00:00:00Z" }] }, { retry_ms: 100 });
+	const folder = path.join(s.repo, ".worktrees/demo-1-a");
+	write(folder, { "a.txt": "" });
+	setTimeout(() => fs.rmSync(folder, { recursive: true }), 150);
+	s.host.start();
+	await until(() => s.sim.opened.length > 0, "the plan's first step");
+	assert.ok(!s.recorded.some((e) => e.type === "start_failed"));
+});
+
+test("a plan that the host before had begun is tried again at most five times", async (t) => {
+	const start = { do: "start_plan", plan: 1, lane: 0 } as const;
+	const plan = { ...newPlan(1, "split", draft("a")), status: "running" as const, lane: 0 };
+	const s = setUp(t, { plans: [plan], doing: [{ work: start, since: "2026-01-01T00:00:00Z" }] }, { retry_ms: 1 });
+	write(s.repo, { ".worktrees/demo-1-a/a.txt": "" });
+	const workOn = s.host["workOn"].bind(s.host);
+	let tries = 0;
+	s.host["workOn"] = (work) => {
+		if (work.do === "start_plan") tries++;
+		return workOn(work);
+	};
+	s.host.start();
+	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
+	assert.deepEqual([tries, s.host.state.plans[0].status], [6, "blocked"]);
+});
+
+test("a plan that this host starts is not tried again", async (t) => {
+	const s = setUp(t, {}, { retry_ms: 1 });
+	write(s.repo, { ".worktrees/demo-1-a/a.txt": "" });
+	s.host.start();
+	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
+	assert.equal(s.host.state.plans[0].status, "blocked");
+});
+
+const halted = (status: "blocked" | "merged", findings: null | []): Partial<RunState> => ({
+	plans: [{ ...newPlan(1, "split", draft("a")), status, findings: findings as [], why: { by: "step", reason: "it broke" } }],
+	halt: { why: "stop_point", plan: 1, words: "too dear", evidence: "250", at: "2026-01-01T00:00:00Z" },
+	opening: { text: "Look at plan 1." },
+});
+for (const [status, says] of [["blocked", /Result: halted[\s\S]*it broke/], ["merged", /could not be composed/]] as const)
+	test(`a report that cannot be composed is written all the same, for a ${status} plan`, async (t) => {
+		const s = setUp(t, halted(status, null));
+		s.host.start();
+		await until(() => s.host.state.ended !== null, "the end");
+		const text = fs.readFileSync(s.dir.report, "utf8");
+		assert.match(text, says);
+		assert.ok(text.includes(s.dir.state) && /null/.test(text), text);
+		assert.deepEqual(s.shown, [text]);
+	});
+
+test("the end of the run is told, and nothing runs after it", async (t) => {
+	const s = setUp(t, { opening: { text: "Look at a.txt." } });
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the end");
+	const text = fs.readFileSync(s.dir.report, "utf8");
+	assert.deepEqual(s.shown, [text]);
+	assert.match(text, /^# demo: complete\n/);
+	assert.ok(text.includes("Look at a.txt.") && text.includes(git(s.repo, "rev-parse", "demo")) && text.includes("p1-execute.txt"));
+	assert.deepEqual([s.host.state.doing, s.sim.windows.size], [[], 0]);
+	await ticks(2);
+	const { asked } = s.clock;
+	s.host.wake();
+	await ticks(5);
+	assert.equal(s.clock.asked, asked);
+});
+
+test("a stopped host records nothing more", async (t) => {
+	const s = setUp(t, { setup: withChecks("echo $$ > pid.tmp; mv pid.tmp pid; sleep 60") });
+	s.host.start();
+	const file = path.join(s.repo, ".worktrees/demo-1-a/pid");
+	await until(() => fs.existsSync(file), "the check");
+	const pid = Number(fs.readFileSync(file, "utf8"));
+	const lines = s.log().length;
+	await s.host.stop();
+	assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+	await ticks(5);
+	assert.equal(s.log().length, lines);
+	assert.deepEqual([s.sim.opened, s.shown, s.host.state.doing.length], [[], [], 1]);
+});
+
+test("a host that is stopped while a window opens leaves it to the next one", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step) => (step === "p1-execute" ? "silent" : {});
+	s.sim.onOpen = (step) => void (step === "p1-execute" && s.host.stop());
+	s.host.start();
+	await until(() => s.sim.opened.includes("p1-execute"), "the window");
+	await s.host.stop();
+	assert.equal(loadState(s.dir)!.plans[0].steps[1].handle, null);
+	const pause = path.join(s.agent_dir, "state/spec-runner-paused");
+	const { session_id } = s.step("p1-execute")!;
+	write(pause, { [session_id]: "" }); // its session has hit a limit meanwhile, and auto-resume will continue it
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {}, tick_ms: TICK,
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await until(() => next.state.plans[0].steps[1].handle !== null, "the takeover");
+	assert.deepEqual([next.state.plans[0].steps[1].handle, s.sim.opened.length], ["@2", 2]);
+	assert.ok(fs.existsSync(path.join(pause, session_id)));
+});
+
+test("a host needs a run", (t) => {
+	const s = setUp(t);
+	fs.rmSync(s.dir.state);
+	const options = { root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {} };
+	assert.throws(() => new RunHost(options), /there is no run in/);
+});

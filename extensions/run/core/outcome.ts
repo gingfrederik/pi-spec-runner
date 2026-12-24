@@ -54,24 +54,33 @@ function openFindings({ plans }: RunState): OpenItem[] {
 		.flatMap((p) => p.findings.filter((f) => p.unresolved_blocking.includes(f.id)).map((f) => ({ kind: "finding", plan: p.n, text: f.text })));
 }
 
+export type LastResult = {
+	plan: number | null; // the plan whose merge it was; null: the baseline, or no run at all
+	result: CheckResult | null; // null: it did not run
+};
+
 /**
- * Red the last time it ran: in the baseline, or before a merge. Also when the baseline was red for
- * the same reason. A check of the setup that never ran counts as red, and so does one without `paths`
- * that the last merge has no result of: it has to run before every merge.
+ * What each check did the last time: in the baseline, or before a merge. A check without `paths` has
+ * to run before every merge, so the last merge decides about it, also when it has no result of it.
  */
-function redChecks({ setup, baseline, plans }: RunState): OpenItem[] {
-	const last = new Map<string, { plan: number | null; ok: boolean }>();
+export function lastResults({ setup, baseline, plans }: RunState): Map<string, LastResult> {
 	const checks = setup?.checks ?? [];
-	for (const { name } of checks) last.set(name, { plan: null, ok: false });
+	const last = new Map<string, LastResult>(checks.map(({ name }) => [name, { plan: null, result: null }]));
 	const take = (plan: number | null, results: CheckResult[]) => {
-		for (const { check, ok } of results) last.set(check, { plan, ok });
+		for (const result of results) last.set(result.check, { plan, result });
 	};
 	take(null, baseline?.results ?? []);
 	const when = (at: string | undefined) => Date.parse(at ?? "");
 	const merged = plans.filter((p) => p.merged).sort((a, b) => when(a.merged?.at) - when(b.merged?.at));
 	for (const plan of merged) {
-		for (const { name, paths } of checks) if (!paths.length) last.set(name, { plan: plan.n, ok: false });
+		for (const { name, paths } of checks) if (!paths.length) last.set(name, { plan: plan.n, result: null });
 		take(plan.n, plan.check_runs.at(-1)?.results ?? []);
 	}
-	return [...last].filter(([, { ok }]) => !ok).map(([check, { plan }]) => ({ kind: "check", plan, text: check }));
+	return last;
+}
+
+/** Red the last time, also when the baseline was red for the same reason. A check that did not run counts as red. */
+function redChecks(state: RunState): OpenItem[] {
+	const red = [...lastResults(state)].filter(([, { result }]) => !result?.ok);
+	return red.map(([check, { plan }]) => ({ kind: "check", plan, text: check }));
 }

@@ -1,0 +1,286 @@
+/** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
+import fs from "node:fs";
+import { MAX_REMINDERS } from "../core/decisions.ts";
+import { fenced, oneLine } from "../core/markdown.ts";
+import { type OpenItem, outcome } from "../core/outcome.ts";
+import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import type { Decision } from "../core/protocol.ts";
+import { cut, isEnglish, LABELS } from "../core/report.ts";
+import type { Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
+import type { RunDir } from "../io/dir.ts";
+import { contractText } from "../io/launch.ts";
+import { bullets, disposition, planName } from "./prompts.ts";
+
+type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
+
+const ORCHESTRATOR = new URL("../text/orchestrator.md", import.meta.url);
+
+const TOOLS: Record<Decision["kind"], string> = {
+	setup: "run_setup",
+	split: "run_plans",
+	answer: "run_answer",
+	stop_check: "run_stop_check",
+	compare: "run_compare",
+	revise: "run_plans",
+	finish: "run_finish",
+};
+
+/** The filled orchestrator.md. */
+export function orchestratorText(run: RunInfo, dir: RunDir): string {
+	const files = run.references.map(({ path, about }) => `\`${path}\`: ${about}`);
+	const references = files.length
+		? `The owner approved these files for this run. Read the ones that a decision touches.\n\n${bullets(files)}`
+		: "None.";
+	const notes = run.notes.length ? `\n\n${bullets(run.notes)}` : "None.";
+	const conversation = run.owner_session
+		? `\n\nThe conversation this run came from is in \`${run.owner_session}\`. Search it for one specific point when the spec and ` +
+			"the notes leave a question open. Never read it whole: such files can be huge."
+		: "";
+	const values = {
+		SLUG: run.slug, SPEC: dir.spec, LANGUAGE: run.language, REFERENCES: references, NOTES: notes, CONVERSATION: conversation,
+	};
+	return contractText(fs.readFileSync(ORCHESTRATOR, "utf8"), values, []);
+}
+
+export function askText(run: RunState, dir: RunDir, decision: Decision, reminder: number): string {
+	const reminded = reminder ? `Reminder ${reminder} of ${MAX_REMINDERS}: your last turn ended without this answer.\n` : "";
+	return `${reminded}Decision: ${decision.kind}. Answer with \`${TOOLS[decision.kind]}\`.\n\n${factsOf(run, dir, decision)}`;
+}
+
+function factsOf(run: RunState, dir: RunDir, decision: Decision): string {
+	switch (decision.kind) {
+		case "setup": return setupFacts(run);
+		case "split": return splitFacts(run, dir);
+		case "answer": return answerFacts(run, dir, decision);
+		case "stop_check": return stopFacts(run, decision);
+		case "compare": return compareFacts(run, decision);
+		case "revise": return reviseFacts(run, dir, decision);
+		case "finish": return finishFacts(run);
+	}
+}
+
+function setupFacts(run: RunState): string {
+	return [
+		"Settle what the sessions and checks of this repo need. Read the `AGENTS.md` / `CLAUDE.md` in the main checkout " +
+			`\`${run.main_checkout}\`, and \`package.json\` or its equivalent where they say nothing. Settle:`,
+		"- `install_command`, for example `npm ci`;",
+		"- `checks`: every check the repo requires before a merge, none of your own. `source` is the file that asks for it. A condition " +
+			"that paths can express becomes `paths`; any other is dropped and the check always runs. `fresh` when the repo says a result " +
+			"must not be reused. `timeout_min` 60 unless the repo says more;",
+		"- `env`: environment variables a rule in the repo's instructions needs in every session and check, usually `{}`;",
+		"- `pi_flags`: extra `pi` flags the repo requires for every step session, usually `[]`;",
+		"- `lane_env`, as follows.",
+		"",
+		"**Lanes.** `lane_env` holds one object per lane, at most 2, the first `{}`. Add a second lane only when the repo's instructions " +
+			"say that two plans may run at the same time. The second object holds the environment variables those instructions give for " +
+			"the second lane, `{}` when they give none. You never infer this yourself: instructions that do not say it mean one lane.",
+	].join("\n");
+}
+
+/** The rules of a split, in the old skill's words. */
+const SPLIT_RULES = [
+	"1. **Backbone.** Follow the spec's order of work; without one, group by area, foundation first.",
+	"2. **Mergeable.** Every plan ends with verification green and nothing half-wired. A stub is allowed where the spec allows it, or " +
+		"to keep code compiling when a later plan in this run replaces it; name that stub in both plans' scopes.",
+	"3. **Size.** About 8–15 TDD tasks, one executor session. Split only an area larger than that, by screen or module.",
+	"4. **Stop points.** A spec stop point ends a plan. A check that needs code changes goes into the next plan's scope instead. Quote " +
+		"the stop point's words from the spec in `stop_point`; you are asked about it right after the merge.",
+	"5. **Dependencies.** Give every plan a `depends_on`, so a blocked plan skips exactly its dependents.",
+	"6. **Owner-only work.** Work that the spec or the repo's instructions reserve for the owner never becomes a plan. The part of it a " +
+		"step can do stays in the plan; the rest goes to its `manual_checks`.",
+	"7. **Spec-wide chores.** Tests, cleanup, comments and docs go into the plans they touch.",
+];
+
+const SCOPE_RULE =
+	"A `scope` names the spec sections or requirement ids the plan covers, then only what the spec cannot say: each stub it leaves or " +
+	"replaces, its boundary with neighbouring plans, and its stop point. Never restate the spec; the planner reads the spec itself.";
+
+function splitFacts(run: RunState, dir: RunDir): string {
+	const lanes =
+		"This run has two lanes. Give every plan `paths`: the directories or files it will write, repo-relative, including generated " +
+		"files it regenerates; when unsure, the wider directory.";
+	const red = run.baseline!.results.filter((r) => !r.ok).map((r) => `\`${r.check}\``);
+	return [
+		`Split the spec \`${dir.spec}\` into the fewest plans these rules allow; every plan costs a full plan, execute and review ` +
+			"cycle. If the spec gives an example split, start from it; record any deviation and why.",
+		...SPLIT_RULES,
+		"",
+		SCOPE_RULE,
+		"",
+		"Give `plans` in their order: they are numbered from 1, and `depends_on` names those numbers.",
+		...(hasTwoLanes(run) ? ["", lanes] : []),
+		...(red.length ? ["", `Red before the run, in the baseline: ${red.join(", ")}.`] : []),
+	].join("\n");
+}
+
+const hasTwoLanes = (run: RunState) => (run.setup?.lane_env.length ?? 1) > 1;
+const statusLine = (plan: Plan) => `- ${planName(plan)}: ${plan.status}`;
+
+/** The report files of the plan's ended steps. */
+const reportFiles = (plan: Plan, dir: RunDir) => plan.steps.filter((s) => s.report).map((s) => `- \`${dir.step(s.name).report}\``);
+
+function answerFacts(run: RunState, dir: RunDir, { question }: DecisionOf<"answer">): string {
+	const { step, text } = run.questions.find((q) => q.id === question)!;
+	const { plan } = stepOf(run, step)!;
+	const about = plan ? `, of ${planName(plan)}` : "";
+	const scope = plan ? [`Scope of that plan: ${oneLine(plan.scope)}`] : [];
+	const file = plan?.plan_path ? [`Its plan file: \`${plan.plan_path}\``] : [];
+	const reports = plan ? reportFiles(plan, dir) : [];
+	return [
+		`Step \`${step}\`${about}, asks (question \`${question}\`):`,
+		fenced(text),
+		...scope,
+		...file,
+		...(reports.length ? ["The reports of its earlier steps:", ...reports] : []),
+		"",
+		"The plans of the run:",
+		...run.plans.map(statusLine),
+		"",
+		`Say in \`text\` what the step should do. Never grant a merge, a push, or a change to \`${run.main_branch}\`.`,
+	].join("\n");
+}
+
+function stopFacts(run: RunState, { plan: n }: DecisionOf<"stop_check">): string {
+	const plan = n === null ? null : planOf(run, n);
+	const stop = plan ? openStop(plan) : openAuditStop(run);
+	if (!stop) return mergedStopFacts(run, plan!);
+	const { step, words, evidence } = stop;
+	const about = plan ? `, of ${planName(plan)},` : "";
+	return [
+		`Step \`${step}\`${about} stopped. Is a stop point of the spec met?`,
+		words ? `The words it gave: “${oneLine(words)}”` : "It gave no words of a stop point.",
+		"Its evidence:",
+		fenced(evidence),
+		words
+			? "Its words are not in the spec. `met: true` when the spec has this stop point in other words and the evidence meets it."
+			: "`met: true` when the spec has a stop point that this evidence meets.",
+	].join("\n");
+}
+
+/** The stop point that ends a plan, after its merge. */
+function mergedStopFacts(run: RunState, plan: Plan): string {
+	return [
+		`The merged ${planName(plan)} ends at a stop point. Is it met?`,
+		`Its words: “${oneLine(plan.stop_point!)}”`,
+		`Merge commit: \`${plan.merged!.commit}\`.`,
+		`Check it read-only in \`${run.integration_worktree}\`.`,
+	].join("\n");
+}
+
+function compareFacts(run: RunState, { plan: n, run: at, check }: DecisionOf<"compare">): string {
+	const plan = planOf(run, n);
+	const { command } = run.setup!.checks.find((c) => c.name === check)!;
+	const logOf = (results: { check: string; log: string }[]) => results.find((r) => r.check === check)!.log;
+	return [
+		`The check \`${check}\` (\`${command}\`) is red for ${planName(plan)}, and it was red in the baseline before the run.`,
+		`- Log in the baseline: \`${logOf(run.baseline!.results)}\``,
+		`- Log now: \`${logOf(plan.check_runs[at - 1].results)}\``,
+		"Does it fail now for a reason it did not have in the baseline?",
+	].join("\n");
+}
+
+function reviseFacts(run: RunState, dir: RunDir, { plan: n }: DecisionOf<"revise">): string {
+	const merged = planOf(run, n);
+	const open = merged.findings
+		.filter((f) => f.answer?.result !== "fixed")
+		.map((f) => `- ${f.id} (${f.blocking ? "blocking" : "not blocking"}) — ${oneLine(f.text)} — ${disposition(f)}`);
+	return [
+		`The merged ${planName(merged)}, as \`${merged.merged!.commit}\`. Its scope: ${oneLine(merged.scope)}`,
+		"Read the reports of its steps for deferred items and deviations:",
+		...reportFiles(merged, dir),
+		...(open.length ? ["", "Findings of it that were not fixed:", ...open] : []),
+		"",
+		"Pending plans:",
+		...run.plans.filter((p) => p.status === "pending").map(pendingPlan),
+		"",
+		"Give a later plan what it needs to know as `carry`, and change its scope, dependencies or paths when this merge changed them. " +
+			"`changes: []` when nothing changes.",
+	].join("\n");
+}
+
+function pendingPlan(plan: Plan): string {
+	const { scope, depends_on, paths, stop_point, carried_over } = plan;
+	return [
+		`- ${planName(plan)}: ${oneLine(scope)}`,
+		...(depends_on.length ? [`  depends on: ${depends_on.join(", ")}`] : []),
+		...(paths.length ? [`  paths: ${paths.join(", ")}`] : []),
+		...(stop_point ? [`  stop point: “${oneLine(stop_point)}”`] : []),
+		...(carried_over.length ? ["  carried over:", ...carried_over.map((item) => `  - ${oneLine(item)}`)] : []),
+	].join("\n");
+}
+
+function finishFacts(run: RunState): string {
+	const { result, items } = outcome(run);
+	return [
+		`The run is over. Its result, computed by code: ${result}.`,
+		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
+		...(items.length ? ["", "Open items:", bullets(items.map(openItem))] : []),
+		...(run.halt ? ["", haltText(run.halt)] : []),
+		"",
+		"Write `opening`, at most 5 lines: what was built and what to look at first. Do not repeat the result or call the run complete " +
+			`when it is not. Write it in ${run.language}.`,
+		"The report's first line says what the run left undone. Work that only the owner can do is not open: the report lists it under " +
+			"“Only you can do”, so never call it open.",
+		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
+	].join("\n");
+}
+
+/** The model hears of no plan's end, unless it had something to decide about it. */
+function endedPlan(plan: Plan): string {
+	if (!plan.merged) return statusLine(plan);
+	const ended = (kind: StepKind) => plan.steps.filter((s) => s.kind === kind && s.report?.status === "done");
+	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
+	return [
+		// The executor says that it left out the review: the run does it.
+		`${statusLine(plan)}, reviews: ${ended("review").length} — ${summary(ended("execute")[0])}`,
+		...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`),
+	].join("\n");
+}
+
+function labelsAsked(language: string): string {
+	return `Give \`labels\`: each of these words in ${language}:\n${bullets([...LABELS])}\nThe key is the English word as written here.`;
+}
+
+function openItem({ kind, plan, text }: OpenItem): string {
+	switch (kind) {
+		case "plan": return `plan ${plan} is ${text}`;
+		case "audit": return text;
+		case "gap": return `gap: ${text}`;
+		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
+		case "check": return `check \`${text}\` is red or did not run`;
+	}
+}
+
+function haltText({ why, plan, words, evidence }: Halt): string {
+	if (why !== "stop_point") return `The run halted (\`${why}\`):\n${fenced(evidence)}`;
+	const where = plan === null ? "the audit" : `plan ${plan}`;
+	const which = words ? `: “${oneLine(words)}”` : "";
+	return `The run halted at ${where}: a stop point of the spec is met${which}\n${fenced(evidence)}`;
+}
+
+export function statusText(run: RunState, now: Time, dir: RunDir): string {
+	const plans = run.plans.map((p) => `${statusLine(p)}${p.lane === null ? "" : `, lane ${p.lane}`}`);
+	const running = run.doing.flatMap(({ work, since }) =>
+		work.do === "launch" ? [`- ${work.step}: ${Math.floor((Date.parse(now) - Date.parse(since)) / 60_000)} min`] : [],
+	);
+	const { decision, outage, halt, ended } = run;
+	return [
+		`Run \`${run.slug}\`.`,
+		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
+		...(running.length ? ["Running steps:", ...running] : []),
+		...(decision ? [`Open decision: ${decisionName(decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
+		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
+		...(halt ? [haltText(halt)] : []),
+		...(ended ? [`The run ended at ${ended}. Its report: \`${dir.report}\``] : []),
+	].join("\n");
+}
+
+function decisionName(decision: Decision): string {
+	switch (decision.kind) {
+		case "answer": return `answer (question \`${decision.question}\`)`;
+		case "stop_check": return `stop_check (${decision.plan === null ? "the audit" : `plan ${decision.plan}`})`;
+		case "compare": return `compare (check \`${decision.check}\` of plan ${decision.plan})`;
+		case "revise": return `revise (after plan ${decision.plan})`;
+		default: return decision.kind;
+	}
+}

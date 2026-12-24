@@ -1,16 +1,17 @@
 #!/bin/bash
-# Creates the toy repo for the spec-runner dry run. Usage: make-toy-repo.sh <dir> [--blocked|--parallel]
+# Creates the toy repo for the spec-runner dry run. Usage: make-toy-repo.sh <dir> [--blocked|--parallel|""] [slug]
 # <dir> must not exist. The repo has one commit on `main`, and `npm test` passes in it.
 # --blocked writes the spec variant whose step 1 needs the owner's npm token (blocked path).
 # --parallel writes the spec variant that gives an example split into three plans, two of them
 # independent (two-lane run), and an AGENTS.md that says two plans may run at the same time.
+# [slug] names the spec, and so the run, its branch and its session (default: toy).
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != --blocked ] && [ "$2" != --parallel ]; }; then
-  echo "usage: make-toy-repo.sh <dir> [--blocked|--parallel]" >&2
-  exit 2
-fi
+usage() { echo 'usage: make-toy-repo.sh <dir> [--blocked|--parallel|""] [slug]' >&2; exit 2; }
+[ "$#" -ge 1 ] && [ "$#" -le 3 ] || usage
 dir=$1
 variant=${2:-}
+spec=docs/specs/${3:-toy}-design.md
+case $variant in '' | --blocked | --parallel) ;; *) usage ;; esac
 if [ -e "$dir" ]; then
   echo "make-toy-repo.sh: $dir already exists" >&2
   exit 1
@@ -92,7 +93,7 @@ else
 fi
 
 if [ "$variant" = --parallel ]; then
-cat > docs/specs/toy-design.md <<EOF
+cat > "$spec" <<EOF
 # Toy string utilities: design
 
 Add three string utilities to \`toy-strings\`.
@@ -123,7 +124,7 @@ third uses both.
 - \`npm test\` passes.
 EOF
 else
-cat > docs/specs/toy-design.md <<EOF
+cat > "$spec" <<EOF
 # Toy string utilities: design
 
 Add two string utilities to \`toy-strings\` and prepare its release.

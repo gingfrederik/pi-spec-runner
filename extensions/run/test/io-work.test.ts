@@ -147,6 +147,30 @@ test("checks that cannot be done at all are red, not left out", async (t) => {
 	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), /lane 5/);
 });
 
+test("a merge that a killed git's lock stops says which file to remove", async (t) => {
+	const { repo, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	const lock = path.join(repo, ".git/worktrees/demo/index.lock");
+	write(repo, { ".git/worktrees/demo/index.lock": "" });
+	const failed = await go(merge);
+	assert.equal(failed.type, "merge_failed");
+	assert.match(reason(failed), /index\.lock.*remove/s);
+	assert.ok(reason(failed).endsWith(`\n${lock} is a lock of git: when no git runs in this repo, remove it`), reason(failed));
+	assert.ok(fs.existsSync(lock)); // it may be that of a git at work
+	fs.rmSync(lock);
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("a start that a killed git's folder stops says which folder to remove", async (t) => {
+	const { repo, go } = setUp(t);
+	const folder = path.join(repo, ".worktrees/demo-1-core");
+	write(repo, { ".worktrees/demo-1-core/a.txt": "" });
+	const failed = await go(start);
+	assert.equal(failed.type, "start_failed");
+	assert.ok(reason(failed).includes(`\n${folder} is no worktree of git`), reason(failed));
+});
+
 test("an aborted work reports nothing", async (t) => {
 	const { at, go } = setUp(t);
 	at.signal = AbortSignal.abort();

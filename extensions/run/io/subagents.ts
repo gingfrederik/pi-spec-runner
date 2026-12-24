@@ -7,7 +7,7 @@ import { isAlive } from "./lease.ts";
 /** What pi-subagents writes. Everything may be missing or wrong. */
 type Status = { state?: unknown; pid?: unknown; bootId?: unknown; sessionId?: unknown };
 
-/** The folders of the live runs that this session started. */
+/** The folders of the live runs that this session started. `env`: the session's own, which can move them. */
 export function liveSubagents(session_id: string, env: NodeJS.ProcessEnv = process.env): string[] {
 	const own = ({ sessionId }: Status) => typeof sessionId === "string" && (sessionId === session_id || sessionId.endsWith(`_${session_id}.jsonl`));
 	return runFolders(env).filter((folder) => {
@@ -18,7 +18,8 @@ export function liveSubagents(session_id: string, env: NodeJS.ProcessEnv = proce
 
 function runFolders(env: NodeJS.ProcessEnv): string[] {
 	const given = env.PI_SUBAGENTS_TEMP_ROOT;
-	const roots = given ? [given] : namesIn(os.tmpdir()).filter((name) => name.startsWith("pi-subagents-")).map((name) => path.join(os.tmpdir(), name));
+	const tmp = env.TMPDIR || env.TMP || env.TEMP || os.tmpdir(); // in the order of os.tmpdir(), which reads only our own variables
+	const roots = given ? [given] : namesIn(tmp).filter((name) => name.startsWith("pi-subagents-")).map((name) => path.join(tmp, name));
 	return roots.map((root) => path.join(root, "async-subagent-runs")).flatMap((runs) => namesIn(runs).map((name) => path.join(runs, name)));
 }
 

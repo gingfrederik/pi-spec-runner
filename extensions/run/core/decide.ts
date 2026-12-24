@@ -3,7 +3,7 @@ import { hasRedfix, lastRun, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { foundBy, isDoing, isTail } from "./plans.ts";
+import { foundBy, isDoing, isTail, openAuditStop } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Plan, RunState, StepKind } from "./state.ts";
 
@@ -22,7 +22,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	if (runOver(state)) return state.opening && !isDoing(state, "write_report") ? [{ do: "write_report" }] : [];
 	if (!state.setup || state.halt) return [];
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
-	if (plansDone(state)) return state.doing.length ? [] : [auditWork(state)];
+	if (plansDone(state)) return state.doing.length || openAuditStop(state) ? [] : [auditWork(state)];
 
 	// Starting and merging a plan both change the git directory that all worktrees share: one at a time.
 	const starting = state.doing.some(({ work }) => work.do === "start_plan");

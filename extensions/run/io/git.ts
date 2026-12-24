@@ -2,7 +2,9 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { branchExists, ensureWorktree, listWorktrees, removeWorktree, runGit, WORKTREES_DIR } from "../../worktree/git.ts";
+import {
+	branchExists, ensureWorktree, listWorktrees, managedDir, removeWorktree, runGit, WORKTREES_DIR,
+} from "../../worktree/git.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { endLeftovers, runCommand } from "./command.ts";
@@ -15,6 +17,9 @@ type PlanId = Pick<Plan, "n" | "slug">;
 export const branchRef = (branch: string) => `refs/heads/${branch}`;
 
 const git = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).trim();
+
+/** The git directory that all worktrees share. */
+const commonDir = (cwd: string) => git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
 
 /** For commands that answer with their exit code. */
 function gitSays(cwd: string, ...args: string[]): boolean {
@@ -42,7 +47,7 @@ export function excludeWorktrees(main_checkout: string): void {
 	const folder = `${WORKTREES_DIR}/`;
 	const ignored = () => gitSays(main_checkout, "check-ignore", "-q", "--", folder);
 	if (ignored()) return;
-	const file = path.join(git(main_checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude");
+	const file = path.join(commonDir(main_checkout), "info", "exclude");
 	const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 	writeAtomic(file, `${before}${before && !before.endsWith("\n") ? "\n" : ""}${folder}\n`);
 	if (ignored()) return;
@@ -63,6 +68,55 @@ function clearHalfMade(main_checkout: string, branch: string): void {
 	if (!fs.existsSync(lock)) return;
 	if (!fs.existsSync(path.join(own, "index"))) git(main_checkout, "worktree", "remove", "-f", "-f", made.path); // twice "f": it is locked
 	else if (fs.readFileSync(lock, "utf8").trim() === "initializing") git(main_checkout, "worktree", "unlock", made.path); // not someone's lock
+}
+
+/** A linked worktree's git directory, from its `.git` file: git cannot be asked while a `commondir` is empty. */
+function gitDirOf(worktree: string): string | null {
+	const file = path.join(worktree, ".git");
+	const dir = fs.existsSync(file) && fs.statSync(file).isFile() && /^gitdir: (.+)$/m.exec(fs.readFileSync(file, "utf8"))?.[1];
+	return dir ? path.resolve(worktree, dir) : null;
+}
+
+/** What `look` says, or nothing when it cannot look. */
+function orNothing(look: () => string[]): string[] {
+	try {
+		return look();
+	} catch {
+		return [];
+	}
+}
+
+const MAX_NAMED = 10;
+
+/**
+ * What a git that was killed can leave behind, which then stops the next try: one sentence for each,
+ * for the owner, who alone can tell that no git runs any more. Never throws.
+ */
+export function leftByGit({ main_checkout, integration_worktree }: RunInfo, branch: string): string[] {
+	const worktree = path.join(managedDir(main_checkout), branch);
+	const remove = (file: string, what: string) => `${file} ${what}: when no git runs in this repo, remove it`;
+	const record = () => path.join(commonDir(main_checkout), "worktrees", branch);
+	/** git died before it wrote this, and now it cannot even list the worktrees. */
+	const isHalfRecorded = () => fs.statSync(path.join(record(), "commondir"), { throwIfNoEntry: false })?.size === 0;
+	const locks = () => {
+		const indexes = [integration_worktree, worktree].flatMap((at) => gitDirOf(at) ?? []).map((own) => path.join(own, "index.lock"));
+		const files = [...indexes, path.join(commonDir(main_checkout), "refs/heads", `${branch}.lock`)];
+		return files.filter((file) => fs.existsSync(file)).map((file) => remove(file, "is a lock of git"));
+	};
+	const halfRecord = () => (isHalfRecorded() ? [remove(record(), "is a worktree's record with an empty commondir")] : []);
+	const folder = () => {
+		if (!fs.existsSync(worktree)) return [];
+		const known = !isHalfRecorded() && listWorktrees(main_checkout).some((wt) => wt.path === fs.realpathSync.native(worktree));
+		return known ? [] : [remove(worktree, "is no worktree of git and is in the way of one")];
+	};
+	const staged = () => {
+		if (!gitDirOf(integration_worktree)) return []; // git would answer for the checkout around it
+		const files = git(integration_worktree, "diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean);
+		const more = files.length > MAX_NAMED ? ` and ${files.length - MAX_NAMED} more` : "";
+		const names = `${files.slice(0, MAX_NAMED).join(", ")}${more}`;
+		return files.length ? [`${integration_worktree} has staged files (${names}): commit or unstage them`] : [];
+	};
+	return [locks, halfRecord, folder, staged].flatMap(orNothing);
 }
 
 /** The integration branch and its worktree. A branch that exists is used as it is. */
@@ -99,6 +153,15 @@ export function behind(run: RunState): number[] {
 	return run.plans
 		.filter((p) => p.status === "running" && p.branch && !isIn(run.main_checkout, branchRef(run.slug), branchRef(p.branch)))
 		.map((p) => p.n);
+}
+
+/**
+ * The merged plans that the plan's branch does not have. Their times would not tell: one can merge
+ * between this plan's cut and its first step.
+ */
+export function lacks(run: RunState, plan: Plan): Plan[] {
+	const has = (commit: string) => isIn(run.main_checkout, commit, branchRef(plan.branch!));
+	return run.plans.filter((p) => p.merged && !has(p.merged.commit));
 }
 
 /** The branch has the commit. */
@@ -147,6 +210,9 @@ export async function mergePlan(
 	if (!branchExists(run.main_checkout, branch)) {
 		if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
 	} else if (!isIn(at, branchRef(branch), "HEAD")) {
+		// Someone else's lock: git would not merge, and undoing what it did then would remove the lock.
+		const lock = git(at, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+		if (fs.existsSync(lock)) return { reason: `${branch} does not merge into ${run.slug}: the index of ${at} is locked` };
 		const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
 		// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
 		const command = ["git", "merge", "--no-ff", "--no-autostash", branchRef(branch), "-m", subject].map(shellQuote).join(" ");

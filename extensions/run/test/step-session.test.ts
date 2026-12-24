@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
 import type { StepReport } from "../core/state.ts";
-import { readJson } from "../io/dir.ts";
+import { readJson, writeJson } from "../io/dir.ts";
 import { StepSession, type StepState } from "../step/session.ts";
 import { aDraft, commit, git, makeStep, makeTmp } from "./repo.ts";
 
@@ -161,6 +161,24 @@ test("a reopened session goes on with its counts, another one starts anew", (t) 
 	assert.deepEqual([again.refusals, again.reminders, again.busy, again.tools, again.start], [1, 1, false, [], start]);
 	const other = open(s, "s2").state;
 	assert.deepEqual([other.refusals, other.reminders, other.session_file, other.start], [0, 0, "/x/s2.jsonl", start]);
+});
+test("a reopened session keeps when the model last answered, also from a state file that does not say", (t) => {
+	const s = makeStep(t, "execute");
+	assert.equal(open(s).state.answered, null);
+	open(s).seen({ answered: "2026-01-01T00:00:00Z" });
+	assert.equal(open(s).state.answered, "2026-01-01T00:00:00Z");
+	assert.equal(open(s, "s2").state.answered, null);
+	const { answered: _, ...older } = saved(s);
+	writeJson(s.dir.step(s.name).state, older);
+	assert.equal(open(s, "s2").state.answered, null);
+	assert.equal(saved(s).answered, null);
+});
+test("a session is reopened also when its state file is no JSON", (t) => {
+	const s = makeStep(t, "execute");
+	open(s).refuse("bad");
+	fs.writeFileSync(s.dir.step(s.name).state, "");
+	const { state } = open(s);
+	assert.deepEqual([state.refusals, state.start.head, saved(s)], [0, s.commit, state]);
 });
 test("a reopened session that only talks still says what was wrong with its last report", (t) => {
 	const s = makeStep(t, "review");

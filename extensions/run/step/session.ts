@@ -3,7 +3,7 @@ import fs from "node:fs";
 import { stepOf } from "../core/plans.ts";
 import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
-import { loadState, readJson, type RunDir, runDir, writeJson } from "../io/dir.ts";
+import { loadState, readIntact, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
 import { laneEnv } from "../io/launch.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -22,6 +22,7 @@ export type StepState = {
 	tools: { id: string; name: string; since: Time }[]; // running now
 	ending: "completed" | "aborted" | "error" | null; // of the last turn; null before the first ended
 	error: string | null; // the last response's error message
+	answered: Time | null; // when the model last gave a response without an error
 	refusals: number;
 	problems: string | null; // why the last refused report was refused
 	reminders: number;
@@ -40,10 +41,11 @@ export class StepSession {
 		this.dir = runDir(root);
 		this.name = name;
 		const { worktree } = this.place();
-		const old = readJson<StepState>(this.dir.step(name).state);
-		const fresh = { ending: null, error: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
+		const old = readIntact<StepState>(this.dir.step(name).state);
+		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
 		this.state = {
-			...(old?.session_id === who.session_id ? old : { ...fresh, start: old?.start ?? snapshot(worktree) }),
+			// fresh first: an older state file does not have every field
+			...(old?.session_id === who.session_id ? { ...fresh, ...old } : { ...fresh, start: old?.start ?? snapshot(worktree) }),
 			...who, at: "", busy: false, tools: [],
 		};
 		this.seen();

@@ -1,7 +1,8 @@
 /** What the model's answer to a decision means. */
 import { blockWhenRed } from "./checks.ts";
-import { block, changed, haltAt, newPlan, openStop, planOf, stopRun } from "./plans.ts";
+import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
+import { leaveUnfinished } from "./reports.ts";
 import type { RunState, Time } from "./state.ts";
 
 type AnswerTo<K extends Decision["kind"]> = Extract<Answer, { kind: K }>;
@@ -29,7 +30,8 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			return;
 		case "stop_check": {
 			const { met, evidence } = answer as AnswerTo<"stop_check">;
-			s.choices.push({ choice: `The stop point at plan ${decision.plan} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
+			if (decision.plan === null) return settleAuditStop(s, met, evidence, at);
+			recordStopCheck(s, `plan ${decision.plan}`, met, evidence);
 			const plan = planOf(s, decision.plan);
 			const stop = openStop(plan);
 			if (stop) {
@@ -47,14 +49,30 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			return blockWhenRed(s, plan);
 		}
 		case "revise":
-			for (const change of (answer as AnswerTo<"revise">).changes)
-				Object.assign(planOf(s, change.n), changed(planOf(s, change.n), change));
+			changePlans(s, (answer as AnswerTo<"revise">).changes);
 			planOf(s, decision.plan).revision = "done";
 			return;
-		case "finish":
-			s.opening = { text: (answer as AnswerTo<"finish">).opening };
+		case "finish": {
+			const { opening, labels } = answer as AnswerTo<"finish">;
+			s.opening = labels ? { text: opening, labels } : { text: opening };
 			return;
+		}
 	}
+}
+
+function recordStopCheck(s: RunState, where: string, met: boolean, evidence: string): void {
+	s.choices.push({ choice: `The stop point at ${where} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
+}
+
+/** Not met, the audit counts as unfinished. */
+function settleAuditStop(s: RunState, met: boolean, evidence: string, at: Time): void {
+	const audit = s.audits.at(-1);
+	const stop = openAuditStop(s);
+	if (!audit || !stop) return;
+	recordStopCheck(s, stop.step, met, evidence);
+	if (met) return stopRun(s, null, stop, at);
+	audit.checked_stops.push(stop.step);
+	leaveUnfinished(audit);
 }
 
 /** The careful answer where one exists: a wrong guess must not let work merge or a stop point pass. */

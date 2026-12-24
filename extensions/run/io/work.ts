@@ -8,11 +8,11 @@ import type { RunState, Setup } from "../core/state.ts";
 import { type Place, runBaseline, runChecks } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
-import { branchRef, mergePlan, openPlan, removePlan } from "./git.ts";
+import { branchOf, branchRef, leftByGit, mergePlan, openPlan, removePlan } from "./git.ts";
 import { laneEnv } from "./launch.ts";
 import { treeOf } from "./tree.ts";
 
-type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
+export type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
 type Result = "baseline_done" | "baseline_failed" | "plan_started" | "start_failed" | "checked" | "merged" | "merge_failed";
 
 export type RepoWork = Exclude<Work, Launch | { do: "write_report" }>;
@@ -91,12 +91,17 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 	}
 }
 
+/** The reason, and what a killed git left that may be behind it. */
+function withLeftovers(run: RunState, plan: number, reason: string): string {
+	return [reason, ...leftByGit(run, branchOf(run.slug, planOf(run, plan)))].join("\n");
+}
+
 /** The event of a work that did not succeed. */
 function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): WorkEvent {
 	switch (work.do) {
 		case "baseline": return { type: "baseline_failed", reason };
-		case "start_plan": return { type: "start_failed", plan: work.plan, reason, leftover: false };
-		case "merge": return { type: "merge_failed", plan: work.plan, reason };
+		case "start_plan": return { type: "start_failed", plan: work.plan, reason: withLeftovers(run, work.plan, reason), leftover: false };
+		case "merge": return { type: "merge_failed", plan: work.plan, reason: withLeftovers(run, work.plan, reason) };
 		case "verify": {
 			// Every check is red: one without a result would count as one that does not apply, and the plan would merge.
 			const log = path.join(dir.verify, `error-${shortId()}.log`);
