@@ -356,9 +356,9 @@ export class RunHost {
 	/** What the owner ordered after the report. [] when it is taken; otherwise what stands in the way. */
 	order(order: Order, choices: Choice[] = []): string[] {
 		if (this.dead) return ["This is not recorded: another process drives the run."];
-		if (!this.owner_spoke) return ["Only a message that the owner types in this tab can start this."];
 		const problems = orderProblems(this.state, order);
 		if (problems.length) return problems;
+		if (!this.owner_spoke) return ["Only a message that the owner types in this tab can start this."];
 		if (!this.send(eventOf(order, choices))) return ["This cannot be saved now, so nothing has begun. This tab shows why: tell the owner."];
 		this.owner_spoke = false; // one message is one order, also when a merge is refused in the same turn
 		this.drive();
@@ -378,8 +378,7 @@ export class RunHost {
 	/** Can come for any turn, also for one from before the host's question, which has not started then. */
 	turnEnded(how: "completed" | "outage" | "other"): void {
 		const { owner_spoke } = this;
-		// What he ordered after the end can still be done by the turn that follows the outage.
-		if (how !== "outage" || !this.state.ended) this.owner_spoke = false;
+		this.owner_spoke = false;
 		this.aborted = null;
 		this.quiet_from = this.clock(); // the model can be busy a moment longer
 		if (this.turn?.started) this.endTurn(how !== "completed" ? how : owner_spoke ? "restart" : "no_call");

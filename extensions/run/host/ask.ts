@@ -279,6 +279,7 @@ function haltText({ why, plan, words, evidence }: Halt): string {
 /** The answer to an order that was taken. `run`: as it was before the order. */
 export function orderedText(run: RunState, order: Order): string {
 	const end = "Tell the owner so, and end your turn.";
+	const only = (rest: string) => `One message is one order. If the owner asked for more, say that it ${rest}.`;
 	switch (order.do) {
 		case "rule":
 			return [
@@ -286,10 +287,11 @@ export function orderedText(run: RunState, order: Order): string {
 				...(run.halt?.why === "baseline"
 					? ["The baseline is done again, with the same setup. When the setup is wrong, for example its install command, only a new run helps."]
 					: []),
+				only("waits for the next report"),
 				end,
 			].join("\n");
 		case "feedback":
-			return `Recorded: the feedback becomes a plan of this run, and a new report comes into this tab.\n${end}`;
+			return `Recorded: the feedback becomes a plan of this run, and a new report comes into this tab.\n${only("waits for the next report")}\n${end}`;
 		case "integrate": {
 			const left = run.plans.filter((p) => p.status !== "merged");
 			const named = left.map((p) => `${statusLine(p)}, ${p.branch ? `branch \`${p.branch}\`` : "no branch"}`);
@@ -297,6 +299,7 @@ export function orderedText(run: RunState, order: Order): string {
 				`Ordered: the merge into \`${run.main_branch}\` has begun, and what comes of it is shown in this tab.`,
 				...(left.length ? ["Not in the merge:", ...named, "Name them to the owner."] : []),
 				...(left.length || run.halt ? ["Say too that after the merge no ruling and no feedback is possible in this run."] : []),
+				only("was not taken"),
 				end,
 			].join("\n");
 		}

@@ -130,9 +130,11 @@ export function giveUp(e: unknown): never {
 function follow(pi: ExtensionAPI, host: RunHost): void {
 	let error: string | null = null; // of the last response
 	let typed = false; // the owner has sent something that is to start a turn
+	let opening = false; // a turn has begun, and the message that began it has not come yet
 
 	pi.on("agent_start", () => {
 		error = null;
+		opening = true;
 		host.turnStarted();
 	});
 	pi.on("message_update", () => host.turnEvent());
@@ -155,13 +157,15 @@ function follow(pi: ExtensionAPI, host: RunHost): void {
 
 	// What the owner sends while Pi is idle counts only when its message comes: another extension can take it, or it fails.
 	pi.on("input", ({ source, streamingBehavior }) => {
-		typed = source === "interactive" && !streamingBehavior;
-		if (source === "interactive" && streamingBehavior) host.ownerSpoke();
+		if (!streamingBehavior) typed = source === "interactive";
+		else if (source === "interactive") host.ownerSpoke();
 	});
+	// The first one of a turn began it; the later ones were queued. Pi can put an update of its system prompt before it.
 	pi.on("message_start", ({ message }) => {
-		if (message.role !== "user" || !typed) return;
+		if (!opening || (message.role !== "user" && message.role !== "custom")) return;
+		opening = false;
+		if (typed && message.role === "user") host.ownerSpoke();
 		typed = false;
-		host.ownerSpoke();
 	});
 }
 

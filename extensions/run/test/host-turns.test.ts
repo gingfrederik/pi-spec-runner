@@ -512,8 +512,7 @@ for (const [name, before, taken] of [
 	["one in an earlier turn", ["owner", "completed"], false],
 	["one now", ["owner"], true],
 	["one now, after a turn of somebody else", ["completed", "owner"], true],
-	["one before an outage", ["owner", "outage"], true],
-	["one before an outage, and the next turn answered it", ["owner", "outage", "completed"], false],
+	["one before an outage", ["owner", "outage"], false],
 	["one in a turn that was aborted, or failed for good", ["owner", "other"], false],
 ] as [string, ("owner" | "completed" | "outage" | "other")[], boolean][])
 	test(`an order needs a message of the owner: ${name}`, (t) => {
@@ -528,21 +527,13 @@ for (const [name, before, taken] of [
 		assert.deepEqual([s.host.state.ended === null, s.count("fed_back")], [taken, taken ? 1 : 0]);
 	});
 
-test("a message from before the end counts no more when its turn ended in an outage during the run", async (t) => {
-	const s = await askedOnce(t);
-	s.host.ownerSpoke();
-	s.model.end("outage");
-	s.host.state = { ...s.host.state, ...ENDED };
-	assert.deepEqual(s.host.order(blue), NOT_HIS);
-});
-
 test("one message is one order, and one that cannot be taken can be corrected", async (t) => {
 	const s = setUp(t, ENDED);
 	s.host.start();
 	s.host.ownerSpoke();
 	assert.deepEqual(s.host.order({ do: "feedback", scope: " ", paths: [] }), ["The scope is empty: write what the owner wants to be different."]);
 	assert.deepEqual(s.host.order({ do: "integrate" }), []);
-	assert.deepEqual(s.host.order({ do: "integrate" }), NOT_HIS);
+	assert.deepEqual(s.host.order(blue), ["The run has not ended yet."]); // the true reason: he did type it
 	await until(() => s.host.state.ended !== null, "the end of the refused order");
 	assert.deepEqual(s.host.order({ do: "integrate" }), NOT_HIS);
 	s.host.ownerSpoke();

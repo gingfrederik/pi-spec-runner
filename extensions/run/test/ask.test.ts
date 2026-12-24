@@ -448,6 +448,16 @@ test("the answer to a ruling on a red baseline says that the setup stays as it i
 	assert.doesNotMatch(orderedText(h.state, { do: "feedback", scope: "x", paths: [] }), /setup/);
 });
 
+test("the answer to an order says that anything else in the message was not taken", () => {
+	const { state } = ended();
+	const later = "One message is one order. If the owner asked for more, say that it waits for the next report.";
+	assert.ok(orderedText(state, { do: "rule", ruling: "x" }).includes(later));
+	assert.ok(orderedText(state, { do: "feedback", scope: "x", paths: [] }).includes(later));
+	const merge = orderedText(state, { do: "integrate" });
+	assert.ok(merge.includes("One message is one order. If the owner asked for more, say that it was not taken."), merge);
+	assert.doesNotMatch(merge, /next report/); // after the merge there is none
+});
+
 test("the status of a new run has no plans yet", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const text = statusText(h.state, h.now(), dir);
@@ -470,7 +480,7 @@ test("the orchestrator's instructions say what the owner can order after the rep
 	const after = /\*\*After the report\.\*\*[\s\S]*?(?=\n\n\*\*)/.exec(text)?.[0] ?? "";
 	for (const part of [
 		"`run_rule`", "`run_feedback`", "`run_integrate`", "`scope`", "Never call one of these on your own",
-		"after the merge no ruling and no feedback is possible", "A question is answered without a tool",
+		"after the merge no ruling and no feedback is possible", "A question is answered without a tool", "One message is one order",
 	])
 		assert.ok(after.includes(part), `${part} is not in:\n${text}`);
 });

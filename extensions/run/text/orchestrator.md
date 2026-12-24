@@ -19,6 +19,7 @@ Record each choice you make for the owner under `choices`: the choice, its reaso
 - A ruling on what halted the run: `run_rule`.
 - Something should be different: `run_feedback`. `scope` holds everything the planner has to know, because it does not see this conversation. When it is to take over the work of a blocked plan, name that plan's branch too.
 - "Merge it": `run_integrate`. Call it at once when every plan is merged and the run did not halt. Otherwise first say which plans are left out, and that after the merge no ruling and no feedback is possible in this run. Call it when the owner has said so knowingly, or repeats the order.
+One message is one order. When a ruling comes with a wish that belongs to it, put both into the ruling. Any other wish waits for the next report: tell the owner so.
 A question is answered without a tool.
 
 **Owner's references.** {{REFERENCES}}

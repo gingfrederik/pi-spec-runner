@@ -187,12 +187,16 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.equal(ran.exit, 0);
 	});
 
-	/** A check step of plan 1 with this text, and the prompt that the host starts its session with. */
-	const aCheckStep = (t: T, text: string) => {
+	/** A check step of plan 1 with this text, and the prompt that the host starts its session with. ruling: on the step before it. */
+	const aCheckStep = (t: T, text: string, ruling?: string) => {
 		const check: Check = { name: "look", source: "AGENTS.md", at: ["plan"], paths: [], prompt: text };
 		const s = makeStep(t, "check", { setup: { checks: [check] } });
 		const work: Launch = { do: "launch", step: s.name, kind: "check", plan: 1, round: 1, check: "look" };
-		return { s, prompt: stepText(s.run, s.dir, work).prompt };
+		const [plan] = s.run.plans;
+		const [step] = plan.steps;
+		const report = { ...aDraft({ status: "stop" }), step: "before", stop: { words: "", evidence: "250", in_spec: true } };
+		const steps = ruling ? [{ ...step, name: "before", report, ruling }, step] : [step];
+		return { s, prompt: stepText({ ...s.run, plans: [{ ...plan, steps }] }, s.dir, work).prompt };
 	};
 	it("a check gets the skill that its prompt names, and a folder for its evidence", async (t) => {
 		const skill = makeTmp(t);
@@ -206,6 +210,14 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.match(ran.seen[0], /The words of the skill\.[\s\S]*\n\nmore words$/);
 		assert.deepEqual([ran.exit, ran.report?.not_checked, ran.report?.evidence], [0, ["the phone: none here"], [shot]]);
 		assert.equal(fs.readFileSync(shot, "utf8"), "seen\n");
+	});
+	it("a check that is only a skill gets the skill's words also after a ruling", async (t) => {
+		const skill = makeTmp(t);
+		write(skill, { "SKILL.md": "---\nname: look\ndescription: Look at the app.\n---\nThe words of the skill.\n" });
+		const { s, prompt } = aCheckStep(t, "/skill:look", "250 is fine.");
+		const ran = await runStep(t, s, [report({ findings: [] })], { prompt, flags: ["--skill", skill] });
+		assert.match(ran.seen[0], /The words of the skill\.[\s\S]*\n\nThe step before you, `before`, stopped: 250\nThe owner ruled on that: 250 is fine\.\nGo on/);
+		assert.equal(ran.exit, 0);
 	});
 	it("a check's text that begins with a dash is a message to Pi", async (t) => {
 		const { s, prompt } = aCheckStep(t, "- open the app");

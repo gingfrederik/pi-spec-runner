@@ -25,7 +25,7 @@ const ANSWER_FINDINGS =
 export function stepText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[] = []): StepText {
 	const { role, prompt } = usualText(run, dir, work, lacks);
 	const { plan, audit, delivery } = stepOf(run, work.step)!;
-	return { role, prompt: `${prompt}${ruledText((plan ?? audit ?? delivery)!.steps, work.step)}` };
+	return { role, prompt: asMessage(`${prompt}${ruledText((plan ?? audit ?? delivery)!.steps, work.step)}`) };
 }
 
 /** For the step right after the one that the owner ruled on: most often the same one again. The later ones have it in their notes. */
@@ -213,7 +213,7 @@ function checkedPlace(run: RunState, step: string): { of: string; diff: string }
 	return { of: "the finished run", diff: `${run.base_commit}...HEAD` }; // the integration branch has no upstream
 }
 
-/** The repo's text as pi's argument. Pi takes a skill's name only up to a space, and reads a leading - or @ as no message. */
+/** The whole prompt as pi's argument. Pi takes a skill's name only up to a space, and reads a leading - or @ as no message. */
 function asMessage(prompt: string): string {
 	const text = prompt.replace(/^(\/skill:\S+)\s+/, "$1 ");
 	return /^[-@]/.test(text) ? ` ${text}` : text;
@@ -229,7 +229,7 @@ function checkText(run: RunState, dir: RunDir, { step, check }: Launch): StepTex
 			"`blocking` is true when by the check's own words the work must not merge like this, or for a correctness problem or a " +
 			"failed requirement. What you cannot check goes into `not_checked`, and is no reason to report `failed`. Save files that " +
 			`show what you saw in \`${dir.step(step).evidence}\` and name them under \`evidence\`. That folder lies outside the worktree.`,
-		prompt: asMessage(prompt),
+		prompt,
 	};
 }
 

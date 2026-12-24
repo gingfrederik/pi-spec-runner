@@ -477,7 +477,8 @@ test("the auditor is told that the owner's notes win, when there are some", () =
 });
 
 /** What a step is told after its usual prompt when the owner ruled on the step before it. */
-const ruled = (step: string, saw: string) => `\n\nThe step before you, \`${step}\`, stopped: ${saw}\nThe owner ruled on that: up to 300 dollars\nis fine\nGo on from what is already done.`;
+const ruled = (step: string, saw: string) => `\n\n${ruling(step, saw)}`;
+const ruling = (step: string, saw: string) => `The step before you, \`${step}\`, stopped: ${saw}\nThe owner ruled on that: up to 300 dollars\nis fine\nGo on from what is already done.`;
 const RULING = "up to 300 dollars\nis fine";
 
 test("the step after one with a ruling gets the stop and the ruling, and the ones after it do not", () => {
@@ -496,10 +497,18 @@ test("a review, a check and an audit that are done again get the ruling too", ()
 	review.rule(RULING);
 	assert.ok(launchOf(review, "p1-review1-2").prompt.endsWith(ruled("p1-review1", "“the price”. the price: seen")));
 
-	const check = atCheck("prompts");
-	check.report("p1-check1", stopAt("the price"));
-	check.rule(RULING);
-	assert.equal(launchOf(check, "p1-check2").prompt, `/skill:look${ruled("p1-check1", "“the price”. the price: seen")}`);
+	for (const [asked, sent] of [
+		["/skill:look", "/skill:look "], // Pi takes the skill's name up to a space: no line break may follow it
+		["/skill:look\n", "/skill:look "],
+		["/skill:look\nthe app", "/skill:look the app\n\n"],
+		["Open the app.", "Open the app.\n\n"],
+		["- open the app", " - open the app\n\n"],
+	]) {
+		const check = asking(atCheck("prompts"), asked);
+		check.report("p1-check1", stopAt("the price"));
+		check.rule(RULING);
+		assert.equal(launchOf(check, "p1-check2").prompt, `${sent}${ruling("p1-check1", "“the price”. the price: seen")}`);
+	}
 
 	const audit = after(["p1-plan", "p1-execute", "p1-review1"]);
 	audit.report("audit1", stopAt("the price"));
