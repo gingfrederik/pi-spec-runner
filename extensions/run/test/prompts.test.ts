@@ -475,8 +475,28 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 		"Auditor, round `1`. Read only. Report each gap in one line under `gaps`, and the file as `audit_file`. Its file lies outside " +
 			"the worktree: write it there, and nothing in the worktree.",
 	);
+	assert.doesNotMatch(prompt, /later plans/);
 	const merged = after(["p1-plan", "p1-execute", "p1-review1"]);
-	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out/);
+	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out|later plans/);
+	merged.finish();
+	merged.feedBack();
+	after(["p2-plan", "p2-execute", "p2-review1"], merged);
+	assert.doesNotMatch(launchOf(merged, "audit2").prompt, /Leave out|later plans/); // nothing is left out
+});
+
+test("the auditor is told to audit what a later plan took over from a blocked one", () => {
+	const h = started(new Host({ plans: [draft("a"), draft("b")] }));
+	h.report("p1-plan", { status: "blocked" });
+	after(["p2-plan", "p2-execute", "p2-review1"], h);
+	h.finish();
+	h.feedBack("do the work of plan 1,\nwithout the token");
+	after(["p3-plan", "p3-execute", "p3-review1"], h);
+	const { prompt } = launchOf(h, "audit2");
+	assert.ok(prompt.includes("in the spec and in the notes: plan 1 `a`. None of it is a gap"), prompt);
+	const taken =
+		"not even as out of scope. Do audit what these later plans had to do, also where it is work of a plan that you leave out. What is " +
+		"missing of it is a gap:\n- plan 3 `feedback-1`: do the work of plan 1, without the token\nWrite `/runs/demo/steps/audit2/audit.md`.";
+	assert.ok(prompt.endsWith(taken), prompt);
 });
 
 test("the auditor is told that the owner's notes win, when there are some", () => {

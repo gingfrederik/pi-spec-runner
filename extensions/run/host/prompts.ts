@@ -259,12 +259,18 @@ function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepT
 }
 
 function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepText {
-	const left = run.plans.filter((p) => p.status === "blocked" || p.status === "skipped").map(planName);
+	const left = run.plans.filter((p) => p.status === "blocked" || p.status === "skipped");
+	// The owner is told to ask for the work of a blocked plan by feedback, and that is a note too.
+	const later = left.length ? run.plans.filter((p) => p.kind !== "split" && p.n > left[0].n && !left.includes(p)) : [];
 	const notes = run.notes.length ? " The owner's notes in your contract win over the spec. Audit them too." : "";
 	const leave_out = left.length
-		? ` Leave out what belongs to these blocked or skipped plans, in the spec and in the notes: ${left.join(", ")}. None of it is a ` +
+		? ` Leave out what belongs to these blocked or skipped plans, in the spec and in the notes: ${left.map(planName).join(", ")}. None of it is a ` +
 			"gap: do not list it under `gaps`, not even as out of scope."
 		: "";
+	const taken = later.length
+		? ` Do audit what these later plans had to do, also where it is work of a plan that you leave out. What is missing of it is a gap:\n` +
+			`${bullets(later.map((p) => `${planName(p)}: ${p.scope}`))}\n`
+		: " ";
 	return {
 		role:
 			`Auditor, round \`${round}\`. Read only. Report each gap in one line under \`gaps\`, and the file as \`audit_file\`. Its ` +
@@ -273,6 +279,6 @@ function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepTex
 			`Audit the spec \`${dir.spec}\` against \`git diff ${run.main_branch}...HEAD\` on this branch, section by section. Mark ` +
 			"every requirement and Done-when line built, accepted deviation, missing or wrong, citing file:line. Owner-only items (real " +
 			"devices, steps the spec reserves for the owner, features the product lacks) are listed apart and are not gaps: put them " +
-			`under \`manual_checks\`.${notes}${leave_out} Write \`${path.join(dir.step(step).root, "audit.md")}\`.`,
+			`under \`manual_checks\`.${notes}${leave_out}${taken}Write \`${path.join(dir.step(step).root, "audit.md")}\`.`,
 	};
 }
