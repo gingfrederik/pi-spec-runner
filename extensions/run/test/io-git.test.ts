@@ -16,8 +16,7 @@ type WithPlans = { repo: string; run: RunState; worktrees: string[]; merge(plan:
 /** A run in a repository of its own, with an open worktree for the integration branch and for each plan. */
 function withPlans(t: T, ...slugs: string[]): WithPlans {
 	const repo = makeRepo(t);
-	const run = aRun(repo);
-	Object.assign(run, openIntegration(repo, run.slug, run.main_branch));
+	const run = aRun(repo, openIntegration(repo, "demo", "main"));
 	run.plans = slugs.map((slug, i) => {
 		const plan = newPlan(i + 1, "split", { slug, scope: slug, depends_on: [], paths: [], stop_point: null });
 		return { ...plan, status: "running", ...(openPlan(run, plan) as Open) };
@@ -292,6 +291,20 @@ test("a merge goes only into the integration branch, and only from a branch that
 	git(run.integration_worktree, "switch", "-q", "-c", "elsewhere");
 	const elsewhere = await merge(run.plans[0]);
 	assert.match("reason" in elsewhere ? elsewhere.reason : "", /elsewhere/);
+});
+
+test("a merge is refused while the integration branch lacks what the run has merged before", async (t) => {
+	const { repo, run, worktrees, merge } = withPlans(t, "a", "b");
+	const { integration_worktree: demo, base_commit } = run;
+	worktrees.forEach((worktree, i) => commit(worktree, { [`${i}.txt`]: "x" }));
+	const first = await merge(run.plans[0]);
+	assert.ok("commit" in first);
+	run.head = first.commit;
+	git(demo, "reset", "-q", "--hard", base_commit);
+	assert.deepEqual(await merge(run.plans[1]), { reason: `demo no longer has the run's merged work (${run.head})` });
+	assert.equal(git(repo, "rev-parse", "demo"), base_commit);
+	git(demo, "merge", "-q", run.head); // it can be brought back
+	assert.ok("commit" in (await merge(run.plans[1])));
 });
 
 test("a merge never goes into the checkout around an integration worktree that is gone", async (t) => {

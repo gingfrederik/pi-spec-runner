@@ -237,13 +237,19 @@ export const PLAN_FILES = "docs/superpowers/plans/";
 /** changed: the files the merge brought in. */
 export type Merged = { commit: string; changed: string[]; leaked_plan_files: string[] };
 
+/** Somebody moved the integration branch back. What is left would pass for the run, and only the reflog still has the rest. */
+export function lostWork({ main_checkout, slug, head }: RunState): string | null {
+	const lost = branchExists(main_checkout, slug) && !isIn(main_checkout, head, branchRef(slug));
+	return lost ? `${slug} no longer has the run's merged work (${head})` : null;
+}
+
 /**
  * Merges a plan's branch into the integration branch. Safe to repeat: a merge that is there already
  * gives the same result, also when the branch is gone. `reason`: it did not merge, and nothing is left of the try.
  */
-export async function mergePlan(run: RunInfo, plan: PlanId, at: { dir: RunDir; signal?: AbortSignal }): Promise<Merged | { reason: string }> {
+export async function mergePlan(run: RunState, plan: PlanId, at: { dir: RunDir; signal?: AbortSignal }): Promise<Merged | { reason: string }> {
 	const [here, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
-	const problem = await readyToMerge(run, at.dir);
+	const problem = (await readyToMerge(run, at.dir)) ?? lostWork(run);
 	if (problem) return { reason: problem };
 
 	/** HEAD is this plan's merge. A hook of the repo can edit the message, so the branch tells, while it is there. */

@@ -73,7 +73,7 @@ export function aRun(main_checkout: string, x: Partial<RunState> = {}): RunState
 	return {
 		...newRun({
 			slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
-			main_checkout, main_branch: "main", integration_worktree: path.join(main_checkout, ".worktrees/demo"), base_commit: "c0",
+			main_checkout, main_branch: "main", integration_worktree: path.join(main_checkout, ".worktrees/demo"), base_commit: x.base_commit ?? "c0",
 			mux: "tmux", model: "a/b", thinking: "high", started: "2026-01-01T00:00:00Z",
 		}),
 		setup: { install_command: null, checks: [], env: {}, lane_env: [{}], pi_flags: [] },

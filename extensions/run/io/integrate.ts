@@ -10,7 +10,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
-import { branchOf, branchRef, commonDir, git, isIn, lockOf, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
+import { branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
 import { treeOf } from "./tree.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
@@ -104,12 +104,6 @@ function removeIntegration(run: RunState): string | null {
 	} catch (e) {
 		return stays((e as Error).message);
 	}
-}
-
-/** Somebody moved the integration branch back. What is left would pass for the run, and only the reflog still has the rest. */
-function lostWork({ main_checkout, slug, head }: RunState): string | null {
-	const lost = branchExists(main_checkout, slug) && !isIn(main_checkout, head, branchRef(slug));
-	return lost ? `${slug} no longer has the run's merged work (${head})` : null;
 }
 
 const hasMore = ({ main_checkout, main_branch }: RunState, branch: string) =>
