@@ -4,10 +4,10 @@ import type { Order } from "../core/after.ts";
 import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
+import { type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
-import { cut, endPlace, isEnglish, LABELS } from "../core/report.ts";
+import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
 import type { CommandCheck, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
@@ -228,12 +228,12 @@ function pendingPlan(plan: Plan): string {
 
 function finishFacts(run: RunState): string {
 	const { result, items } = outcome(run);
-	const passed = [...ownResults(run)].filter(([, last]) => last.result?.ok).map(([name]) => name);
+	const passed = passedChecks(run);
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
 		// The steps' texts tell of a check that was red, or that has to run yet. Without this the opening says so too.
-		...(passed.length ? ["", `The run itself did these checks, and they passed the last time: ${passed.join(", ")}. They are not left to anyone.`] : []),
+		...(passed.length ? ["", `The run itself did these checks, and they passed: ${passed.join(", ")}.`] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),
 		...(run.halt ? ["", haltText(run)] : []),
 		...ownerTasksAsked(run),
@@ -244,6 +244,14 @@ function finishFacts(run: RunState): string {
 			"“Only you can do”, so never call it open.",
 		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
 	].join("\n");
+}
+
+/** With the place: a check that passed there can be red since, for a plan that did not merge. The baseline says nothing about the work. */
+function passedChecks(run: RunState): string[] {
+	const round = ({ result }: LastResult) => run.audits.find((a) => a.checks?.results.includes(result!))!.g;
+	return [...ownResults(run)]
+		.filter(([, { at, result }]) => at !== "baseline" && result?.ok)
+		.map(([name, last]) => `\`${name}\` ${last.at === "end" ? `at the end, in round ${round(last)}` : `at the merge of plan ${last.at}`}`);
 }
 
 /** The model hears of no plan's end, unless it had something to decide about it. */
@@ -278,10 +286,7 @@ function openItem(run: RunState, { kind, plan, text, check }: OpenItem): string 
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
-		case "check": {
-			const { result, sessions } = ownResults(run).get(text)!;
-			return `check \`${text}\` ${result ? "is red" : sessions.length ? "did not finish" : "did not run"}`;
-		}
+		case "check": return `check \`${text}\`: ${whyOpen(run, text, ownResults(run).get(text)!)}`;
 		case "unchecked": return `not checked by ${check}: ${text}`;
 	}
 }

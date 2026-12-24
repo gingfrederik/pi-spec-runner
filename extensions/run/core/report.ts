@@ -173,7 +173,8 @@ function openCheck(run: RunState, name: string, facts: Facts, say: Say): string 
 	return `${whyOpen(run, name, last, say)}${log && `, ${say("Log")}: \`${log}\``}${last.result ? "" : lastWords(last.sessions, say)}${since}`;
 }
 
-function whyOpen(run: RunState, name: string, last: LastResult, say: Say): string {
+/** The orchestrator hears it in these words too, so that its opening says the same as the report. */
+export function whyOpen(run: RunState, name: string, last: LastResult, say: Say = (label) => label): string {
 	const { at, result } = last;
 	if (result) return say(resultWord(result));
 	if (typeof at !== "number") return say(noResult(run, name, last));

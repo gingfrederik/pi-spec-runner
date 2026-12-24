@@ -288,7 +288,7 @@ test("the finish names what the checks at the end left open", () => {
 	h.go();
 	h.state = { ...h.state, gap_plans_left: 0 };
 	h.finish({ "end1-check1": blockers(1), "end1-check2": { not_checked: ["dark mode"] } });
-	textFor(asked, "finish", ["- check `look` is red\n", "- not checked by call: dark mode\n"]);
+	textFor(asked, "finish", ["- check `look`: red\n", "- not checked by call: dark mode\n"]);
 });
 
 test("the finish of a halted run says that a check did not run", () => {
@@ -296,7 +296,16 @@ test("the finish of a halted run says that a check did not run", () => {
 	const asked = recording(h);
 	h.go();
 	h.finish({ "p1-plan": stopAt(WORDS) });
-	textFor(asked, "finish", ["- check `look` did not run\n"]);
+	textFor(asked, "finish", ["- check `look`: never ran\n"]);
+});
+
+test("the finish says of a check that only a blocked plan had what the report says of it", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	const asked = recording(h);
+	h.go();
+	h.finish({ "p1-check1": blockers(1), "p1-check2": blockers(1) });
+	const text = textFor(asked, "finish", ["- check `look`: ran only for a plan that did not merge\n"]);
+	assert.doesNotMatch(text, /they passed/);
 });
 
 test("the finish says that a check at the end did not finish", () => {
@@ -304,7 +313,7 @@ test("the finish says that a check at the end did not finish", () => {
 	const asked = recording(h);
 	h.go();
 	h.finish({ "end1-check1": { status: "failed" }, "end1-check2": { status: "failed" } });
-	textFor(asked, "finish", ["- check `look` did not finish\n"]);
+	textFor(asked, "finish", ["- check `look`: did not finish\n"]);
 });
 
 test("the finish says how each plan ended, also one that merged after the model was last asked", () => {
@@ -325,7 +334,30 @@ test("the finish names the checks that passed in the end, also one that was red 
 	h.go();
 	h.finish({ "p1-check1": blockers(1) });
 	assert.equal(h.state.plans[0].status, "merged");
-	textFor(asked, "finish", ["The run itself did these checks, and they passed the last time: test, look, call. They are not left to anyone.\n"]);
+	textFor(asked, "finish", [
+		"The run itself did these checks, and they passed: `test` at the merge of plan 1, `look` at the merge of plan 1, `call` at the merge of plan 1.\n",
+	]);
+});
+
+test("the finish says where a check passed that is red since, for a plan that did not merge", () => {
+	const h = new Host({ plans: twoPlans(), prompts: ["look"] });
+	const asked = recording(h);
+	h.go();
+	h.finish({ "p2-check1": blockers(1), "p2-check2": blockers(1) });
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["merged", "blocked"]);
+	textFor(asked, "finish", ["they passed: `test` at the merge of plan 1, `look` at the merge of plan 1.\n", "- plan 2 `b`: blocked"]);
+});
+
+test("the finish names the round of a check at the end, and does not call one passed that only the baseline had", () => {
+	const ended = (reports: Record<string, object>) => {
+		const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
+		const asked = recording(h);
+		h.go();
+		h.finish(reports);
+		return textFor(asked, "finish", []);
+	};
+	assert.ok(ended({}).includes("they passed: `test` at the merge of plan 1, `load` at the end, in round 1.\n"));
+	assert.ok(ended({ audit1: stopAt(WORDS) }).includes("they passed: `test` at the merge of plan 1.\n"));
 });
 
 test("the finish says what the fixes changed after the executor's summary", () => {
