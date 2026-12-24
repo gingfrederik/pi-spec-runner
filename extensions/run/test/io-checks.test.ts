@@ -194,6 +194,41 @@ test("what took the place of a tracked file or folder has a copy, and so has a r
 });
 
 for (const what of [true, "staged"] as const)
+	test(`an ignored file or link that took the place of a tracked folder has a copy, too (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
+		const { worktree, place } = setUp(t);
+		const elsewhere = makeTmp(t);
+		write(elsewhere, { "f.txt": "not in the worktree" });
+		write(worktree, { ".gitignore": "data\nlinked\n", "data/.gitkeep": "", "linked/f.txt": "f", "p/data/x/.gitkeep": "", "p/data/x/y.txt": "y" });
+		git(worktree, "add", "-f", ".");
+		commit(worktree, {});
+		if (what === "staged") git(worktree, "rm", "-rq", "data", "linked", "p/data");
+		for (const folder of ["data", "linked", "p/data"]) fs.rmSync(path.join(worktree, folder), { recursive: true, force: true });
+		write(worktree, { data: "a file now", "p/data": "deeper" });
+		fs.symlinkSync(elsewhere, path.join(worktree, "linked"));
+		assert.doesNotMatch(git(worktree, "status", "--porcelain", "--untracked-files=all"), /(data|linked)$/m); // git does not name them
+		putBack(worktree, what, { logs: place.dir.verify, brings: [] });
+		assert.deepEqual(undone(place.dir, worktree), { data: "a file now", linked: elsewhere, "p/data": "deeper" });
+		assert.deepEqual([git(worktree, "status", "--porcelain"), fs.readdirSync(elsewhere)], ["", ["f.txt"]]);
+		assert.equal(fs.readFileSync(path.join(worktree, "p/data/x/y.txt"), "utf8"), "y");
+	});
+
+test("what took the place of a folder that a merge removed has a copy, and what the merge put there has none", (t) => {
+	const { worktree, place } = setUp(t);
+	write(worktree, { ".gitignore": "data\n", "data/.gitkeep": "", "folder/f.txt": "f" });
+	git(worktree, "add", "-f", ".");
+	commit(worktree, {});
+	git(worktree, "switch", "-q", "-c", "other");
+	git(worktree, "rm", "-rq", "data", "folder");
+	const brings = commit(worktree, { "a.txt": "theirs", folder: "a file now" });
+	git(worktree, "switch", "-q", "plan");
+	commit(worktree, { "a.txt": "ours" });
+	assert.throws(() => git(worktree, "merge", "other"));
+	write(worktree, { data: "mine" });
+	putBack(worktree, true, { logs: place.dir.verify, brings: [brings] });
+	assert.deepEqual([undone(place.dir, worktree), git(worktree, "status", "--porcelain")], [{ data: "mine" }, ""]);
+});
+
+for (const what of [true, "staged"] as const)
 	test(`a folder that took the place of a tracked file has a copy, whatever is in it (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
 		const { worktree, place } = setUp(t);
 		commit(worktree, { ".gitignore": "ignored\n", "repo.txt": "r", "empty-repo.txt": "e", "folder.txt": "f" });
@@ -224,6 +259,29 @@ test("a file that only a changed .gitignore ignored has a copy, too", (t) => {
 	assert.deepEqual(undone(place.dir, worktree), { ".gitignore": "ignored\n.env.local\n", ".env.local": "a key", "new.txt": "n" });
 	assert.equal(fs.readdirSync(path.join(place.dir.verify, "undone", path.basename(worktree))).length, 1);
 	assert.deepEqual(fs.readdirSync(worktree).sort(), [".git", ".gitignore", "a.txt", "ignored"]);
+});
+
+test("a file that only the changed .gitignore did not ignore stays without a copy, unless something else is there now", (t) => {
+	const { worktree, place } = setUp(t);
+	const elsewhere = makeTmp(t);
+	write(elsewhere, { "x.js": "not in the worktree" });
+	write(worktree, { ".gitignore": "build/\ndata\nkept.env\nown/\nlink\n", "data/.gitkeep": "", "kept.env": "tracked" });
+	git(worktree, "add", "-f", ".");
+	commit(worktree, {});
+	write(worktree, { ".gitignore": "", "build/x.js": "x", "build/deep/y.js": "y" });
+	execFileSync("git", ["init", "-q", path.join(worktree, "own")]);
+	write(worktree, { "own/d.txt": "d" });
+	fs.symlinkSync(elsewhere, path.join(worktree, "link"));
+	// HEAD has these two paths, so both are undone, though its .gitignore names them.
+	fs.rmSync(path.join(worktree, "data"), { recursive: true });
+	git(worktree, "rm", "-q", "--cached", "kept.env");
+	write(worktree, { data: "a file now", "kept.env": "edited" });
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	assert.deepEqual(undone(place.dir, worktree), { ".gitignore": "", data: "a file now", "kept.env": "edited" });
+	const [time] = fs.readdirSync(path.join(place.dir.verify, "undone", path.basename(worktree)), { withFileTypes: true });
+	assert.deepEqual(fs.readdirSync(path.join(time.parentPath, time.name)).sort(), [".gitignore", "data", "kept.env"]); // no empty folder
+	for (const file of ["build/x.js", "build/deep/y.js", "own/d.txt", "link/x.js"]) assert.ok(fs.existsSync(path.join(worktree, file)), file);
+	assert.equal(git(worktree, "status", "--porcelain"), "");
 });
 
 for (const what of [true, "staged"] as const)

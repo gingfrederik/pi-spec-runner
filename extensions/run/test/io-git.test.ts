@@ -8,6 +8,7 @@ import { type RunDir, runDir } from "../io/dir.ts";
 import {
 	behind, branchOf, excludeWorktrees, lacks, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
 } from "../io/git.ts";
+import { undoneIn } from "../io/tree.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
 
 type Open = { branch: string; worktree: string };
@@ -310,6 +311,20 @@ test("a merge that fails leaves no copy of what it brought, also where git gave 
 	const result = await merge(run.plans[0]);
 	assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
 	assert.deepEqual([undone(dir, demo), git(demo, "status", "--porcelain")], [{}, ""]);
+});
+
+test("a failed merge of a plan that changes .gitignore copies no ignored file, because it undoes none", async (t) => {
+	const { run, dir, worktrees: [worktree], merge } = withPlans(t, "a");
+	const { integration_worktree: demo } = run;
+	commit(demo, { ".gitignore": "coverage/\nnode_modules\n" });
+	git(worktree, "merge", "-q", "demo");
+	commit(demo, { "a.txt": "integration" });
+	commit(worktree, { "a.txt": "plan", ".gitignore": "dist/\n" });
+	write(demo, { "coverage/index.html": "c", "node_modules/x/index.js": "x" });
+	const result = await merge(run.plans[0]);
+	assert.match("reason" in result ? result.reason : "", /demo-1-a.*a\.txt/s);
+	assert.deepEqual([undoneIn(dir.verify), git(demo, "status", "--porcelain")], [[], ""]); // so there is no warning
+	for (const file of ["coverage/index.html", "node_modules/x/index.js"]) assert.ok(fs.existsSync(path.join(demo, file)), file);
 });
 
 test("a merge that somebody did not finish in the integration worktree has a copy before the run ends it", async (t) => {

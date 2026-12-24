@@ -364,7 +364,7 @@ export function lostWith(worktree: string): string | null {
 /** The files in a worktree of the run that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
 export function notCommitted(at: string, name: string): string | null {
 	const changes = changesIn(at);
-	return changes.length ? `${name} ${hasFiles(at, changes)}: commit them, or take them out` : null;
+	return changes.length ? `${name} ${hasFiles(at, changes)}: commit them, or move out what you made yourself` : null;
 }
 
 /** Removes a merged plan's worktree and its branch. Returns what stayed and why. A worktree with files that are not committed stays: the merge did not bring them. */

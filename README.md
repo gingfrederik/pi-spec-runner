@@ -143,9 +143,9 @@ another one that looks at it again. Until one ends well, every report lists this
 
 - A plan's worktree is removed when the plan merges, with the ignored files in it. So commit what you change there,
   for example before a ruling. Other files that are not committed make the plan's checks red, because the checks
-  would see them and the merge would not bring them. The session that repairs this commits them or takes them out.
-  When the plan has had its one repair already, it does not merge, and they stay. In a repo without a check for its
-  plans it merges without them. Its worktree then stays with them, and the report names both.
+  would see them and the merge would not bring them. The session that repairs this commits them, or moves out what
+  it made itself. When the plan has had its one repair already, it does not merge, and they stay. In a repo without
+  a check for its plans it merges without them. Its worktree then stays with them, and the report names both.
 - While a command of the run works in one of its worktrees (the install command, a check, a merge), do not leave changes
   there that are not committed: when the command ends, the run undoes all of them, because it cannot tell yours from the
   command's. It copies each file first, into `verify/undone/` in the run directory, and the report names that folder. Only

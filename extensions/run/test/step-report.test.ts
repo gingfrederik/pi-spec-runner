@@ -93,7 +93,7 @@ test("a done report leaves nothing half done in git, also when the status is cle
 		assert.equal(git(repo, "status", "--porcelain"), "");
 	};
 	begin("merge", "other");
-	refuses(aDraft(), place, /merge is not finished/);
+	refuses(aDraft(), place, /merge is not finished\. Finish it\. Abort it only when you began it\.$/); // the owner can have begun it
 	refuses(aDraft({ status: "blocked" }), place);
 	git(repo, "commit", "-q", "--no-edit");
 	refuses(aDraft(), place);
@@ -199,6 +199,15 @@ for (const kind of ["review", "audit", "check"] as const)
 		git(repo, "reset", "-q", "--hard", "HEAD~2");
 		refuses(sent, place, new RegExp(`${place.start.head}, where you started, is not in this branch any more`));
 	});
+test("in a repo with SHA-256 hashes a step that changed nothing is not asked about its start", (t) => {
+	const repo = makeTmp(t);
+	git(repo, "init", "-q", "-b", "main", "--object-format=sha256");
+	git(repo, "config", "user.name", "t");
+	git(repo, "config", "user.email", "t@t");
+	assert.equal(commit(repo, { "a.txt": "a\n" }).length, 64);
+	const sent = aDraft({ findings: [] });
+	assert.deepEqual(checkReport(sent, at(repo, "review")), { report: sent, problems: [], told: [] });
+});
 test("a step that took back its own change is not asked again about the owner's", (t) => {
 	const repo = makeRepo(t);
 	const place = at(repo, "review", { told: [" M a.txt", "?? note.txt"] });

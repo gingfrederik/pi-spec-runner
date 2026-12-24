@@ -210,7 +210,7 @@ test("only the commit that a plan's checks saw is merged", async (t) => {
 test("files that are not committed in a plan's worktree: no check is green, and nothing merges", async (t) => {
 	const { at, go, plan } = setUp(t);
 	const verify: RepoWork = { do: "verify", plan: 1, stage: "merge" };
-	const files = /the worktree \S+demo-1-core has files that are not committed \(mine\.txt\)/;
+	const files = /the worktree \S+demo-1-core has files that are not committed \(mine\.txt\): commit them, or move out what you made yourself/;
 	await go(start);
 	const { worktree } = plan();
 	commit(worktree!, { "b.txt": "b", ".gitignore": "*.log\n" });

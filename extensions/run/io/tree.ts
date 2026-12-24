@@ -79,7 +79,7 @@ export function putBack(worktree: string, what: true | "staged", { logs, brings 
 	const folder = path.join(logs, UNDONE, path.basename(worktree), new Date().toISOString().replaceAll(":", "-"));
 	// git has what a merge brought. Accepted: an edit of such a file, saved during a merge that then fails, has no copy.
 	const brought = new Set(brings.flatMap((commit) => broughtBy(worktree, commit)));
-	copyChanges(worktree, what, brought, folder);
+	const untracked = copyChanges(worktree, what, brought, folder);
 	const undo = (...args: string[]) => git(worktree, "-c", "submodule.recurse=false", ...args); // else git resets what is in submodules, too
 	if (what === "staged") {
 		// Both end a merge. Only `--abort` brings back what git had put aside for one, and it knows of none while a hook runs before the commit.
@@ -88,6 +88,7 @@ export function putBack(worktree: string, what: true | "staged", { logs, brings 
 	undo("reset", "-q", "--hard");
 	copyChanges(worktree, what, brought, folder); // the old .gitignore is back: what only the changed one ignored goes now, too
 	git(worktree, "clean", "-ffdq"); // twice "f": also a git repository that a command made
+	dropCopies(worktree, untracked, folder);
 }
 
 /** A merge is not finished there. */
@@ -111,15 +112,17 @@ function broughtBy(worktree: string, commit: string): string[] {
 /** git's list with `-z`. Not by `git`, which trims: an entry can start with a blank. */
 const entries = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).split("\0").filter(Boolean);
 
-/** Copies the files that `putBack` is about to undo, but those which have a copy in the folder already. */
-function copyChanges(worktree: string, what: true | "staged", brought: Set<string>, folder: string): void {
-	const root = fs.realpathSync(worktree);
+/** Copies the files that `putBack` is about to undo, but those which have a copy in the folder already. Returns the untracked ones that it copied. */
+function copyChanges(worktree: string, what: true | "staged", brought: Set<string>, folder: string): string[] {
+	const untracked: string[] = [];
 	for (const entry of entries(worktree, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all")) {
-		const [state, name] = [entry.slice(0, 2), entry.slice(3)];
-		if ((what === "staged" && /^[ ?]/.test(state)) || brought.has(name)) continue; // only what is staged is undone then
-		const [from, to] = [path.join(root, name), path.join(folder, name)];
-		const stats = statsOf(from);
-		if (!stats || !canCopy(stats)) continue; // git has a file that is gone
+		const state = entry.slice(0, 2);
+		if (what === "staged" && /^[ ?]/.test(state)) continue; // only what is staged is undone then
+		const name = inPlaceOf(worktree, entry.slice(3));
+		if (name === null || brought.has(name)) continue; // git has a file that is gone
+		const [from, to] = [path.join(worktree, name), path.join(folder, name)];
+		const stats = fs.lstatSync(from);
+		if (!canCopy(stats)) continue;
 		// `putBack` leaves a submodule's content alone. But a folder in the place of a file (T, D) goes with everything in it, and
 		// `clean` removes a repository that HEAD does not have, also when it is staged.
 		if (stats.isDirectory() && !(what === true ? /[?ATD]/ : /[TD]/).test(state)) continue;
@@ -131,19 +134,41 @@ function copyChanges(worktree: string, what: true | "staged", brought: Set<strin
 			const filter = (file: string) => canCopy(fs.lstatSync(file));
 			fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE, filter });
 		}
+		if (state === "??") untracked.push(name);
+	}
+	return untracked;
+}
+
+/**
+ * Removes the copies of files that nothing has undone: only a changed .gitignore did not ignore them, and with the old one
+ * back `clean` left them. Not where HEAD has something at that path: this took the file's place.
+ */
+function dropCopies(worktree: string, untracked: string[], folder: string): void {
+	const there = untracked.filter((name) => fs.lstatSync(path.join(worktree, name), { throwIfNoEntry: false }));
+	if (!there.length) return; // git's list can be long
+	const ignored = new Set(entries(worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"));
+	const own = path.dirname(folder); // the worktree's: `undoneIn` takes it for a sign that something was undone
+	for (const name of there.filter((name) => ignored.has(name))) {
+		const copy = path.join(folder, name);
+		fs.rmSync(copy, { recursive: true });
+		for (let up = path.dirname(copy); up.startsWith(own) && !fs.readdirSync(up).length; up = path.dirname(up)) fs.rmdirSync(up);
 	}
 }
 
 /** `cpSync` throws for a socket or a pipe, and a repository that a command made can have one. */
 const canCopy = (stats: fs.Stats) => stats.isFile() || stats.isDirectory() || stats.isSymbolicLink();
 
-/** What is at this path itself, not where a link leads that took the place of a folder on the way. Null when it is gone. */
-function statsOf(file: string): fs.Stats | null {
-	try {
-		const parent = path.dirname(file);
-		return fs.realpathSync(parent) === parent ? fs.lstatSync(file) : null;
-	} catch (e) {
-		if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code!)) return null; // ENOTDIR: a file took a folder's place
-		throw e;
+/**
+ * The path at which something is now, in the place of this one from git's list: the same, or that of a file or a link which
+ * took the place of a folder on the way. git does not name that one when it is ignored. Null when there is nothing.
+ */
+function inPlaceOf(worktree: string, name: string): string | null {
+	const parts = name.split("/");
+	for (let n = 1; n <= parts.length; n++) {
+		const at = parts.slice(0, n).join("/");
+		const stats = fs.lstatSync(path.join(worktree, at), { throwIfNoEntry: false });
+		if (!stats) return null;
+		if (!stats.isDirectory()) return at;
 	}
+	return name;
 }

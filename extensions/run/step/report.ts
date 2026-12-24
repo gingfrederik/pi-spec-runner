@@ -4,7 +4,7 @@ import path from "node:path";
 import { runGit } from "../../worktree/git.ts";
 import type { Finding, StepKind, StepReport } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
-import { named } from "../io/git.ts";
+import { isIn, named } from "../io/git.ts";
 
 /** What the model sends: code adds the step's name and a review's `head`, and looks the stop's words up. */
 export type Draft = Omit<StepReport, "step" | "stop" | "head"> & { stop?: { words: string; evidence: string } };
@@ -170,7 +170,7 @@ function takenBack(commits: Commit[], told: Set<string>): Set<string> {
 function otherChanges(worktree: string, { head, dirty }: Snapshot): string[] {
 	const [before, now] = [dirty, statusOf(worktree)].map((status) => status.split("\n").filter(Boolean));
 	return [
-		...(onBranch(worktree, head) ? [] : [`${head}, where you started, is not in this branch any more`]),
+		...(isIn(worktree, head, "HEAD") ? [] : [`${head}, where you started, is not in this branch any more`]),
 		...now.filter((line) => !before.includes(line)),
 		...before.filter((line) => !now.includes(line)).map((line) => `no longer: ${line}`),
 	];
@@ -198,7 +198,7 @@ function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undef
 	// The status is clean when everything was settled the way HEAD has it.
 	const git_dir = runGit(["-C", worktree, "rev-parse", "--absolute-git-dir"]).trim();
 	const open = UNFINISHED.find(([file]) => fs.existsSync(path.join(git_dir, file)));
-	if (open) problems.push(`A ${open[1]} is not finished. Finish it, or abort it.`);
+	if (open) problems.push(`A ${open[1]} is not finished. Finish it. Abort it only when you began it.`);
 	return problems;
 }
 
