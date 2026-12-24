@@ -27,12 +27,18 @@ const TOOLS: Record<Decision["kind"], string> = {
 
 /** The filled orchestrator.md. */
 export function orchestratorText(run: RunInfo, dir: RunDir): string {
+	const files = run.references.map(({ path, about }) => `\`${path}\`: ${about}`);
+	const references = files.length
+		? `The owner approved these files for this run. Read the ones that a decision touches.\n\n${bullets(files)}`
+		: "None.";
 	const notes = run.notes.length ? `\n\n${bullets(run.notes)}` : "None.";
 	const conversation = run.owner_session
 		? `\n\nThe conversation this run came from is in \`${run.owner_session}\`. Search it for one specific point when the spec and ` +
 			"the notes leave a question open. Never read it whole: such files can be huge."
 		: "";
-	const values = { SLUG: run.slug, SPEC: dir.spec, LANGUAGE: run.language, NOTES: notes, CONVERSATION: conversation };
+	const values = {
+		SLUG: run.slug, SPEC: dir.spec, LANGUAGE: run.language, REFERENCES: references, NOTES: notes, CONVERSATION: conversation,
+	};
 	return contractText(fs.readFileSync(ORCHESTRATOR, "utf8"), values, []);
 }
 

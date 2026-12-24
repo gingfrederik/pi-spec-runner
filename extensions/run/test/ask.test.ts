@@ -322,14 +322,27 @@ test("the status of a new run has no plans yet", () => {
 	assert.match(text, /No plans yet\./);
 });
 
-test("the orchestrator's instructions name the run, the spec and the language, without notes", () => {
+test("the orchestrator's instructions name the run, the spec and the language, without references and notes", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const text = orchestratorText(h.state, dir);
 	assertFilled(text);
 	assert.ok(text.startsWith("You are the orchestrator of the unattended spec-runner run `demo`."), text);
-	assert.ok(text.includes("the spec `/runs/demo/spec.md` and the owner's notes below"), text);
+	assert.ok(text.includes("1. the spec `/runs/demo/spec.md`, and the owner's references and notes below;"), text);
 	assert.ok(text.includes("and the report's opening lines, in en."), text);
-	assert.ok(text.endsWith("**Owner's notes.** None.\n"), text);
+	assert.ok(text.endsWith("**Owner's references.** None.\n\n**Owner's notes.** None.\n"), text);
+});
+
+test("the orchestrator's instructions list the files that the owner approved, each with what it is", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const references = [
+		{ path: "/runs/demo/references/1-api.yaml", about: "the API the app calls" },
+		{ path: "/runs/demo/references/2-home.png", about: "the home page\nas approved" },
+	];
+	const text = orchestratorText({ ...h.state, references }, dir);
+	assertFilled(text);
+	const list = "- `/runs/demo/references/1-api.yaml`: the API the app calls\n- `/runs/demo/references/2-home.png`: the home page as approved";
+	const about = "The owner approved these files for this run. Read the ones that a decision touches.";
+	assert.ok(text.includes(`**Owner's references.** ${about}\n\n${list}\n\n**Owner's notes.** None.\n`), text);
 });
 
 test("the orchestrator's instructions list the notes and point to the owner's conversation", () => {
