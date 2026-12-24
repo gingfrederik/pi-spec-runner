@@ -213,7 +213,9 @@ export type RunState = RunInfo & {
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
 	halt: Halt | null;
-	opening: { text: string | null; labels?: Record<string, string> } | null; // the report's first lines; text null: the model wrote none
+	// The model's share of the report. text: its first lines, null when it wrote none. owner_tasks: what is left to the owner, in
+	// short; without it the report has what the steps wrote
+	opening: { text: string | null; labels?: Record<string, string>; owner_tasks?: string[] } | null;
 	ended: Time | null;
 	resumed: { ended: Time; at: Time; by: "ruling" | "feedback" | "merge"; text: string }[]; // what the owner ordered after a report; text: "" for a merge
 };

@@ -73,6 +73,15 @@ export function mergeMain(run: RunState): { commit: string } | { reason: string 
 	return { reason: `${slug} does not merge into ${main_branch}: ${said || "git did not move it"}` };
 }
 
+/**
+ * Where the main branch was before `commit` brought the run into it. An owner who moved it to the run's own commits
+ * leaves no such place: then it is where the run began.
+ */
+export function beforeMerge({ main_checkout, base_commit, head }: RunState, commit: string): string {
+	const before = `${commit}^1`;
+	return commit === head || isIn(main_checkout, head, before) ? base_commit : before;
+}
+
 /** Removes the worktrees and branches that are merged. Returns what stayed, and why. Never throws: the merge is done. */
 export function cleanUp(run: RunState): string[] {
 	const plans = run.plans.filter((p) => p.status === "merged").map((plan) => removeMerged(run, plan));

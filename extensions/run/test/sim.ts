@@ -16,7 +16,7 @@ import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
 import { ask } from "../step/wait.ts";
-import { draft } from "./host.ts";
+import { draft, finishAll } from "./host.ts";
 import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, write } from "./repo.ts";
 
 /** What a fake step does. A report's fields; "silent": it never reports; "gone": its pi ends without a report. */
@@ -161,7 +161,7 @@ export class Sim implements Multiplexer {
 export class SimModel implements Model {
 	asked: string[] = [];
 	answer: (d: Decision, state: RunState) => Answer | "none" | undefined = () => undefined; // undefined: the usual one
-	usual: (d: Decision) => Answer | "none" = usualAnswer;
+	usual: (d: Decision, state: RunState) => Answer | "none" = usualAnswer;
 	private host: RunHost | null = null;
 	private turn: NodeJS.Timeout | undefined;
 
@@ -178,7 +178,7 @@ export class SimModel implements Model {
 			const host = this.host!;
 			host.turnStarted();
 			const open = host.state.decision?.decision;
-			const answer = open ? (this.answer(open, host.state) ?? this.usual(open)) : "none";
+			const answer = open ? (this.answer(open, host.state) ?? this.usual(open, host.state)) : "none";
 			if (answer !== "none") host.answer(answer);
 			this.turn = undefined;
 			host.turnEnded("completed");
@@ -201,7 +201,7 @@ export class SimModel implements Model {
 }
 
 /** A run of `simRun` has its setup and its plans already, so nobody asks for these. */
-function usualAnswer(d: Decision): Answer | "none" {
+function usualAnswer(d: Decision, state: RunState): Answer | "none" {
 	switch (d.kind) {
 		case "setup":
 		case "split": return "none";
@@ -209,7 +209,7 @@ function usualAnswer(d: Decision): Answer | "none" {
 		case "stop_check": return { kind: "stop_check", met: false, evidence: "it is not" };
 		case "compare": return { kind: "compare", new_reason: false, why: "the same" };
 		case "revise": return { kind: "revise", changes: [], choices: [] };
-		case "finish": return { kind: "finish", opening: "Done." };
+		case "finish": return finishAll(state);
 	}
 }
 
@@ -269,8 +269,8 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	if (play) sim.play = play;
 	if (answer) model.answer = answer;
 	const setup = { install_command: install, checks, env: {}, lane_env: lanes === 2 ? [{}, {}] : [{}], pi_flags: [] };
-	model.usual = (d) =>
-		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d);
+	model.usual = (d, state) =>
+		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d, state);
 
 	const events: RunEvent[] = [];
 	const shown: string[] = [];

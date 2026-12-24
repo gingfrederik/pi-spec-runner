@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
+import { ownerItems } from "../core/outcome.ts";
 import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
@@ -37,6 +38,12 @@ function deepFreeze<T>(value: T): T {
 		Object.values(value).forEach(deepFreeze);
 	}
 	return value;
+}
+
+/** An answer to `finish` that leaves every item to the owner, as the steps wrote it. */
+export function finishAll(state: RunState): Answer {
+	const items = ownerItems(state);
+	return { kind: "finish", opening: "Done.", ...(items.length && { owner_tasks: items.map(({ text }, i) => ({ text, from: [i + 1] })) }) };
 }
 
 const decisionName = (d: Decision) => ("plan" in d && d.plan !== null ? `${d.kind} p${d.plan}` : d.kind);
@@ -101,7 +108,7 @@ export class Host {
 			case "answer": return { kind: "answer", text: "yes", choices: [] };
 			case "compare": return { kind: "compare", new_reason: false, why: "same" };
 			case "stop_check": return { kind: "stop_check", met: false, evidence: "fine" };
-			case "finish": return { kind: "finish", opening: "Done." };
+			case "finish": return finishAll(this.state);
 		}
 	}
 

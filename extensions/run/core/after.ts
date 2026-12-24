@@ -9,7 +9,7 @@
 import { pathProblems } from "./answers.ts";
 import { promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
-import { addPlan, haltAt, inTail, skipDependents } from "./plans.ts";
+import { addPlan, haltAt, inTail, lastEndStep, skipDependents } from "./plans.ts";
 import type { Work } from "./protocol.ts";
 import type { Delivery, Plan, RunState, Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
@@ -56,7 +56,7 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 			// In the other lane, at another stop point: the owner has not ruled on that one.
 			haltAt(s, { why: "stop_point", plan: plan.n, words, evidence: plan.why!.reason, at });
 	}
-	if (halt.why === "stop_point" && halt.plan === null) s.audits.at(-1)!.steps.at(-1)!.ruling = ruling;
+	if (halt.why === "stop_point" && halt.plan === null) lastEndStep(s).ruling = ruling;
 
 	const start_again = halt.why === "leftover_branch" ? halt.plan : null;
 	for (const plan of s.plans) {

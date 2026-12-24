@@ -1,5 +1,6 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
+import { ownerItems } from "./outcome.ts";
 import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import type { Plan, RunState, Setup } from "./state.ts";
@@ -30,7 +31,7 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 		case "stop_check":
 			return blank(answer.evidence) ? ["evidence is empty: say what shows whether the stop point is met."] : [];
 		case "finish":
-			return [...openingProblems(answer.opening), ...labelProblems(state.language, answer.labels)];
+			return [...openingProblems(answer.opening), ...labelProblems(state.language, answer.labels), ...taskProblems(state, answer)];
 	}
 }
 
@@ -54,6 +55,24 @@ function labelProblems(language: string, labels: Record<string, string> = {}): s
 	if (!missing.length) return [];
 	const words = missing.map((label) => JSON.stringify(label)).join(", ");
 	return [`labels lacks these words: give each of them in ${language}, with the English word as its key: ${words}.`];
+}
+
+/** Each of the owner's items has to be in one task, or among those that are none, with a reason. */
+function taskProblems(state: RunState, { owner_tasks = [], no_tasks = [] }: Extract<Answer, { kind: "finish" }>): string[] {
+	const items = ownerItems(state).map((_, i) => i + 1);
+	const named = [...owner_tasks.flatMap(({ from }) => from), ...no_tasks.map(({ item }) => item)];
+	const missing = items.filter((n) => !named.includes(n));
+	const unknown = [...new Set(named.filter((n) => !items.includes(n)))];
+	const twice = items.filter((n) => named.filter((m) => m === n).length > 1);
+	const range = items.length ? `they go from 1 to ${items.length}.` : "the steps left nothing to the owner. Leave out `owner_tasks` and `no_tasks`.";
+	return [
+		...owner_tasks.filter(({ text, from }) => blank(text) && from.length).map(({ from }) => `The owner task for ${from.join(", ")} has no text: say what the owner has to do.`),
+		...owner_tasks.filter(({ from }) => !from.length).map(({ text }) => `The owner task ${JSON.stringify(text)} names no item: give in \`from\` the numbers that it stands for, or leave it out.`),
+		...no_tasks.filter(({ why }) => blank(why)).map(({ item }) => `Item ${item} in no_tasks has no reason: say in \`why\` why the owner has nothing to do.`),
+		...(missing.length ? [`Not accounted for: ${missing.join(", ")}. Put each into the \`from\` of an owner task, or into \`no_tasks\` with the reason.`] : []),
+		...(unknown.length ? [`There is no item ${unknown.join(", ")}: ${range}`] : []),
+		...(twice.length ? [`Named more than once: ${twice.join(", ")}. Each number belongs in one place.`] : []),
+	];
 }
 
 function setupProblems({ checks, lane_env }: Pick<Setup, "lane_env"> & { checks: CheckDraft[] }): string[] {

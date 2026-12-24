@@ -62,7 +62,13 @@ export type Answer =
 	| { kind: "answer"; text: string; choices: Choice[] }
 	| { kind: "compare"; new_reason: boolean; why: string }
 	| { kind: "stop_check"; met: boolean; evidence: string }
-	| { kind: "finish"; opening: string; labels?: Record<string, string> }; // labels: the report's own words in the owner's language
+	| {
+			kind: "finish";
+			opening: string;
+			labels?: Record<string, string>; // the report's own words in the owner's language
+			owner_tasks?: { text: string; from: number[] }[]; // from: the numbers of the `ownerItems` that it stands for, from 1
+			no_tasks?: { item: number; why: string }[]; // the items that are no work for the owner
+	  };
 
 /** How a turn ended that brought no answer. */
 export type TurnEnding = "no_call" | "outage" | "other" | "restart";

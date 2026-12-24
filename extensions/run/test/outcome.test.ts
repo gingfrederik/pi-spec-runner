@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderProblems } from "../core/after.ts";
-import { auditsDone, lastResults, outcome, plansDone } from "../core/outcome.ts";
+import { auditsDone, lastResults, outcome, ownerItems, plansDone } from "../core/outcome.ts";
 import { verdict } from "../core/checks.ts";
 import { inTail } from "../core/plans.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const of = (h: Host) => {
 	const { result, items } = outcome(h.state);
-	return [result, ...items.map((i) => `${i.kind}${i.plan ? ` p${i.plan}` : ""}: ${i.text}`)];
+	return [result, ...items.map((i) => `${i.kind}${i.plan ? ` p${i.plan}` : ""}: ${i.check ? `${i.check}: ` : ""}${i.text}`)];
 };
 
 test("complete: every plan merged, the audit of the final commit found nothing, every check green", () => {
@@ -105,7 +105,7 @@ test("a prompt check that nothing touched is not open", () => {
 		h.go();
 		h.opts = { ...h.opts, prompts: [], endPrompts: [] }; // the diff touches nothing that it looks at
 		h.finish();
-		assert.deepEqual([of(h), lastResults(h.state).get("look")], [["complete"], { at: null, result: null }]);
+		assert.deepEqual([of(h), lastResults(h.state).get("look")], [["complete"], { at: null, result: null, needed: false, sessions: [] }]);
 	}
 });
 
@@ -113,6 +113,33 @@ test("a prompt check for every merge is open when nothing merged", () => {
 	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
 	h.finish({ "p1-plan": { status: "blocked", summary: "no token" } });
 	assert.deepEqual(of(h), ["complete with open items", "plan p1: blocked: p1-plan blocked: no token", "check: look"]);
+});
+
+test("a command that the last round had nothing for is as it was before the run", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
+	h.answer = (d) => {
+		const a = h.answerDefault(d);
+		if (a.kind === "setup") a.setup.checks.find((c) => c.name === "load")!.paths = ["app"];
+		return a;
+	};
+	h.red.end = ["load"];
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1", "audit1"]) h.report(step);
+	assert.equal(lastResults(h.state).get("load")?.result?.ok, false);
+	const results = h.results.bind(h);
+	h.results = (key) => results(key).filter((x) => key !== "end" || x.check !== "load"); // the gap plan takes the change back
+	h.finish();
+	assert.deepEqual([of(h), lastResults(h.state).get("load")?.at], [["complete"], "baseline"]);
+});
+
+test("what the steps left to the owner is numbered once per text, in the order in which they started", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish({ "p1-execute": { manual_checks: ["b\nc", "a"] }, audit1: { manual_checks: ["b c", " ", "d"] } });
+	h.feedBack();
+	h.finish({ "p2-plan": { manual_checks: ["e", "a"] } });
+	assert.deepEqual(ownerItems(h.state), [
+		{ step: "p1-execute", text: "b c" }, { step: "p1-execute", text: "a" }, { step: "audit1", text: "d" }, { step: "p2-plan", text: "e" },
+	]);
 });
 
 test("only a closed round of the last commit ends the run", () => {

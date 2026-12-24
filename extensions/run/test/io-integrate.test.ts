@@ -8,7 +8,7 @@ import { newPlan } from "../core/plans.ts";
 import type { Check, Delivery, Plan, RunState } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
 import { mergePlan, openIntegration, openPlan, removePlan } from "../io/git.ts";
-import { cleanUp, mergeMain, syncMain } from "../io/integrate.ts";
+import { beforeMerge, cleanUp, mergeMain, syncMain } from "../io/integrate.ts";
 import { doWork, type RepoWork, type WorkContext } from "../io/work.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 import { until } from "./sim.ts";
@@ -303,6 +303,18 @@ test("a run that the owner merged by hand is not merged again", async (t) => {
 		const demo = tip(repo, "demo");
 		assert.deepEqual([await sync(), tip(repo, "demo")], [{ moved: true }, demo]);
 		assert.deepEqual(mergeMain(run), { commit: theirs });
+	}
+});
+
+test("what the merge brought is told from where the main branch was", async (t) => {
+	for (const flag of ["", "--ff-only", "--no-ff"]) {
+		const { repo, run, sync } = await ended(t);
+		const main = tip(repo);
+		if (flag) git(repo, "merge", "-q", flag, "demo");
+		else await sync();
+		const merged = mergeMain(run);
+		assert.ok("commit" in merged);
+		assert.equal(git(repo, "rev-parse", beforeMerge(run, merged.commit)), main);
 	}
 });
 

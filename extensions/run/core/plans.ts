@@ -118,6 +118,11 @@ export function openAuditStop(s: RunState): OpenStop | null {
 	return stop && !audit?.checked_stops.includes(stop.step) ? stop : null;
 }
 
+/** The step that halted the run at a stop point, when that is no plan's: nothing starts after it. */
+export function lastEndStep(s: RunState): Step {
+	return s.audits.at(-1)!.steps.at(-1)!;
+}
+
 /** Changes `s`: ends the plans a halted run has left, once nothing is under way any more. */
 export function endPlansOfHalt(s: RunState): void {
 	if (!s.halt || s.doing.length) return;
@@ -164,11 +169,6 @@ export function revisionIsDue(plan: Plan): boolean {
 export function nextName(name: string, steps: Step[], kind: StepKind, round: number | null): string {
 	const before = steps.filter((s) => s.kind === kind && s.round === round).length;
 	return before ? `${name}-${before + 1}` : name;
-}
-
-/** The findings a step filed. */
-export function foundBy(plan: Plan, step: string): Finding[] {
-	return plan.findings.filter((f) => f.by === step);
 }
 
 export function openFindings(plan: Plan): Finding[] {

@@ -353,6 +353,9 @@ test("a stop, a ruling, feedback and the merge", async (t) => {
 	assert.deepEqual(shown.map((text) => text.split("\n")[0]), [
 		"# demo: halted", "# demo: complete", "# demo: complete", `Merged into \`main\` as \`${result.commit}\`.`,
 	]);
+	const text = fs.readFileSync(dir.report, "utf8");
+	for (const part of [shown[3], "p1-execute.txt", "p3-execute.txt", "Feedback: Make it blue."]) assert.ok(text.includes(part), text);
+	assert.doesNotMatch(text, /git could not tell|Not merged into/);
 });
 
 test("a merge that the main branch stands in the way of", async (t) => {
@@ -368,6 +371,10 @@ test("a merge that the main branch stands in the way of", async (t) => {
 	assert.deepEqual([branches(repo), worktrees(repo)], [["main"], 1]);
 	assert.deepEqual([git(repo, "show", "main:other.txt"), git(repo, "show", "main:p1-execute.txt")], ["x", "1"]);
 	assert.deepEqual(git(repo, "log", "--first-parent", "--format=%s", "-1", "main"), "Merge demo");
+	// The changes are the run's: not what the owner committed.
+	const changes = fs.readFileSync(dir.report, "utf8").split("\nChanges:")[1].split("\n## ")[0];
+	assert.match(changes, /p1-execute\.txt/);
+	assert.doesNotMatch(changes, /other\.txt/);
 });
 
 test("a blocked plan keeps its branch after the merge", async (t) => {

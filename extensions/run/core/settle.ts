@@ -1,5 +1,6 @@
 /** What the model's answer to a decision means. */
 import { blockWhenRed, newCheck, runAt } from "./checks.ts";
+import { oneLine, utc } from "./markdown.ts";
 import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
@@ -55,8 +56,9 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			planOf(s, decision.plan).revision = "done";
 			return;
 		case "finish": {
-			const { opening, labels } = answer as AnswerTo<"finish">;
-			s.opening = labels ? { text: opening, labels } : { text: opening };
+			const { opening, labels, owner_tasks, no_tasks } = answer as AnswerTo<"finish">;
+			const tasks = (owner_tasks ?? []).map(({ text }) => oneLine(text));
+			s.opening = { text: opening, ...(labels && { labels }), ...((owner_tasks || no_tasks) && { owner_tasks: tasks }) };
 			return;
 		}
 	}
@@ -113,7 +115,8 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 				kind: "revise", changes: [], choices: [],
 			});
 		case "finish":
-			record("The report has no opening lines.");
+			// With its time: a later report can have some.
+			record(`The report of ${utc(at)} has no opening lines, and lists what only you can do as the steps wrote it.`);
 			s.opening = { text: null };
 	}
 }

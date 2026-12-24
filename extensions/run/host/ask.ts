@@ -4,11 +4,11 @@ import type { Order } from "../core/after.ts";
 import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { type OpenItem, outcome } from "../core/outcome.ts";
+import { type OpenItem, outcome, ownerItems } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
-import { cut, isEnglish, LABELS } from "../core/report.ts";
-import type { CommandCheck, Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
+import { cut, endPlace, isEnglish, LABELS } from "../core/report.ts";
+import type { CommandCheck, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, planName } from "./prompts.ts";
@@ -232,7 +232,8 @@ function finishFacts(run: RunState): string {
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map(openItem))] : []),
-		...(run.halt ? ["", haltText(run.halt)] : []),
+		...(run.halt ? ["", haltText(run)] : []),
+		...ownerTasksAsked(run),
 		"",
 		"Write `opening`, at most 5 lines: what was built and what to look at first. Do not repeat the result or call the run complete " +
 			`when it is not. Write it in ${run.language}.`,
@@ -244,34 +245,45 @@ function finishFacts(run: RunState): string {
 
 /** The model hears of no plan's end, unless it had something to decide about it. */
 function endedPlan(plan: Plan): string {
-	if (!plan.merged) return statusLine(plan);
 	const ended = (kind: StepKind) => plan.steps.filter((s) => s.kind === kind && s.report?.status === "done");
 	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
+	// The executor says that it left out the review: the run does it.
+	const built = plan.merged ? `, reviews: ${ended("review").length} — ${summary(ended("execute")[0])}` : "";
+	return [`${statusLine(plan)}${built}`, ...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`)].join("\n");
+}
+
+function ownerTasksAsked(run: RunState): string[] {
+	const items = ownerItems(run);
+	if (!items.length) return [];
 	return [
-		// The executor says that it left out the review: the run does it.
-		`${statusLine(plan)}, reviews: ${ended("review").length} — ${summary(ended("execute")[0])}`,
-		...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`),
-	].join("\n");
+		"",
+		"What the steps left to the owner:",
+		...items.map(({ step, text }, i) => `${i + 1}. ${step}: ${text}`),
+		`Put what is still left for the owner into \`owner_tasks\`: each thing once, in one short line in ${run.language}, with the numbers that ` +
+			"it stands for as `from`. What is no work for the owner goes into `no_tasks`, each number with the reason as `why`: what the run " +
+			"did itself, what belongs to another plan of the run, and what a later step took back. Every number has to be in one of the two, once.",
+	];
 }
 
 function labelsAsked(language: string): string {
 	return `Give \`labels\`: each of these words in ${language}:\n${bullets([...LABELS])}\nThe key is the English word as written here.`;
 }
 
-function openItem({ kind, plan, text }: OpenItem): string {
+function openItem({ kind, plan, text, check }: OpenItem): string {
 	switch (kind) {
 		case "plan": return `plan ${plan} is ${text}`;
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
 		case "check": return `check \`${text}\` is red, did not run or did not finish`;
-		case "unchecked": return `not checked by ${text}`;
+		case "unchecked": return `not checked by ${check}: ${text}`;
 	}
 }
 
-function haltText({ why, plan, words, evidence }: Halt): string {
+function haltText(run: RunState): string {
+	const { why, plan, words, evidence } = run.halt!;
 	if (why !== "stop_point") return `The run halted (\`${why}\`):\n${fenced(evidence)}`;
-	const where = plan === null ? "the audit" : `plan ${plan}`;
+	const where = plan === null ? endPlace(run) : `plan ${plan}`;
 	const which = words ? `: “${oneLine(words)}”` : "";
 	return `The run halted at ${where}: a stop point of the spec is met${which}\n${fenced(evidence)}`;
 }
@@ -338,7 +350,7 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 		...(running.length ? ["Running steps:", ...running] : []),
 		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
 		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
-		...(halt ? [haltText(halt)] : []),
+		...(halt ? [haltText(run)] : []),
 		...deliveryStatus(run),
 		...(ended ? [`The run ended at ${ended}. Its report: \`${dir.report}\``] : []),
 	].join("\n");
@@ -347,7 +359,7 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 function decisionName(run: RunState, decision: Decision): string {
 	switch (decision.kind) {
 		case "answer": return `answer (question \`${decision.question}\`)`;
-		case "stop_check": return `stop_check (${decision.plan === null ? "the audit" : `plan ${decision.plan}`})`;
+		case "stop_check": return `stop_check (${decision.plan === null ? endPlace(run) : `plan ${decision.plan}`})`;
 		case "compare": {
 			const where = typeof decision.plan === "number" ? `of plan ${decision.plan}` : placeName(run, decision.plan);
 			return `compare (check \`${decision.check}\` ${where})`;

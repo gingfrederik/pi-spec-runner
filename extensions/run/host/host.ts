@@ -13,13 +13,14 @@ import { fenced } from "../core/markdown.ts";
 import { outcome } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
-import { reportText } from "../core/report.ts";
+import { mergedAs, reportText } from "../core/report.ts";
 import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
 import { behind, branchRef, lacks, takePlan } from "../io/git.ts";
+import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
@@ -519,9 +520,16 @@ export class RunHost {
 		const run = this.state;
 		const git = (...args: string[]) => orNull(() => runGit(["-C", run.main_checkout, ...args]).trim());
 		const branch = branchRef(run.slug);
-		const diff_stat = git("diff", "--stat", `${branchRef(run.main_branch)}...${branch}`);
+		const merged = mergedAs(run);
+		const changed = merged === null ? [`${branchRef(run.main_branch)}...${branch}`] : orNull(() => [beforeMerge(run, merged), merged]);
+		const facts = {
+			head: git("rev-parse", branch) ?? run.head,
+			diff_stat: changed && git("diff", "--stat", ...changed),
+			report_dir: this.dir.root,
+			report_of: (step: string) => this.dir.step(step).report,
+		};
 		try {
-			return reportText(run, { head: git("rev-parse", branch), diff_stat, report_dir: this.dir.root });
+			return reportText(run, facts);
 		} catch (e) {
 			const known = orNull(() => outcome(run));
 			return [
@@ -529,7 +537,8 @@ export class RunHost {
 				`Result: ${known?.result ?? "unknown"}`,
 				...(known ? [`Open items:\n\n${fenced(JSON.stringify(known.items, null, 2))}`] : []),
 				`The full report could not be composed: ${(e as Error).message}`,
-				`Integration branch: \`${run.slug}\`. Everything that is known about this run: \`${this.dir.state}\`\n`,
+				merged === null ? `Integration branch: \`${run.slug}\`.` : mergeLine(run),
+				`Everything that is known about this run: \`${this.dir.state}\`\n`,
 			].join("\n\n");
 		}
 	}

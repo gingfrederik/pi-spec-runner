@@ -328,6 +328,39 @@ test("the finish cuts a long summary, and says that the owner's own work is not 
 	assert.ok(!text.includes("x".repeat(301)), text);
 });
 
+test("the finish numbers what the steps left to the owner, and asks for no list when that is nothing", () => {
+	const h = new Host({ plans: [draft("a"), draft("b")] });
+	h.state = { ...h.state, language: "German" };
+	const asked = recording(h);
+	h.finish({
+		"p1-execute": { manual_checks: ["try it on\na phone"] }, audit1: { manual_checks: ["try it on a phone", "order the domain"] },
+		"p2-review1": blockers(1), "p2-fix1": { summary: "the domain is gone" }, "p2-review2": { status: "blocked", summary: "s" },
+	});
+	textFor(asked, "finish", [
+		"What the steps left to the owner:\n1. p1-execute: try it on a phone\n2. audit1: order the domain\n",
+		"`owner_tasks`", "`from`", "`no_tasks`", "in one short line in German",
+		"what the run did itself", "what belongs to another plan of the run", "what a later step took back",
+		"- plan 2 `b`: blocked\n  - then p2-fix1: the domain is gone\n",
+	]);
+	const none = new Host({ plans: [draft("a")] });
+	const alone = recording(none);
+	none.finish();
+	assert.doesNotMatch(textFor(alone, "finish", []), /owner_tasks|no_tasks|left to the owner/);
+});
+
+test("a stop that an end check met is told as one, and not as the audit's", () => {
+	const h = new Host({ plans: [draft("a")], endPrompts: ["look"] });
+	const asked = recording(h, (d) => (d.kind === "stop_check" ? { kind: "stop_check", met: true, evidence: "it is" } : h.answerDefault(d)));
+	h.finish({ "end1-check1": stopAt("the price is too high", false) });
+	assert.doesNotMatch(textFor(asked, "finish", ["The run halted at the end check `look`: a stop point of the spec is met"]), /at the audit/);
+	const { state, decision } = asked.find((a) => a.decision.kind === "stop_check")!;
+	const open = { ...state, decision: { decision, turn: true, missed: 0, refused: 0 } };
+	assert.ok(statusText(open, h.now(), dir).includes("Open decision: stop_check (the end check `look`), with `run_stop_check`."));
+	const audit = new Host({ plans: [draft("a")] });
+	audit.finish({ audit1: stopAt("x") });
+	assert.ok(statusText(audit.state, audit.now(), dir).includes("The run halted at the audit: "));
+});
+
 test("a halt without words shows its evidence", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const met = { kind: "stop_check", met: true, evidence: "it is" } as const;

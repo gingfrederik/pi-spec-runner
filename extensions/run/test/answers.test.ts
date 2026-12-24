@@ -196,3 +196,31 @@ test("the wrong kind of answer and a blank text are refused", () => {
 	assert.equal(answerProblems(state, { kind: "compare", plan: 1, run: 1, check: "t" }, { kind: "compare", new_reason: true, why: "" }, SPEC).length, 1);
 	assert.equal(answerProblems(state, { kind: "answer", question: "q" }, { kind: "answer", text: "", choices: [] }, SPEC).length, 1);
 });
+
+test("the finish accounts for every item that the steps left to the owner", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish({ "p1-execute": { manual_checks: ["a", "b", "c"] } });
+	const none = new Host({ plans: [draft("a")] }).state;
+	const problems = (x: object, state = h.state) =>
+		answerProblems(state, { kind: "finish" }, { kind: "finish", opening: "x", ...x }, SPEC).join("\n");
+	const task = (from: number[], text = "Do it.") => ({ text, from });
+	const drop = (item: number, why = "the run did it") => ({ item, why });
+	const cases: [object, RegExp][] = [
+		[{ owner_tasks: [task([1, 3])], no_tasks: [drop(2)] }, /^$/],
+		[{ owner_tasks: [task([1, 2, 3])] }, /^$/],
+		[{ owner_tasks: [], no_tasks: [drop(3), drop(1), drop(2)] }, /^$/],
+		[{}, /^Not accounted for: 1, 2, 3\./],
+		[{ owner_tasks: [], no_tasks: [] }, /^Not accounted for: 1, 2, 3\./],
+		[{ owner_tasks: [task([1])], no_tasks: [drop(2)] }, /^Not accounted for: 3\./],
+		[{ owner_tasks: [task([1, 2, 3, 4])], no_tasks: [drop(0)] }, /^There is no item 4, 0: they go from 1 to 3\.$/],
+		[{ owner_tasks: [task([1, 2, 1]), task([3])] }, /^Named more than once: 1\./],
+		[{ owner_tasks: [task([1, 2]), task([2, 3])] }, /^Named more than once: 2\./],
+		[{ owner_tasks: [task([1, 2, 3])], no_tasks: [drop(3)] }, /^Named more than once: 3\./],
+		[{ owner_tasks: [task([1, 2], " "), task([3])] }, /^The owner task for 1, 2 has no text/],
+		[{ owner_tasks: [task([1, 2, 3]), task([])] }, /^The owner task "Do it\." names no item/],
+		[{ owner_tasks: [task([1, 2])], no_tasks: [drop(3, "")] }, /^Item 3 in no_tasks has no reason/],
+	];
+	for (const [x, want] of cases) assert.match(problems(x), want, JSON.stringify(x));
+	for (const x of [{}, { owner_tasks: [], no_tasks: [] }]) assert.equal(problems(x, none), "");
+	assert.match(problems({ no_tasks: [drop(1)] }, none), /^There is no item 1: the steps left nothing to the owner\. Leave out/);
+});

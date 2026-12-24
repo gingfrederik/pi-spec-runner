@@ -325,10 +325,28 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_finish",
 		label: "Finish the run",
-		description: "Answer the decision `finish`: the first lines of the report.",
+		description: "Answer the decision `finish`: the first lines of the report, and what is left to the owner.",
 		parameters: Type.Object({
 			opening: Type.String({ description: "At most 5 lines: what was built, and what to look at first." }),
 			labels: Type.Optional(env("From each English word of the report to its translation. Required unless the report is in English.")),
+			owner_tasks: Type.Optional(
+				Type.Array(
+					Type.Object({
+						text: Type.String({ description: "What the owner has to do, in one short line." }),
+						from: Type.Array(Type.Number(), { description: "The numbers of the items that it stands for." }),
+					}),
+					{ description: "What only the owner can do, each thing once. Required when the message numbers items." },
+				),
+			),
+			no_tasks: Type.Optional(
+				Type.Array(
+					Type.Object({
+						item: Type.Number({ description: "The item's number." }),
+						why: Type.String({ description: "Why the owner has nothing to do." }),
+					}),
+					{ description: "The items that are no work for the owner. Every number is in one of the two lists, once." },
+				),
+			),
 		}),
 		...ALL,
 		async execute(_id, answer) {

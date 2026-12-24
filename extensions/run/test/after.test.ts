@@ -353,7 +353,7 @@ test("the summary of a repeated execution is the last one's", () => {
 	h.report("p1-execute", { ...stopAt("x"), summary: "half of it" });
 	h.rule();
 	h.report("p1-execute-2", { summary: "all of it" });
-	assert.match(reportText(h.state, { head: null, diff_stat: null, report_dir: "/runs/demo" }), /\| 1 \| a \| running \| all of it \|/);
+	assert.match(reportText(h.state, { head: "c1", diff_stat: null, report_dir: "/runs/demo", report_of: (step) => step }), /\| 1 \| a \| running \| all of it \|/);
 });
 
 /** A complete run. */
