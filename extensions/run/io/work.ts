@@ -79,9 +79,11 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			const { commands, prompts } = checksOf(run, work);
 			const { worktree, lane, base } = whereChecked(run, work.plan);
 			const start = "stage" in work && work.stage === "start";
-			if (!start && work.plan !== "end" && commands.length + prompts.length) {
+			if (!start && commands.length + prompts.length) {
 				await endLeftovers(at.dir.verify, worktree, true); // what a check of the host before has changed is nobody's work
-				const files = notCommitted(worktree, work.plan === "main" ? "the integration worktree" : "the worktree");
+				const files = notCommitted(worktree, typeof work.plan === "number" ? "the worktree" : "the integration worktree");
+				// Not red at the end: that would bring a gap plan, which cannot clean this worktree.
+				if (files && work.plan === "end") return { type: "checked", plan: "end", results: [], prompts: [], not_done: files };
 				if (files) return failed(work, files, at);
 			}
 			const commit = start ? undefined : git(worktree, "rev-parse", "HEAD"); // before the checks: whatever comes meanwhile is not checked

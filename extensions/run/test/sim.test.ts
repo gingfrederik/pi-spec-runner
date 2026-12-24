@@ -570,6 +570,41 @@ test("a sync session whose merge is lost work: the next order has it repaired be
 	assert.doesNotMatch(report, /## Findings not fixed/);
 });
 
+test("a repair that nobody committed in the integration worktree: the checks at the end are not green on it", async (t) => {
+	const { run, sim, report } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ at: ["end"] })],
+		play: (step, _, sim) => {
+			const demo = sim.run.integration_worktree;
+			if (step === "audit1") conflicting(sim, { "health.txt": "bad\n" });
+			if (step !== "main1-sync") return {};
+			git(demo, "merge", "-q", "--no-edit", "-X", "ours", "main");
+			write(demo, { "health.txt": "good\n" });
+			return { status: "failed", summary: "lost" };
+		},
+		then: [{ do: "integrate" }, { do: "feedback", scope: "Make it blue.", paths: [] }],
+	});
+	assert.deepEqual(sim.opened.slice(-4), ["p2-plan", "p2-execute", "p2-review1", "audit2"]); // no gap plan: it could not clean that worktree
+	assert.ok(outcome(run).items.some(({ kind, text }) => kind === "check" && text === "health"));
+	assert.match(top(report), /^# demo: complete with open items\n/);
+	assert.match(top(report), /Check `health`: did not run: the integration worktree \S+demo has files that are not committed \(health\.txt\)/);
+	assert.equal(fs.readFileSync(path.join(run.integration_worktree, "health.txt"), "utf8"), "good\n");
+});
+
+test("the owner edits the integration worktree before the ruling on an end check's stop: the report says that nobody could check it", async (t) => {
+	const { report } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ at: ["end"] }), look(["end"])],
+		play: (step, _, sim) => {
+			if (step !== "end1-check1") return {};
+			write(sim.run.integration_worktree, { "mine.txt": "" });
+			return stopAt(STOP);
+		},
+		then: [{ do: "rule", ruling: "Go on." }],
+	});
+	for (const check of ["health", "look"]) assert.match(report, new RegExp(`Check \`${check}\`: did not .*: the integration worktree .*\\(mine\\.txt\\)`));
+});
+
 test("feedback repairs what the main branch's commits made red, and the next order merges", async (t) => {
 	const { run, repo, sim, dir } = await simulate(t, {
 		plans: [draft("a")],

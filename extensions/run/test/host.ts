@@ -76,6 +76,8 @@ export class Host {
 	/** What git says to each sync with the main branch in turn. None left: the main branch did not move. */
 	syncs: ({ moved: boolean } | { conflict: string } | { reason: string })[] = [];
 	mainFails: string | null = null;
+	/** Why the checks at the end cannot be done. */
+	endNotDone: string | null = null;
 	opts: Required<Options>;
 
 	constructor(opts: Options) {
@@ -179,6 +181,7 @@ export class Host {
 				return this.send({ type: "plan_started", plan, branch: `demo-${plan}`, worktree: `/r/.worktrees/demo-${plan}` });
 			}
 			case "verify": {
+				if (work.plan === "end" && this.endNotDone) return this.send({ type: "checked", plan: "end", results: [], prompts: [], not_done: this.endNotDone });
 				if (work.plan === "end") return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts: this.opts.endPrompts });
 				if (!("stage" in work)) {
 					const prompts = this.state.deliveries.at(-1)!.moved ? this.opts.prompts : [];

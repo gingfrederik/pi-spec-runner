@@ -173,6 +173,8 @@ At the end, `npm run test:slow` has to pass.
 - It runs before every merge of a plan, or only at the end. You can also say for which files it is needed.
 - Only a commit that the checks saw is merged. When you commit in a plan's worktree after them, for example before a
   ruling, all of them run again, also those that had passed. A review reads that commit only when one was still due.
+- The checks at the end are not done while `.worktrees/<slug>` has files that are not committed. The report then
+  lists those checks as open and names the files.
 - A plan with red checks after its work gets one repair for all of them together. When one is red after that, the
   plan does not merge. What is red at the end becomes a new plan, together with what the audit finds missing, two
   times at most.

@@ -292,6 +292,14 @@ test("the finish names what the checks at the end left open", () => {
 	textFor(asked, "finish", ["- check `look`: red\n", "- not checked by call: dark mode\n"]);
 });
 
+test("the finish says why a check at the end did not run", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
+	h.endNotDone = "files are not committed";
+	const asked = recording(h);
+	h.finish();
+	textFor(asked, "finish", ["- check `load`: did not run: files are not committed\n"]);
+});
+
 test("the finish of a halted run says that a check did not run", () => {
 	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
 	const asked = recording(h);

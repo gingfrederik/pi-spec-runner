@@ -176,9 +176,9 @@ function openCheck(run: RunState, name: string, facts: Facts, say: Say): string 
 
 /** The orchestrator hears it in these words too, so that its opening says the same as the report. */
 export function whyOpen(run: RunState, name: string, last: LastResult, say: Say = (label) => label): string {
-	const { at, result } = last;
+	const { at, result, not_done } = last;
 	if (result) return say(resultWord(result));
-	if (typeof at !== "number") return say(noResult(run, name, last));
+	if (typeof at !== "number") return `${say(noResult(run, name, last))}${not_done === undefined ? "" : `: ${oneLine(not_done)}`}`;
 	const merged = run.plans.filter((p) => p.merged).flatMap((p) => p.check_runs.flatMap((r) => r.results));
 	const ran = [...(run.baseline?.results ?? []), ...merged].some((r) => r.check === name);
 	return ran ? `${say("did not run before the merge of")} ${say("Plan")} ${at}` : say("never ran");

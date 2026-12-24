@@ -202,8 +202,10 @@ export function stale(run: RunState): At[] {
 	const isStale = (p: Plan) => orNothing(() => [unchecked(run, p) ?? ""])[0];
 	const plans = run.plans.filter((p) => p.status === "running" && p.branch && !busy(p.n) && isStale(p)).map((p) => p.n);
 	const round = run.audits.at(-1);
-	const checked = round && !round.closed && branchExists(run.main_checkout, run.slug) && round.checks?.commit;
-	return checked && tipOf(run.main_checkout, run.slug) !== checked ? [...plans, "end"] : plans;
+	const commit = round && !round.closed && round.checks?.commit;
+	const { integration_worktree: here, slug } = run;
+	const endIsStale = () => commit && (tipOf(here, slug) !== commit || notCommitted(here, "the integration worktree") !== null);
+	return orNothing(() => (endIsStale() ? ["end"] : [])).length ? [...plans, "end"] : plans;
 }
 
 /** Moves the planner's file into the run's folder and returns its new path. A committed one stays, too. */

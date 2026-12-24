@@ -363,6 +363,16 @@ test("a command with backticks stays code", () => {
 	assert.ok(row(h, "test")!.includes("| ``` echo ``date`` \\| cat `x` ``` |"), row(h, "test"));
 });
 
+test("end checks that could not be done say why", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look"] });
+	h.endNotDone = "the worktree has\nfiles";
+	h.finish();
+	const text = report(h);
+	const why = "did not run: the worktree has files";
+	assertHas(firstTen(text), "# demo: complete with open items", `- Check \`load\`: ${why}\n`, `- Check \`look\`: ${why}`);
+	assert.equal(row(h, "load"), "| load | AGENTS.md | `load` | green | did not run, at the end | — |");
+});
+
 test("a stop point that an end check met names the check, and the one after it did not run", () => {
 	const h = endedPrompts({ endPrompts: ["look", "call"] }, { "end1-check1": stopAt("the price is too high") });
 	const text = assertHalt(h, ["Stop point met at the end check `look`: “the price is too high” — the price is too high: seen"]);

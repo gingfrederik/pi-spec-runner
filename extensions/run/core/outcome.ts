@@ -59,6 +59,7 @@ export type LastResult = {
 	result: CheckResult | null; // null: it has none from there
 	needed: boolean; // false: what merged touches nothing that a prompt check looks at. A command has a result from the baseline
 	sessions: Step[]; // of a prompt check: the one with the result, or else all that brought none there
+	not_done?: string; // why no check could be done there
 };
 
 /**
@@ -84,10 +85,11 @@ export function lastResults({ setup, baseline, plans, audits, deliveries, resume
 		for (const { at, run, steps } of places.toSorted((a, b) => Date.parse(a.when(name)) - Date.parse(b.when(name)))) {
 			const asked = at === "main" || check.at.includes(at === "end" ? "end" : "plan");
 			const result = run?.results.find((r) => r.check === name) ?? null;
-			const always = at !== "main" && !paths.length; // that merge does not repeat every prompt check
+			const not_done = run?.not_done; // then nobody looked which checks apply
+			const always = at !== "main" && (!paths.length || not_done !== undefined); // that merge does not repeat every prompt check
 			if (asked && (result || always || run?.prompts.includes(name))) {
 				const sessions = steps.filter((s) => s.check === name && s.report && (!result || s.name === result.step));
-				last.set(name, { at, result, needed: true, sessions });
+				last.set(name, { at, result, needed: true, sessions, ...(not_done !== undefined && { not_done }) });
 			} else if (asked && at !== "main" && (at === "end" || last.get(name)!.at === null)) {
 				// The diff at the end is the whole run's: what it does not touch is as it was before the run.
 				last.set(name, before(check, !isPrompt(check)));

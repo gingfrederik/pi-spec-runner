@@ -252,6 +252,16 @@ test("a plan whose worktree is gone is merged when its branch is what the checks
 	assert.deepEqual([stale(at.run), (await go(merge)).type, git(repo, "show", "demo:b.txt")], [[], "merged", "b"]);
 });
 
+test("files that are not committed in the integration worktree: the checks at the end are not done", async (t) => {
+	const { at, list, check, say } = setUp(t);
+	at.run.setup!.checks = [{ ...check, at: ["end"], command: say("load") }, prompted("tour", { at: ["end"] })];
+	write(at.run.integration_worktree, { "mine.txt": "" });
+	const { not_done, ...event } = (await doWork({ do: "verify", plan: "end" }, at)) as Extract<WorkEvent, { type: "checked" }>;
+	assert.deepEqual(event, { type: "checked", plan: "end", results: [], prompts: [] });
+	assert.match(not_done!, /the integration worktree \S+demo has files that are not committed \(mine\.txt\)/);
+	assert.deepEqual(list(), []);
+});
+
 test("a worktree that git cannot read does not stop the look at the run, and is not merged", async (t) => {
 	const { repo, at, go, plan } = setUp(t);
 	await go(start);
@@ -272,6 +282,10 @@ test("the end of the run is stale when the integration branch got a commit after
 	at.run.audits[0].checks = { stage: "end", results: [], prompts: [], compared: [], after: null, commit: checked.commit };
 	assert.deepEqual([checked.commit, stale(at.run)], [git(repo, "rev-parse", "demo"), []]);
 	commit(at.run.integration_worktree, { "b.txt": "b" });
+	assert.deepEqual(stale(at.run), ["end"]);
+	at.run.audits[0].checks.commit = git(repo, "rev-parse", "demo");
+	assert.deepEqual(stale(at.run), []);
+	write(at.run.integration_worktree, { "mine.txt": "" });
 	assert.deepEqual(stale(at.run), ["end"]);
 	at.run.audits[0].closed = true;
 	assert.deepEqual(stale(at.run), []);

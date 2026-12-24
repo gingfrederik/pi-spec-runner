@@ -81,6 +81,21 @@ test("a red end check alone brings a gap plan", () => {
 	assert.equal(outcome(h.state).result, "complete");
 });
 
+test("end checks that could not be done are all open, and bring no gap plan: none could change that", () => {
+	const h = toAudit({ checks: ["test", "load"], endChecks: ["load"], endPrompts: ["look"] });
+	const { setup } = h.state;
+	h.state = { ...h.state, setup: { ...setup!, checks: setup!.checks.map((c) => (c.name === "test" ? c : { ...c, paths: ["src"] })) } };
+	h.endNotDone = "files";
+	assert.deepEqual(h.report("audit1"), ["verify end", ...over]);
+	assert.deepEqual([outcome(h.state).result, items(h), h.state.plans.length], ["complete with open items", ["check: load", "check: look"], 1]);
+	h.endNotDone = null;
+	h.feedBack();
+	merge(h, 2);
+	assert.deepEqual(h.report("audit2"), ["verify end", "end2-check1"]);
+	h.report("end2-check1");
+	assert.equal(outcome(h.state).result, "complete");
+});
+
 test("after two gap plans what is red stays open", () => {
 	const h = toAudit({ endChecks: ["load"], endPrompts: ["look"] });
 	h.alwaysRed.end = ["load"];
