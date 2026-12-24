@@ -16,7 +16,7 @@ export const LABELS = [
 	// Plans and open items
 	"Plan", "pending", "running", "merged", "blocked", "skipped", "not finished", "Gap", "the audit did not finish",
 	"no audit of the final commit", "Unresolved blocking finding", "Status", "Summary", "Findings per round", "blocking",
-	"Unresolved", "Time", "Not in the audit", "Branch", "Worktree",
+	"Unresolved", "Time", "Not in the audit, except what a later plan took over", "Branch", "Worktree",
 	// Checks
 	"Check", "Asked by", "Command", "Baseline", "Last result", "Log", "green", "red", "timed out", "never ran", "did not run",
 	"did not run before the merge of", "did not finish", "not needed", "ran only for a plan that did not merge", "could not check",
@@ -304,7 +304,7 @@ function leftOut(plan: Plan, say: Say): string[] {
 	const { why, scope, branch, worktree } = plan;
 	return [
 		`- ${planName(plan, say)}: ${oneLine(why?.reason ?? say("not finished"))}`,
-		`  - ${say("Not in the audit")}: ${oneLine(scope)}`,
+		`  - ${say("Not in the audit, except what a later plan took over")}: ${oneLine(scope)}`,
 		...(branch ? [`  - ${say("Branch")}: \`${branch}\``] : []),
 		...(worktree ? [`  - ${say("Worktree")}: \`${worktree}\``] : []),
 	];

@@ -173,9 +173,9 @@ test("a blocked plan shows its reason, branch and worktree, and its dependent is
 	h.report("audit1");
 	const plans = section(report(h), "Plans");
 	assertHas(plans, "| 1 | a | blocked |", "| 2 | b | skipped |",
-		"- Plan 1 `a`: p1-plan blocked: no token\n  - Not in the audit: the parser",
+		"- Plan 1 `a`: p1-plan blocked: no token\n  - Not in the audit, except what a later plan took over: the parser",
 		"  - Branch: `demo-1`\n  - Worktree: `/r/.worktrees/demo-1`",
-		"- Plan 2 `b`: plan 1 is blocked\n  - Not in the audit: the printer");
+		"- Plan 2 `b`: plan 1 is blocked\n  - Not in the audit, except what a later plan took over: the printer");
 });
 
 test("a plan's row has its summary, findings per round, what is unresolved, and its time", () => {
