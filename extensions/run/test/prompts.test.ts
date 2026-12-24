@@ -405,7 +405,8 @@ test("a check's prompt is the repo's own", () => {
 		role.includes("`blocking` is true when by the check's own words the work must not merge like this, or for a correctness problem or a failed requirement."),
 		role,
 	);
-	assert.ok(role.includes("What you cannot check goes into `not_checked`, and is no reason to report `failed`."), role);
+	const unchecked = "What the prompt asks for and you cannot check goes into `not_checked`, and nothing else does. It is no reason to report `failed`.";
+	assert.ok(role.includes(unchecked), role);
 	assert.ok(role.includes("under `findings`, [] for nothing"), role);
 	assert.ok(role.includes(`in \`${dir.step("p1-check1").evidence}\` and name them under \`evidence\``), role);
 	assert.ok(launch.contract.includes(role), launch.contract);

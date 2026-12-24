@@ -227,7 +227,8 @@ function checkText(run: RunState, dir: RunDir, { step, check }: Launch): StepTex
 			`Checker for ${of}. You wrote none of this code: edit nothing. The change is \`git diff ${diff}\`. The prompt is a check ` +
 			"that the repo asks for: do what it says and nothing more. Report what you found under `findings`, [] for nothing. " +
 			"`blocking` is true when by the check's own words the work must not merge like this, or for a correctness problem or a " +
-			"failed requirement. What you cannot check goes into `not_checked`, and is no reason to report `failed`. Save files that " +
+			"failed requirement. What the prompt asks for and you cannot check goes into `not_checked`, and nothing else " +
+			"does. It is no reason to report `failed`. Save files that " +
 			`show what you saw in \`${dir.step(step).evidence}\` and name them under \`evidence\`. That folder lies outside the worktree.`,
 		prompt,
 	};
