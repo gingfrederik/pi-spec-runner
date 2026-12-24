@@ -93,8 +93,15 @@ export function stepLaunch(
 
 function stepContract(run: RunState, dir: RunDir, step: string, role: string): string {
 	const notes = run.notes.length ? ` The owner also decided, in a conversation the spec does not contain:\n\n${bullets(run.notes)}` : "";
-	const values = { STEP: step, ROLE: role, LANGUAGE: run.language, SPEC: dir.spec, NOTES: notes };
+	const values = { STEP: step, ROLE: role, LANGUAGE: run.language, SPEC: dir.spec, NOTES: notes, PROMPT_CHECKS: promptChecksText(run) };
 	return contractText(fs.readFileSync(CONTRACT, "utf8"), values, run.references);
+}
+
+/** A step reads in the repo's files that a check needs a session of its own. Unless it knows better, it leaves that to the owner. */
+function promptChecksText({ setup }: RunState): string {
+	const checks = setup!.checks.filter(isPrompt).map(({ name, source }) => `${name} (${source})`);
+	if (!checks.length) return "";
+	return ` The run itself does these other checks, each in a session of its own, so they are nobody else's work: ${checks.join(", ")}.`;
 }
 
 export const bullets = (items: string[]) => items.map((item) => `- ${oneLine(item)}`).join("\n");

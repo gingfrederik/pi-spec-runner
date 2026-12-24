@@ -232,8 +232,8 @@ function finishFacts(run: RunState): string {
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
-		// The steps' texts tell of a check that was red. Without this the opening says that it still is.
-		...(passed.length ? ["", `Checks that passed the last time they ran: ${passed.join(", ")}.`] : []),
+		// The steps' texts tell of a check that was red, or that has to run yet. Without this the opening says so too.
+		...(passed.length ? ["", `The run itself did these checks, and they passed the last time: ${passed.join(", ")}. They are not left to anyone.`] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),
 		...(run.halt ? ["", haltText(run)] : []),
 		...ownerTasksAsked(run),

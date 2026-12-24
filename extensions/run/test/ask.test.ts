@@ -325,7 +325,7 @@ test("the finish names the checks that passed in the end, also one that was red 
 	h.go();
 	h.finish({ "p1-check1": blockers(1) });
 	assert.equal(h.state.plans[0].status, "merged");
-	textFor(asked, "finish", ["Checks that passed the last time they ran: test, look, call.\n"]);
+	textFor(asked, "finish", ["The run itself did these checks, and they passed the last time: test, look, call. They are not left to anyone.\n"]);
 });
 
 test("the finish says what the fixes changed after the executor's summary", () => {

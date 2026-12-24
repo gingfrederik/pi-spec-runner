@@ -77,6 +77,14 @@ test("every kind of step is launched with a filled contract and prompt, in its w
 	}
 });
 
+test("a step's contract names the checks that the run does in sessions of their own", () => {
+	const h = started(new Host({ plans: [draft("a")], prompts: ["look"], endPrompts: ["call"] }));
+	const { contract } = launchOf(h, "p1-plan");
+	const line = "of a clean worktree. The run itself does these other checks, each in a session of its own, so they are nobody else's work: look (AGENTS.md), call (AGENTS.md).\n";
+	assert.ok(contract.includes(line), contract);
+	assert.ok(launchOf(started(), "p1-plan").contract.includes("of a clean worktree.\n"));
+});
+
 test("every step's contract holds the rules of a step, and stays short", () => {
 	const { contract } = launchOf(started(), "p1-plan");
 	const rules = [
@@ -87,8 +95,7 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 	assert.doesNotMatch(contract, /own words/);
 	const left =
 		"`manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does " +
-		"itself is never in it: its own reviews, the checks that the repo asks for before a merge, its merges, the other plans, the " +
-		"check of a stop point.";
+		"itself is never in it: its own reviews, all these checks, its merges, the other plans, the check of a stop point.";
 	assert.ok(contract.includes(left), contract);
 	const findings =
 		"**Findings.** Something broken, or much worse than before, that you see and do not fix goes into `findings` where `report_step` has " +
