@@ -157,6 +157,12 @@ test("a call from the orchestrator's own tab, which opening would close, is refu
 	assert.deepEqual(s.calls, []);
 	assert.equal(readJson<{ handle: string }>(s.dir.orchestrator.process)!.handle, "@3");
 
+	const written = new Date(Date.now() - 3 * 86_400_000);
+	fs.utimesSync(s.dir.orchestrator.process, written, written); // our parent only has the id that the tab's shell had then
+	await startRun(s.hand, s.caller);
+	assert.deepEqual(s.calls, [opened(s)]);
+
+	s.calls.length = 0;
 	tabLeft(s, process.ppid, process.pid); // the run is driven: nothing is closed
 	await startRun(s.hand, s.caller);
 	assert.deepEqual(s.calls, [["focus", "@3"]]);

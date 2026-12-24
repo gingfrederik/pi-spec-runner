@@ -251,6 +251,18 @@ test("a tab that does not open keeps the session for the next try", async (t) =>
 	assert.equal(sessionIn(s.files.launch), "s-old");
 });
 
+test("a record that is written back after that keeps its age: later its shell's id can be another program's", async (t) => {
+	const s = setUp(t);
+	leftBy(s, deadPid(), liveShell(t));
+	const written = new Date(Date.now() - 3 * 86_400_000);
+	fs.utimesSync(s.files.process, written, written);
+	const { calls, mux } = recording();
+	await assert.rejects(openOrchestrator(s.run, s.dir, given, recording(true).mux), /no server/);
+	await openOrchestrator(s.run, s.dir, given, mux);
+	assert.deepEqual(calls, [opened(s)]);
+	assert.equal(sessionIn(s.files.launch), "s-old");
+});
+
 test("a tab whose files cannot be written keeps the session for the next try", async (t) => {
 	const s = setUp(t);
 	leftBy(s, deadPid(), deadPid());

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -7,7 +8,7 @@ import { defaultRun } from "../../worktree/fill.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { readJson, runDir, writeJson } from "../io/dir.ts";
 import { carriedEnv, closeStep, contractText, launchStep, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
-import { bootId } from "../io/lease.ts";
+import { bootId, isAlive } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
@@ -133,6 +134,8 @@ test("nothing opens without the worktree or for a lane the run does not have", a
 	assert.deepEqual([s.calls, fs.existsSync(s.files.launch)], [[], false]);
 });
 
+/** Makes the record three days old, so that the process with its id is a younger one, another program. */
+const makeOld = (file: string) => fs.utimesSync(file, new Date(), new Date(Date.now() - 3 * 86_400_000));
 const open3 = (): StepProcess => ({ pid: process.pid, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
 
 for (const [name, change, does, handle, gone] of [
@@ -149,6 +152,14 @@ for (const [name, change, does, handle, gone] of [
 		assert.equal(await launchStep(s.run, s.dir, s.launch, s.tools), handle);
 		assert.deepEqual(s.calls.map(([what, arg]) => (what === "close" ? `close ${arg}` : what)), does);
 	});
+
+test("launching again: another program has the id of the shell that wrote the record", async (t) => {
+	const s = setUp(t);
+	writeJson(s.files.process, open3());
+	makeOld(s.files.process);
+	assert.equal(await launchStep(s.run, s.dir, { ...s.launch, session_id: "s-2" }, s.tools), "@7");
+	assert.deepEqual(s.calls.map(([what]) => what), ["open"]); // window @3 can be anybody's
+});
 
 test("an open that fails although the window runs is no failure; otherwise nothing can start later", async (t) => {
 	const s = setUp(t);
@@ -199,6 +210,9 @@ test("sessionRuns: its pi runs in an open window, and nothing is known without a
 	writeJson(s.files.process, { ...open3(), boot_id: "earlier" });
 	assert.equal(await runs(), false);
 	writeJson(s.files.process, open3());
+	makeOld(s.files.process);
+	assert.equal(await runs(), false);
+	writeJson(s.files.process, open3());
 	s.gone.push("@3");
 	assert.equal(await runs(), false);
 });
@@ -209,6 +223,18 @@ test("closeStep closes nothing without a live record", async (t) => {
 	writeJson(s.files.process, { ...open3(), boot_id: "earlier" });
 	await closeStep(s.files, s.tools.mux);
 	assert.deepEqual(s.calls, []);
+});
+
+test("closeStep leaves another program alone that has the shell's id by now", async (t) => {
+	const s = setUp(t);
+	const other = spawn("/bin/bash", ["-c", "sleep 60 & echo $!; wait"], { stdio: ["ignore", "pipe", "ignore"] });
+	const [line] = await once(other.stdout, "data");
+	const child = Number(line);
+	t.after(() => [child, other.pid!].forEach((pid) => isAlive({ pid, boot_id: "" }) && process.kill(pid)));
+	writeJson(s.files.process, { ...open3(), pid: other.pid! });
+	makeOld(s.files.process);
+	await closeStep(s.files, s.tools.mux, 100);
+	assert.deepEqual([s.calls, isAlive({ pid: child, boot_id: "" })], [[], true]);
 });
 
 test("closeStep ends a pi that outlives its window", { skip: noTmux }, async (t) => {

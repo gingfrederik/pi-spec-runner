@@ -6,8 +6,8 @@ import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } fr
 import { newRun, type RunState } from "../core/state.ts";
 import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
 import { mainBranch, openIntegration } from "../io/git.ts";
-import type { StepProcess } from "../io/launch.ts";
-import { holds, isAlive, type Owner } from "../io/lease.ts";
+import { shellOf } from "../io/launch.ts";
+import { holds, type Owner } from "../io/lease.ts";
 import { type Multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
 import { openOrchestrator } from "../io/orchestrator.ts";
 import { roleEnv } from "../role.ts";
@@ -94,8 +94,8 @@ function inMain(file: string, main: string): string {
 /** Opening the tab closes the old one of a run that nobody drives, and with it a caller that runs in there. */
 function refuseOwnTab(dir: RunDir, slug: string): void {
 	const driver = readJson<Owner>(dir.owner);
-	const tab = readIntact<StepProcess>(dir.orchestrator.process);
-	if ((driver && holds(driver)) || !tab || !isAlive(tab) || !runsUnder(tab.pid)) return;
+	const tab = shellOf(dir.orchestrator);
+	if ((driver && holds(driver)) || !tab || !runsUnder(tab.pid)) return;
 	throw new Error(
 		`This session runs in the orchestrator's tab of run ${slug}, which nobody drives now: opening it again would close ` +
 			"this tab. Quit Pi here, or call start_run from a session in another tab.",

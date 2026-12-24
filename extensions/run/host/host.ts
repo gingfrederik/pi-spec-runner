@@ -19,7 +19,7 @@ import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
 import { behind, branchRef, lacks, takePlan } from "../io/git.ts";
-import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -599,8 +599,8 @@ export class RunHost {
 	private async giveUp({ name }: Step, why: string): Promise<void> {
 		const { mux } = this.options;
 		const files = this.dir.step(name);
-		const record = readIntact<StepProcess>(files.process);
-		const pane = record && isAlive(record) ? await mux.tail(record.handle) : ""; // later its handle can be another window
+		const shell = shellOf(files);
+		const pane = shell ? await mux.tail(shell.handle) : ""; // later its handle can be another window
 		this.end.signal.throwIfAborted();
 		await closeStep(files, mux);
 		this.end.signal.throwIfAborted();

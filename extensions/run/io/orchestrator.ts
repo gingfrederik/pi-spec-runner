@@ -89,11 +89,15 @@ export async function openOrchestrator(
 	fs.chmodSync(files.launch, 0o755);
 	// Removed last: it holds the session's id, and a write above can fail. The new tab must not find it:
 	// by then a dead shell's pid can belong to another program.
+	const written = fs.statSync(files.process, { throwIfNoEntry: false })?.mtime;
 	fs.rmSync(files.process, { force: true });
 	try {
 		return { handle: await mux.open(run.mux, run.slug, "orchestrator", run.main_checkout, files.launch), how: "opened" };
 	} catch (e) {
-		if (old && !fs.existsSync(files.process)) writeJson(files.process, old); // the next try opens the same session
+		if (old && written && !fs.existsSync(files.process)) {
+			writeJson(files.process, old); // the next try opens the same session
+			fs.utimesSync(files.process, written, written); // `shellOf` asks for its age
+		}
 		throw e;
 	}
 }

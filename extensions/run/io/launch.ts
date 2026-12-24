@@ -5,7 +5,7 @@ import { defaultRun } from "../../worktree/fill.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { RunInfo, RunState, Setup } from "../core/state.ts";
 import { readIntact, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
-import { isAlive, type Proc } from "./lease.ts";
+import { isAlive, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
 
 export type StepLaunch = {
@@ -19,11 +19,19 @@ export type StepLaunch = {
 	flags?: string[]; // more flags for this pi
 };
 /**
- * `process.json`, written by the launch file. `handle` is its window while `isAlive(p)`; afterwards a
- * tmux id can be another window. The shell lives a moment longer than a window that is closed, so
- * only the multiplexer knows whether it is open. pi itself runs while `exit_code` is null.
+ * `process.json`, written by the launch file. `handle` is its window while the shell runs (`shellOf`);
+ * afterwards a tmux id can be another window. The shell lives a moment longer than a window that is
+ * closed, so only the multiplexer knows whether it is open. pi itself runs while `exit_code` is null.
  */
 export type StepProcess = Proc & { session_id: string; handle: string; exit_code: number | null };
+
+/** The record while its shell runs. Another program can have its id by now: one that started after the shell wrote the file. */
+export function shellOf(files: StepDir): StepProcess | null {
+	const record = readIntact<StepProcess>(files.process);
+	if (!record || !isAlive(record)) return null;
+	const written = fs.statSync(files.process, { throwIfNoEntry: false })?.mtimeMs ?? Number.NaN;
+	return startOf(record.pid) - written > SAME_TIME_MS ? null : record;
+}
 
 /** Fills in each `{{NAME}}` once: a value that holds one itself stays as it is. */
 export function contractText(template: string, values: Record<string, string>, references: RunInfo["references"]): string {
@@ -114,8 +122,8 @@ export async function launchStep(
 	if (!fs.statSync(launch.cwd, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`there is no folder ${launch.cwd}`);
 	const text = launchFile(run, launch, files, { agent_dir, PATH });
 
-	const old = readIntact<StepProcess>(files.process);
-	if (old && isAlive(old) && (await mux.alive(old.handle))) {
+	const old = shellOf(files);
+	if (old && (await mux.alive(old.handle))) {
 		if (old.session_id === launch.session_id && old.exit_code === null) return old.handle;
 		await mux.close(old.handle);
 	}
@@ -128,8 +136,8 @@ export async function launchStep(
 	} catch (e) {
 		// The multiplexer can be late with its answer and open the window all the same.
 		await new Promise((resolve) => setTimeout(resolve, wait_ms));
-		const late = readIntact<StepProcess>(files.process);
-		if (late && isAlive(late)) return late.handle;
+		const late = shellOf(files);
+		if (late) return late.handle;
 		fs.rmSync(files.launch, { force: true }); // a tab that appears later still runs nothing
 		throw e;
 	}
@@ -144,15 +152,15 @@ export function carriedEnv(env: NodeJS.ProcessEnv = process.env): Record<string,
 
 /** Its pi runs in an open window. Null: the launch file has not written its record yet. */
 export async function sessionRuns(files: StepDir, mux: Multiplexer): Promise<boolean | null> {
-	const record = readIntact<StepProcess>(files.process);
-	if (!record) return null;
-	return record.exit_code === null && isAlive(record) && (await mux.alive(record.handle));
+	if (!readIntact<StepProcess>(files.process)) return null;
+	const record = shellOf(files);
+	return record !== null && record.exit_code === null && (await mux.alive(record.handle));
 }
 
 /** Closes the step's window and returns when its pi is gone; ends that pi by its id after `wait_ms`. */
 export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
-	const record = readIntact<StepProcess>(files.process);
-	if (!record || !isAlive(record)) return; // a tmux id can be another window by now
+	const record = shellOf(files);
+	if (!record) return; // a tmux id can be another window by now
 	const children = await childrenOf(record.pid); // asked now: without its shell a process has another parent
 	await mux.close(record.handle);
 	const limit = Date.now() + wait_ms;
