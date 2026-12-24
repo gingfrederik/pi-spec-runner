@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
+import { shellQuote } from "../../worktree/rewrite.ts";
 import type { Time } from "../core/state.ts";
 import { readJson, writeJson } from "./dir.ts";
 import { bootId, isAlive, isThisBoot, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
@@ -48,8 +49,9 @@ export async function runCommand(
 		const running: Running = { pid: process.pid, boot_id: bootId(), started: new Date().toISOString(), worktree: realPath(cwd), put_back };
 		writeJson(path.join(folder, RUNNING), running);
 		const jobs = given ?? new JobTable({ logDir: folder });
-		const job = jobs.start(command, cwd, { ...process.env, ...env });
-		if (job.pid) fs.writeFileSync(path.join(folder, GROUP), `${job.pid}`);
+		// Its own shell records the group, and only then becomes the command: this host can die right after the start.
+		const recorded = `echo $$ > ${shellQuote(path.join(folder, GROUP))} && exec /bin/bash -c ${shellQuote(command)}`;
+		const job = jobs.start(recorded, cwd, { ...process.env, ...env });
 		// Counts pieces and reads no clock: a piece in which the computer slept all night is one piece.
 		let result: JobResult = { state: "running", tail: "" };
 		for (let left = limit_min * 60_000; left > 0 && result.state === "running" && !signal?.aborted; left -= PIECE_MS) {
