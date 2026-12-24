@@ -153,6 +153,13 @@ test("a planner that does not name its plan is asked for it, and not to commit o
 	write(repo, { "docs/superpowers/plans/a.md": "x" });
 	const { problems } = checkReport(aDraft({ recommended_executor: "executing-plans" }), at(repo, "plan"));
 	assert.deepEqual(problems, ["plan_path: name the plan file you wrote."]);
+	const outside = path.join(makeTmp(t), "a.md");
+	fs.writeFileSync(outside, "x");
+	for (const plan_path of ["", "docs", "no.md", outside]) {
+		const wrong = checkReport(aDraft({ plan_path, recommended_executor: "executing-plans" }), at(repo, "plan")).problems;
+		assert.equal(wrong.length, 1, plan_path);
+		assert.match(wrong[0], /^plan_path: (there is no file|.* is not in this worktree)/);
+	}
 });
 test("named files exist, and a plan is in the worktree", (t) => {
 	const repo = makeRepo(t);

@@ -136,9 +136,10 @@ function aboutChanges({ kind, worktree, start }: StepPlace): string[] {
 }
 
 function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undefined): string[] {
-	const own = kind === "plan" && plan_path ? pathIn(worktree, plan_path) : null;
-	// Until the planner names its plan, that file would count as left over. It would then commit or move it.
-	const left = kind === "plan" && plan_path === undefined ? "" : statusOf(worktree, own);
+	const own = kind === "plan" && plan_path && isFile(plan_path) ? pathIn(worktree, plan_path) : null;
+	// Until the planner names its plan, that file would count as left over, and it would commit or move it. `done` is refused then
+	// all the same: the loop over the named files and `aboutKind` ask for a file in the worktree.
+	const left = kind === "plan" && own === null ? "" : statusOf(worktree, own);
 	const problems = left ? [`The worktree is not clean. Commit what belongs to the step and remove the rest:\n${shown(left)}`] : [];
 	// The status is clean when everything was settled the way HEAD has it.
 	const git_dir = runGit(["-C", worktree, "rev-parse", "--absolute-git-dir"]).trim();
