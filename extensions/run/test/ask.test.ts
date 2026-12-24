@@ -288,7 +288,23 @@ test("the finish names what the checks at the end left open", () => {
 	h.go();
 	h.state = { ...h.state, gap_plans_left: 0 };
 	h.finish({ "end1-check1": blockers(1), "end1-check2": { not_checked: ["dark mode"] } });
-	textFor(asked, "finish", ["- check `look` is red, did not run or did not finish\n", "- not checked by call: dark mode\n"]);
+	textFor(asked, "finish", ["- check `look` is red\n", "- not checked by call: dark mode\n"]);
+});
+
+test("the finish of a halted run says that a check did not run", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	const asked = recording(h);
+	h.go();
+	h.finish({ "p1-plan": stopAt(WORDS) });
+	textFor(asked, "finish", ["- check `look` did not run\n"]);
+});
+
+test("the finish says that a check at the end did not finish", () => {
+	const h = new Host({ plans: [draft("a")], endPrompts: ["look"] });
+	const asked = recording(h);
+	h.go();
+	h.finish({ "end1-check1": { status: "failed" }, "end1-check2": { status: "failed" } });
+	textFor(asked, "finish", ["- check `look` did not finish\n"]);
 });
 
 test("the finish says how each plan ended, also one that merged after the model was last asked", () => {

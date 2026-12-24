@@ -234,7 +234,7 @@ function finishFacts(run: RunState): string {
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
 		// The steps' texts tell of a check that was red. Without this the opening says that it still is.
 		...(passed.length ? ["", `Checks that passed the last time they ran: ${passed.join(", ")}.`] : []),
-		...(items.length ? ["", "Open items:", bullets(items.map(openItem))] : []),
+		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),
 		...(run.halt ? ["", haltText(run)] : []),
 		...ownerTasksAsked(run),
 		"",
@@ -272,13 +272,16 @@ function labelsAsked(language: string): string {
 	return `Give \`labels\`: each of these words in ${language}:\n${bullets([...LABELS])}\nThe key is the English word as written here.`;
 }
 
-function openItem({ kind, plan, text, check }: OpenItem): string {
+function openItem(run: RunState, { kind, plan, text, check }: OpenItem): string {
 	switch (kind) {
 		case "plan": return `plan ${plan} is ${text}`;
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
-		case "check": return `check \`${text}\` is red, did not run or did not finish`;
+		case "check": {
+			const { result, sessions } = ownResults(run).get(text)!;
+			return `check \`${text}\` ${result ? "is red" : sessions.length ? "did not finish" : "did not run"}`;
+		}
 		case "unchecked": return `not checked by ${check}: ${text}`;
 	}
 }
