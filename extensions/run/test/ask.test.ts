@@ -54,6 +54,7 @@ test("the setup is asked with the main checkout and the rules for checks and lan
 		"instructions that do not say it mean one lane.",
 		"A check is a `command`, or a `prompt` where the repo's instructions name a skill or describe something that no command does.",
 		"Take the repo's own words, and never make up a check.",
+		"A command that these instructions name as the repo's verification or its tests, without saying when, is asked for before every merge.",
 		"A check asked for at the end or before a release belongs here too, with `at: [\"end\"]`.",
 	]);
 });

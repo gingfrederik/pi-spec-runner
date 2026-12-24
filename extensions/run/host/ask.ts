@@ -68,7 +68,8 @@ function setupFacts(run: RunState): string {
 		"- `install_command`, for example `npm ci`;",
 		"- `checks`: every check the repo requires before a merge, none of your own. A check is a `command`, or a `prompt` where the " +
 			"repo's instructions name a skill or describe something that no command does. Take the repo's own words, and never make up a " +
-			"check. A check asked for at the end or before a release belongs here too, with `at: [\"end\"]`. `source` is the file that " +
+			"check. A command that these instructions name as the repo's verification or its tests, without saying when, is asked for before " +
+			"every merge. A check asked for at the end or before a release belongs here too, with `at: [\"end\"]`. `source` is the file that " +
 			"asks for it. A condition that paths can express becomes `paths`; any other is dropped and the check always runs. `fresh` " +
 			"when the repo says a result must not be reused. `timeout_min` 60 unless the repo says more;",
 		"- `env`: environment variables a rule in the repo's instructions needs in every session and check, usually `{}`;",
