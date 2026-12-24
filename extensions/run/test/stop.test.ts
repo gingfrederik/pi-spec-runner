@@ -31,7 +31,7 @@ test("a merge that is under way when the other plan stops still counts", () => {
 	const step = "p1-review1";
 	h.send({ type: "reported", step, report: { step, status: "done", summary: "", commits: [], decisions: [], manual_checks: [], notes: "", findings: [] } });
 	h.send({ type: "intended", work: { do: "verify", plan: 1, stage: "merge" }, session_id: null });
-	h.send({ type: "checked", plan: 1, results: [] });
+	h.send({ type: "checked", plan: 1, results: [], prompts: [] });
 	h.send({ type: "intended", work: { do: "merge", plan: 1 }, session_id: null });
 	h.report("p2-plan", stopAt("x"));
 	h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files: [] });

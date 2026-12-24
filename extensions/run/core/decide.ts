@@ -1,5 +1,5 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
-import { hasRedfix, lastRun, verdict } from "./checks.ts";
+import { hasRedfix, lastRun, promptDue, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
@@ -55,24 +55,29 @@ function auditWork(state: RunState): Launch {
 /** The next work of a running plan. It follows from what the plan did last. */
 function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	const { n } = plan;
-	const launch = (kind: StepKind, round: number | null = null): Launch => ({
+	const launch = (kind: StepKind, round: number | null = null, check: string | null = null): Launch => ({
 		do: "launch",
 		step: `p${n}-${kind}${round ?? ""}`,
 		kind,
 		plan: n,
 		round,
+		...(check !== null && { check }),
 	});
 	const verify: Work = { do: "verify", plan: n, stage: "merge" };
 	const run = lastRun(plan);
-	const last = plan.steps.at(-1);
+	const latest = plan.steps.at(-1);
 	if (!run) return { do: "verify", plan: n, stage: "start" };
 	const checks = verdict(state, run);
-	if (!last) return checks.green ? launch("plan") : null;
-	if (!last.report) return launch(last.kind, last.round);
-	if (last.report.status !== "done") return null;
+	if (!latest) return checks.green ? launch("plan") : null;
+	if (!latest.report) return launch(latest.kind, latest.round, latest.check);
+	if (latest.report.status !== "done") return null;
+	const last = plan.steps.findLast((s) => s.kind !== "check")!; // a check changes nothing
 	if (run.after === last.name) {
+		if (checks.undecided.length) return null;
+		const due = promptDue(run, plan.steps);
+		if (due !== null) return launch("check", plan.steps.filter((s) => s.kind === "check").length + 1, due);
 		if (checks.green) return { do: "merge", plan: n };
-		return checks.undecided.length || hasRedfix(plan) ? null : launch("redfix");
+		return checks.failing.length && !hasRedfix(plan) ? launch("redfix") : null;
 	}
 	/** After a fix or a redfix: a blocking finding brings the next review round, while one is left. */
 	const nextRound = (blocking: boolean): Work => {

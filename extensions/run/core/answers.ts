@@ -1,6 +1,6 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
-import type { Answer, Decision, PlanChange, PlanDraft } from "./protocol.ts";
+import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import type { Plan, RunState, Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
@@ -56,14 +56,16 @@ function labelProblems(language: string, labels: Record<string, string> = {}): s
 	return [`labels lacks these words: give each of them in ${language}, with the English word as its key: ${words}.`];
 }
 
-function setupProblems({ checks, lane_env }: Setup): string[] {
+function setupProblems({ checks, lane_env }: Pick<Setup, "lane_env"> & { checks: CheckDraft[] }): string[] {
 	const problems: string[] = [];
 	if (new Set(checks.map((c) => c.name)).size < checks.length) problems.push("Check names must be unique.");
-	for (const { name, source, command, timeout_min } of checks) {
+	for (const { name, source, command = "", prompt = "", at, timeout_min } of checks) {
 		if (blank(name)) problems.push("A check has no name.");
-		if (blank(command)) problems.push(`Check ${name} has no command.`);
+		if (blank(command) && blank(prompt)) problems.push(`Check ${name} has no command and no prompt: give it one of them.`);
+		if (!blank(command) && !blank(prompt)) problems.push(`Check ${name} has a command and a prompt: give it only one of them.`);
+		if (at && !at.length) problems.push(`The at of check ${name} is empty: say plan, end or both, or leave it out.`);
 		if (blank(source)) problems.push(`Check ${name} has no source: name the file that asks for it, and drop a check no file asks for.`);
-		if (!(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
+		if (!blank(command) && timeout_min !== undefined && !(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
 	}
 	if (lane_env.length < 1 || lane_env.length > 2 || Object.keys(lane_env[0]).length)
 		problems.push("lane_env needs one object per lane, 1 or 2, and the first must be {}.");

@@ -1,37 +1,73 @@
-/** Whether a plan's checks let it go on. A check that was red before the run does not count against it. */
-import { block } from "./plans.ts";
-import type { CheckRun, Plan, RunState } from "./state.ts";
+/** The checks of a run, and whether they let a plan go on. A command that was red before the run does not count against it. */
+import { block, planOf } from "./plans.ts";
+import type { At, CheckDraft } from "./protocol.ts";
+import type { Check, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step } from "./state.ts";
+
+export const isPrompt = (check: Check): check is PromptCheck => "prompt" in check;
+
+export function commandsAt({ checks }: Setup, at: "plan" | "end"): CommandCheck[] {
+	return checks.filter((c): c is CommandCheck => !isPrompt(c)).filter((c) => c.at.includes(at));
+}
+
+export function promptsAt({ checks }: Setup, at: "plan" | "end"): PromptCheck[] {
+	return checks.filter(isPrompt).filter((c) => c.at.includes(at));
+}
+
+export function newCheck({ name, source, command, prompt, at = ["plan"], paths = [], fresh = false, timeout_min = 60 }: CheckDraft): Check {
+	const asked = { name, source, at, paths };
+	return prompt?.trim() ? { ...asked, prompt } : { ...asked, command: command ?? "", fresh, timeout_min };
+}
 
 export function lastRun(plan: Plan): CheckRun | null {
 	return plan.check_runs.at(-1) ?? null;
 }
 
+/** The last one. Only plans have any so far. */
+export function runAt(s: RunState, at: At): CheckRun | null {
+	return typeof at === "number" ? lastRun(planOf(s, at)) : null;
+}
+
+const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
+
+/** The next prompt check of this run without a result. One that two sessions did not finish is left out. */
+export function promptDue(run: CheckRun, steps: Step[]): string | null {
+	const own = steps.slice(steps.findIndex((s) => s.name === run.after) + 1); // -1: all of them
+	const unfinished = (name: string) => own.filter((s) => s.check === name && s.report).length;
+	return run.prompts.find((name) => !hasResult(run, name) && unfinished(name) < 2) ?? null;
+}
+
 /**
  * `failing`: red, and green or unknown in the baseline, or red there for another reason.
  * `undecided`: red here and in the baseline, and nobody compared the two yet.
+ * `missing`: a prompt check without a result.
  */
-export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[] } {
+export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[]; missing: string[] } {
 	const failing: string[] = [];
 	const undecided: string[] = [];
-	for (const { check } of run.results.filter((r) => !r.ok)) {
-		const redBefore = state.baseline?.results.some((r) => r.check === check && !r.ok);
+	for (const { check, step } of run.results.filter((r) => !r.ok)) {
+		const redBefore = !step && state.baseline?.results.some((r) => r.check === check && !r.ok);
 		const compared = run.compared.find((c) => c.check === check);
 		if (!redBefore || compared?.new_reason) failing.push(check);
 		else if (!compared) undecided.push(check);
 	}
-	return { green: !failing.length && !undecided.length, failing, undecided };
+	const missing = run.prompts.filter((name) => !hasResult(run, name));
+	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
 }
 
 export function hasRedfix(plan: Plan): boolean {
 	return plan.steps.some((step) => step.kind === "redfix");
 }
 
-/** Changes `s`: blocks a plan whose last checks are red when no redfix can follow. */
+/**
+ * Changes `s`: blocks a plan whose last checks are red when no redfix can follow. While only prompt
+ * checks are red, the ones that are left run first, so that the reason names all that is red.
+ */
 export function blockWhenRed(s: RunState, plan: Plan): void {
 	const run = lastRun(plan);
 	if (!run) return;
-	const { green, failing, undecided } = verdict(s, run);
-	if (green || undecided.length) return;
+	const { failing, undecided, missing } = verdict(s, run);
+	if (!failing.length || undecided.length) return;
+	if (missing.length && run.results.every((r) => r.step || !failing.includes(r.check))) return;
 	if (run.stage === "start") block(s, plan, "checks", `red before its first step: ${failing.join(", ")}`);
 	else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${failing.join(", ")}`);
 }

@@ -164,7 +164,7 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 	});
 
 	it("a question and the checks reach the model", async (t) => {
-		const unit: Check = { name: "unit", source: "AGENTS.md", command: "echo broken; exit 1", paths: [], fresh: false, timeout_min: 1 };
+		const unit: Check = { name: "unit", source: "AGENTS.md", at: ["plan"], command: "echo broken; exit 1", paths: [], fresh: false, timeout_min: 1 };
 		const s = makeStep(t, "execute", { setup: { checks: [unit] } });
 		const file = s.dir.question("p1-execute-q1");
 		const answer = () => {

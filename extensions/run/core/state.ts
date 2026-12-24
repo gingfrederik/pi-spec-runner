@@ -4,11 +4,12 @@
  * Each plan has one ledger of findings. Any of its steps can file one, a fix or a redfix answers it,
  * and a later review rechecks the answer.
  *
- * Two additions come later and need no change to these fields:
- * - A check can be a skill: `Check` becomes a union with a `prompt` kind. Results refer to a check
- *   by its name only.
- * - After the report, a ruling on a stop reopens the plans whose `why.by` is `stop` or `halt`, and
- *   the owner's feedback becomes a plan of the new `Plan.kind` `feedback`.
+ * A check is a command, or a prompt that a step session of its own answers. Results refer to a check
+ * by its name only.
+ *
+ * One addition comes later and needs no change to these fields: after the report, a ruling on a stop
+ * reopens the plans whose `why.by` is `stop` or `halt`, and the owner's feedback becomes a plan of the
+ * new `Plan.kind` `feedback`.
  */
 import type { Decision, Work } from "./protocol.ts";
 
@@ -16,20 +17,27 @@ import type { Decision, Work } from "./protocol.ts";
 export type Time = string;
 export type Executor = "subagent-driven-development" | "executing-plans";
 
-export type Check = {
+type Asked = {
 	name: string;
 	source: string; // the file that asks for it
-	command: string;
+	at: ("plan" | "end")[]; // before every merge, or once at the end of the run
 	paths: string[]; // run only when the diff touches one of them; [] = always
+};
+export type CommandCheck = Asked & {
+	command: string;
 	fresh: boolean; // its result must not be reused
 	timeout_min: number;
 };
+export type PromptCheck = Asked & { prompt: string }; // runs as a step session of its own
+export type Check = CommandCheck | PromptCheck;
 export type CheckResult = {
 	check: string; // Check.name
 	ok: boolean; // false after a timeout too
 	timed_out: boolean;
-	log: string; // path of its output
+	log: string; // path of its output; "" for a prompt check
 	limit_min: number | null; // only in the baseline: the longer limit the command turned out to need
+	step?: string; // the step that did a prompt check
+	not_checked?: string[]; // what it could not check
 };
 export type Setup = {
 	install_command: string | null;
@@ -39,7 +47,7 @@ export type Setup = {
 	pi_flags: string[]; // extra flags for every step session
 };
 
-export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "audit";
+export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "check" | "audit";
 export type Filed = { text: string; category: string; blocking: boolean };
 export type StepReport = {
 	step: string;
@@ -53,17 +61,20 @@ export type StepReport = {
 	plan_path?: string; // plan
 	recommended_executor?: Executor; // plan
 	recommended_executor_reason?: string; // plan
-	findings?: Filed[]; // every kind but an audit; a review says [] when it found nothing
+	findings?: Filed[]; // every kind but an audit; a review and a check say [] when they found nothing
 	answers?: ({ id: string } & FindingAnswer)[]; // fix, redfix; id: Finding.id
 	rechecked?: { id: string; holds: boolean; why: string }[]; // a review from round 2 on
 	head?: string; // a review: the commit it reviewed. Code adds it
+	not_checked?: string[]; // check
+	evidence?: string[]; // check: files in the run's folder
 	audit_file?: string; // audit
 	gaps?: string[]; // audit
 };
 export type Step = {
 	name: string;
 	kind: StepKind;
-	round: number | null; // of a review, a fix or an audit
+	round: number | null; // of a review, a fix or an audit; of a check: its number in the plan
+	check: string | null; // Check.name, for kind check
 	session_id: string;
 	handle: string | null; // its tmux window or Rex tab; null until it is open
 	started: Time;
@@ -87,8 +98,9 @@ export type Finding = {
 	rechecked: { by: string; holds: boolean; why: string } | null; // of its last answer; holds false: it is open again
 };
 export type CheckRun = {
-	stage: "start" | "merge"; // before the plan's first step, or before its merge
+	stage: "start" | "merge" | "end" | "main"; // before the plan's first step or its merge, at the end of the run, or before the merge into the main branch
 	results: CheckResult[];
+	prompts: string[]; // the prompt checks this run needs, by name
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
 	after: string | null; // the plan's last step when the checks ran
 };

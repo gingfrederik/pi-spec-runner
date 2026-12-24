@@ -7,7 +7,7 @@ import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from 
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
 
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
-type Options = { plans: PlanDraft[]; lanes?: number; checks?: string[]; baselineRed?: string[] };
+type Options = { plans: PlanDraft[]; lanes?: number; checks?: string[]; prompts?: string[]; baselineRed?: string[] };
 
 export const draft = (slug: string, x: Partial<PlanDraft> = {}): PlanDraft => ({
 	slug, scope: slug, depends_on: [], paths: [], stop_point: null, ...x,
@@ -36,7 +36,7 @@ function nameOf(action: Action): string {
 	switch (action.do) {
 		case "launch": return action.step;
 		case "start_plan": return `start p${action.plan} lane ${action.lane}`;
-		case "verify": return `verify p${action.plan} ${action.stage}`;
+		case "verify": return "stage" in action ? `verify p${action.plan} ${action.stage}` : `verify ${action.plan}`;
 		case "merge": return `merge p${action.plan}`;
 		case "ask_model": return `ask ${decisionName(action.decision)}${action.reminder ? ` reminder ${action.reminder}` : ""}`;
 		case "fall_back":
@@ -60,7 +60,7 @@ export class Host {
 	opts: Required<Options>;
 
 	constructor(opts: Options) {
-		this.opts = { lanes: 1, checks: ["test"], baselineRed: [], ...opts };
+		this.opts = { lanes: 1, checks: ["test"], prompts: [], baselineRed: [], ...opts };
 		this.state = deepFreeze(newRun({
 			slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
 			main_checkout: "/r", main_branch: "main", integration_worktree: "/r/.worktrees/demo", base_commit: "c0",
@@ -75,7 +75,8 @@ export class Host {
 	answerDefault(d: Decision): Answer {
 		switch (d.kind) {
 			case "setup": {
-				const checks = this.opts.checks.map((name) => ({ name, source: "AGENTS.md", command: name, paths: [], fresh: false, timeout_min: 60 }));
+				const commands = this.opts.checks.map((name) => ({ name, source: "AGENTS.md", command: name, paths: [], fresh: false, timeout_min: 60 }));
+				const checks = [...commands, ...this.opts.prompts.map((name) => ({ name, source: "AGENTS.md", prompt: `/skill:${name}` }))];
 				const lane_env = Array.from({ length: this.opts.lanes }, () => ({}));
 				return { kind: "setup", setup: { install_command: "npm ci", checks, env: {}, lane_env, pi_flags: [] }, choices: [] };
 			}
@@ -152,7 +153,12 @@ export class Host {
 				if (this.startFails[plan]) return this.send({ type: "start_failed", plan, ...this.startFails[plan] });
 				return this.send({ type: "plan_started", plan, branch: `demo-${plan}`, worktree: `/r/.worktrees/demo-${plan}` });
 			}
-			case "verify": return this.send({ type: "checked", plan: work.plan, results: this.results(`p${work.plan} ${work.stage}`) });
+			case "verify": {
+				if (!("stage" in work)) throw new Error("only plans are checked here");
+				const { plan, stage } = work;
+				const prompts = stage === "merge" ? this.opts.prompts : [];
+				return this.send({ type: "checked", plan, results: this.results(`p${plan} ${stage}`), prompts });
+			}
 			case "launch": return this.send({ type: "launched", step: work.step, handle: `@${work.step}` });
 			case "merge": {
 				const { plan } = work;
@@ -167,7 +173,7 @@ export class Host {
 		const report = {
 			step, status: "done", summary: "ok", commits: [], decisions: [], manual_checks: [], notes: "",
 			...(step.endsWith("-plan") ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
-			...(step.includes("-review") ? { findings: [] } : {}),
+			...(/-(review|check)/.test(step) ? { findings: [] } : {}),
 			...(step.startsWith("audit") ? { audit_file: `/a/${step}.md`, gaps: [] } : {}),
 			...this.aboutLedger(step),
 			...x,

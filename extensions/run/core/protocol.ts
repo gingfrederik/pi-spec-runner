@@ -1,6 +1,9 @@
 /** What `decide` takes and returns, and what `apply` takes. Types only. */
 import type { CheckResult, Choice, Plan, Setup, StepKind, StepReport, Time } from "./state.ts";
 
+/** What a check run belongs to: a plan, the end of the run, or the merge into the main branch. */
+export type At = number | "end" | "main";
+
 /** What the host looks up before it calls `decide`. */
 export type Facts = {
 	now: Time;
@@ -10,12 +13,13 @@ export type Facts = {
 	owner_present: boolean; // the owner is typing or talking to the orchestrator
 };
 
-export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null };
+export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null; check?: string };
 /** Work with an effect. The host records it with `intended`, does it, and sends the result. */
 export type Work =
 	| { do: "baseline" }
 	| { do: "start_plan"; plan: number; lane: number } // worktree, upstream, install unless warm
 	| { do: "verify"; plan: number; stage: "start" | "merge" }
+	| { do: "verify"; plan: "end" | "main" }
 	| Launch
 	| { do: "merge"; plan: number }
 	| { do: "write_report" };
@@ -26,7 +30,7 @@ export type Decision =
 	| { kind: "split" }
 	| { kind: "answer"; question: string } // question: its id
 	| { kind: "stop_check"; plan: number | null } // null: what the last audit's step stopped for
-	| { kind: "compare"; plan: number; run: number; check: string } // run: length of check_runs
+	| { kind: "compare"; plan: At; run: number; check: string } // run: the length of the plan's check_runs, the audit's g, or the delivery's d
 	| { kind: "revise"; plan: number } // plan: the one that merged
 	| { kind: "finish" };
 export type Talk =
@@ -38,8 +42,19 @@ export type Action = Work | Talk | { do: "write_answer"; question: string };
 export type PlanDraft = Pick<Plan, "slug" | "scope" | "depends_on" | "paths" | "stop_point">;
 /** Replaces the given fields of plan n and adds `carry` to its `carried_over`. */
 export type PlanChange = { n: number; carry: string[] } & Partial<Omit<PlanDraft, "slug">>;
+/** Either a command or a prompt. A blank one counts as left out, and `newCheck` fills in the rest. */
+export type CheckDraft = {
+	name: string;
+	source: string;
+	command?: string;
+	prompt?: string;
+	at?: ("plan" | "end")[];
+	paths?: string[];
+	fresh?: boolean;
+	timeout_min?: number;
+};
 export type Answer =
-	| { kind: "setup"; setup: Setup; choices: Choice[] }
+	| { kind: "setup"; setup: Omit<Setup, "checks"> & { checks: CheckDraft[] }; choices: Choice[] }
 	| { kind: "split"; plans: PlanDraft[]; choices: Choice[] } // numbered from 1 in this order
 	| { kind: "revise"; changes: PlanChange[]; choices: Choice[] }
 	| { kind: "answer"; text: string; choices: Choice[] }
@@ -55,7 +70,9 @@ export type RunEvent = { at: Time } & (
 	| { type: "baseline_failed"; reason: string }
 	| { type: "plan_started"; plan: number; branch: string; worktree: string }
 	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
-	| { type: "checked"; plan: number; results: CheckResult[] } // of every check that applies, a reused green result too; none of a check whose paths the diff does not touch
+	// results: of every command that applies, a reused green one too; none of a check whose paths the diff does not touch.
+	// prompts: the prompt checks that apply
+	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[] }
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }

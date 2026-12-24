@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerProblems } from "../core/answers.ts";
+import { newCheck } from "../core/checks.ts";
 import { inSpec } from "../core/stop.ts";
 import { draft, Host } from "./host.ts";
 
@@ -148,7 +149,40 @@ test("a bad setup is answered with what to change", () => {
 	assert.match(setup({ checks: [{ ...check, command: "" }] }), /no command/);
 	assert.match(setup({ checks: [{ ...check, source: "" }] }), /no source/);
 	assert.match(setup({ checks: [{ ...check, timeout_min: 0 }] }), /timeout/);
+	assert.match(setup({ checks: [{ ...check, at: [] }] }), /at/);
 	for (const lane_env of [[], [{ A: "1" }], [{}, {}, {}]]) assert.match(setup({ lane_env }), /lane_env/);
+});
+
+test("a check is a command or a prompt, and a blank one counts as left out", () => {
+	const { state } = new Host({ plans: [draft("a")] });
+	const problems = (x: object) => {
+		const setup = { install_command: null, checks: [{ name: "look", source: "AGENTS.md", ...x }], env: {}, lane_env: [{}], pi_flags: [] };
+		return answerProblems(state, { kind: "setup" }, { kind: "setup", setup, choices: [] }, SPEC).join("\n");
+	};
+	const cases: [object, RegExp][] = [
+		[{ command: "npm test" }, /^$/],
+		[{ prompt: "/skill:look" }, /^$/],
+		[{ command: " ", prompt: "/skill:look", timeout_min: 0 }, /^$/], // the limit is a command's
+		[{ command: "npm test", prompt: "" }, /^$/],
+		[{ prompt: "/skill:look", at: ["plan", "end"] }, /^$/],
+		[{ prompt: "/skill:look", at: [] }, /at of check look is empty/],
+		[{}, /Check look has no command and no prompt/],
+		[{ command: "", prompt: "\n" }, /Check look has no command and no prompt/],
+		[{ command: "npm test", prompt: "/skill:look" }, /Check look has a command and a prompt/],
+	];
+	for (const [x, want] of cases) assert.match(problems(x), want, JSON.stringify(x));
+});
+
+test("a check gets its defaults", () => {
+	const asked = { name: "look", source: "AGENTS.md" };
+	assert.deepEqual(newCheck({ ...asked, command: "npm test", prompt: " " }), {
+		...asked, at: ["plan"], paths: [], command: "npm test", fresh: false, timeout_min: 60,
+	});
+	assert.deepEqual(newCheck({ ...asked, command: "", prompt: "/skill:look", fresh: true, timeout_min: 5 }), {
+		...asked, at: ["plan"], paths: [], prompt: "/skill:look",
+	});
+	const given = { ...asked, at: ["end" as const], paths: ["src"], command: "npm test", fresh: true, timeout_min: 5 };
+	assert.deepEqual(newCheck(given), given);
 });
 
 test("the wrong kind of answer and a blank text are refused", () => {

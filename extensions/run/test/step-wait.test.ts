@@ -9,7 +9,7 @@ import { StepSession } from "../step/session.ts";
 import { ask, Checks, checksText, type QuestionFile, waitLimit } from "../step/wait.ts";
 import { makeStep, makeTmp, type T } from "./repo.ts";
 
-const check = (name: string, command: string, x: Partial<Check> = {}): Check => ({ name, source: "AGENTS.md", command, paths: [], fresh: false, timeout_min: 1, ...x });
+const check = (name: string, command: string, x: Partial<Check> = {}): Check => ({ name, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1, ...x });
 const setUp = (t: T, checks: Check[] = []) => {
 	const s = makeStep(t, "execute", { setup: { checks } });
 	return { ...s, step: new StepSession(s.dir.root, s.name, { session_id: "s1", session_file: null }) };

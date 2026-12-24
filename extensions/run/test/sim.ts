@@ -7,7 +7,7 @@ import path from "node:path";
 import { apply } from "../core/apply.ts";
 import { newPlan, openFindings, stepOf, toRecheck, workKey } from "../core/plans.ts";
 import type { Answer, Decision, PlanDraft, RunEvent } from "../core/protocol.ts";
-import type { Check, RunState, StepReport } from "../core/state.ts";
+import type { Check, CommandCheck, RunState, StepReport } from "../core/state.ts";
 import { type Model, RunHost } from "../host/host.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
@@ -238,8 +238,8 @@ export function simRun(t: T, x: Partial<RunState> = {}): { repo: string; dir: Ru
 export const isOpen = (sim: Sim, step: string) => [...sim.windows.values()].some((window) => window.step === step);
 
 /** Red when a step has written "bad" into health.txt. */
-export const aCheck = (x: Partial<Check> = {}): Check => ({
-	name: "health", source: "AGENTS.md", command: "sh check.sh", paths: [], fresh: false, timeout_min: 1, ...x,
+export const aCheck = (x: Partial<CommandCheck> = {}): CommandCheck => ({
+	name: "health", source: "AGENTS.md", at: ["plan"], command: "sh check.sh", paths: [], fresh: false, timeout_min: 1, ...x,
 });
 
 export type Simulated = {

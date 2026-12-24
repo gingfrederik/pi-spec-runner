@@ -1,5 +1,5 @@
 /** What an event means for the state. The only place that changes it. */
-import { blockWhenRed } from "./checks.ts";
+import { blockWhenRed, isPrompt } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { block, changePlans, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
@@ -33,7 +33,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			s.baseline = { results: e.results, at: e.at };
 			for (const { check: name, limit_min } of e.results) {
 				const check = s.setup?.checks.find((c) => c.name === name);
-				if (check && limit_min !== null) check.timeout_min = limit_min;
+				if (check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
 			}
 			return true;
 
@@ -55,9 +55,10 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "checked": {
 			const work = s.doing.map((d) => d.work).find((w) => w.do === "verify" && w.plan === e.plan);
-			if (work?.do !== "verify" || !finished(s, workKey(work))) return false;
-			const plan = planOf(s, e.plan);
-			plan.check_runs.push({ stage: work.stage, results: e.results, compared: [], after: plan.steps.at(-1)?.name ?? null });
+			if (!work || !("stage" in work) || !finished(s, workKey(work))) return false;
+			const plan = planOf(s, work.plan);
+			const { results, prompts } = e;
+			plan.check_runs.push({ stage: work.stage, results, prompts, compared: [], after: plan.steps.at(-1)?.name ?? null });
 			blockWhenRed(s, plan);
 			return true;
 		}
@@ -196,17 +197,17 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 	s.doing.push({ work, since: at });
 	if (work.do === "start_plan") Object.assign(planOf(s, work.plan), { status: "running", lane: work.lane });
 	if (work.do === "launch") openStep(s, work, session_id ?? "", at);
-	if (isTail(work) && "plan" in work) s.integrating = work.plan;
+	if (isTail(work) && "plan" in work && typeof work.plan === "number") s.integrating = work.plan;
 	return true;
 }
 
 /** Adds the step's record, or renews it when the step is launched again. */
-function openStep(s: RunState, { step: name, kind, plan, round }: Launch, session_id: string, at: Time): void {
+function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch, session_id: string, at: Time): void {
 	const old = stepOf(s, name)?.step;
 	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null };
 	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
 	const { steps } = plan === null ? auditOf(s, round ?? 1) : planOf(s, plan);
-	steps.push({ name, kind, round, session_id, handle: null, opened: at, ...fresh });
+	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh });
 }
 
 /** The record of audit `g`, added when it is new. */

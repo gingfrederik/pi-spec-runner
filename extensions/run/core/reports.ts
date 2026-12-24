@@ -1,7 +1,8 @@
 /** What a step's report means. */
+import { blockWhenRed, lastRun } from "./checks.ts";
 import { MAX_AUDITS } from "./outcome.ts";
 import { block, newPlan, stepOf, stopRun } from "./plans.ts";
-import type { Audit, Filed, Plan, RunState, StepReport, Time } from "./state.ts";
+import type { Audit, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
 export function takeReport(s: RunState, name: string, report: StepReport, at: Time): void {
@@ -22,6 +23,9 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 		case "review":
 			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
 			return takeRechecks(plan, name, report.rechecked ?? []);
+		case "check":
+			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
+			return takeCheck(s, plan, step, report.findings, report.not_checked);
 		case "fix":
 		case "redfix":
 			return takeAnswers(plan, name, report.answers ?? []);
@@ -50,6 +54,16 @@ function takeRechecks(plan: Plan, by: string, rechecked: NonNullable<StepReport[
 		finding.rechecked = { by, holds, why };
 		if (!holds) finding.answer = null;
 	}
+}
+
+/** Changes `s`: adds the result of a prompt check. Green, it settles what its earlier runs had against the plan. */
+function takeCheck(s: RunState, plan: Plan, { name, check }: Step, findings: Filed[], not_checked: string[] | undefined): void {
+	const ok = !findings.some((f) => f.blocking);
+	lastRun(plan)!.results.push({ check: check!, ok, timed_out: false, log: "", limit_min: null, step: name, ...(not_checked && { not_checked }) });
+	const runs = plan.steps.filter((x) => x.check === check).map((x) => x.name);
+	const settled = ok ? plan.findings.filter((f) => f.blocking && runs.includes(f.by)) : [];
+	for (const finding of settled) finding.rechecked = { by: name, holds: true, why: "the check passes now" };
+	blockWhenRed(s, plan);
 }
 
 /** An audit that did not finish is repeated once; after that it is incomplete. */

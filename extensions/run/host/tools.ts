@@ -235,8 +235,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		}),
 		...ALL,
 		async execute(_id, { choices, checks, ...rest }) {
-			const filled = checks.map((check) => ({ paths: [], fresh: false, timeout_min: 60, ...check }));
-			return decide({ kind: "setup", setup: { ...rest, checks: filled }, choices });
+			return decide({ kind: "setup", setup: { ...rest, checks }, choices });
 		},
 	});
 	pi.registerTool({

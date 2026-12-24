@@ -34,7 +34,7 @@ function setUp(t: T, setup: Partial<Setup> = {}) {
 	const tmp = makeTmp(t);
 	const notes = path.join(tmp, "notes");
 	const say = (what: string) => `echo "${what} $(basename "$PWD") [$LANE]" >> ${notes}`;
-	const check: Check = { name: "test", source: "AGENTS.md", command: say("test"), paths: [], fresh: false, timeout_min: 1 };
+	const check: Check = { name: "test", source: "AGENTS.md", at: ["plan"], command: say("test"), paths: [], fresh: false, timeout_min: 1 };
 	const run = aRun(repo, {
 		...openIntegration(repo, "demo", "main"),
 		plans: [newPlan(1, "split", { slug: "core", scope: "core", depends_on: [], paths: [], stop_point: null })],

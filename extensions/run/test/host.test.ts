@@ -63,7 +63,7 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 
 const withChecks = (...commands: string[]): Setup => ({
 	install_command: null, env: {}, lane_env: [{}], pi_flags: [],
-	checks: commands.map((command, i): Check => ({ name: `c${i}`, source: "AGENTS.md", command, paths: [], fresh: false, timeout_min: 1 })),
+	checks: commands.map((command, i): Check => ({ name: `c${i}`, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1 })),
 });
 
 test("a plan goes from its worktree to its merge", async (t) => {

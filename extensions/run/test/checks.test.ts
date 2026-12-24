@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { draft, Host } from "./host.ts";
+import { apply } from "../core/apply.ts";
+import { commandsAt, newCheck, promptDue, promptsAt, runAt, verdict } from "../core/checks.ts";
+import { isTail, workKey } from "../core/plans.ts";
+import type { CheckRun, Step, StepReport } from "../core/state.ts";
+import { blockers, draft, Host } from "./host.ts";
 
-function toReview(opts: { checks?: string[]; baselineRed?: string[] } = {}) {
+function toReview(opts: { checks?: string[]; prompts?: string[]; baselineRed?: string[] } = {}) {
 	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })], ...opts });
 	h.go();
 	h.report("p1-plan");
@@ -52,4 +56,186 @@ test("a check without a baseline result counts as green in the baseline", () => 
 	const h = toReview();
 	h.results = () => [{ check: "db", ok: false, timed_out: true, log: "db.log", limit_min: null }];
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-redfix"]);
+});
+
+const rejects = (...ids: string[]) => ({ answers: ids.map((id) => ({ id, result: "rejected" as const, detail: "no" })) });
+const checkSteps = (h: Host) => h.plan(1).steps.filter((s) => s.kind === "check").map((s) => [s.name, s.round, s.check]);
+
+test("a prompt check runs after the commands and before the merge", () => {
+	const h = toReview({ prompts: ["look"] });
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-check1"]);
+	assert.deepEqual(h.state.doing[0].work, { do: "launch", step: "p1-check1", kind: "check", plan: 1, round: 1, check: "look" });
+	assert.deepEqual(h.report("p1-check1", { not_checked: ["dark mode"] })[0], "merge p1");
+	assert.deepEqual(h.plan(1).check_runs[1].results[1], {
+		check: "look", ok: true, timed_out: false, log: "", limit_min: null, step: "p1-check1", not_checked: ["dark mode"],
+	});
+	assert.deepEqual(checkSteps(h), [["p1-check1", 1, "look"]]);
+});
+
+test("a red prompt check gets one redfix and one more run", () => {
+	const h = toReview({ prompts: ["look"] });
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-check1"]);
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-redfix"]);
+	assert.deepEqual(h.report("p1-redfix", rejects("F1")), ["verify p1 merge", "p1-check2"]);
+	assert.equal(h.report("p1-check2")[0], "merge p1");
+	assert.deepEqual(h.plan(1).findings[0].rechecked, { by: "p1-check2", holds: true, why: "the check passes now" });
+	assert.deepEqual(h.plan(1).unresolved_blocking, []);
+});
+
+test("a green check confirms only its own blocking findings", () => {
+	const h = toReview({ prompts: ["look", "call"] });
+	h.report("p1-review1");
+	h.report("p1-check1", blockers(1, 1));
+	h.report("p1-check2", blockers(1));
+	h.report("p1-redfix", rejects("F1", "F2", "F3"));
+	h.report("p1-check3");
+	assert.deepEqual(h.plan(1).findings.map((f) => f.rechecked?.by), ["p1-check3", undefined, undefined]);
+});
+
+test("still red after redfix, a prompt check blocks the plan and its dependents are skipped", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.report("p1-review1");
+	h.report("p1-check1", blockers(1));
+	h.report("p1-redfix");
+	h.report("p1-check2", blockers(1));
+	assert.deepEqual([h.plan(1).status, h.plan(1).why], ["blocked", { by: "checks", reason: "still red after redfix: look" }]);
+	assert.deepEqual([h.plan(2).status, checkSteps(h).length], ["skipped", 2]);
+});
+
+test("a prompt check never counts as red in the baseline", () => {
+	const h = toReview();
+	const red = { check: "look", ok: false, timed_out: false, log: "", limit_min: null };
+	const run: CheckRun = { stage: "merge", results: [{ ...red, step: "p1-check1" }], prompts: ["look"], compared: [], after: "p1-review1" };
+	const { failing, undecided } = verdict({ ...h.state, baseline: { results: [red], at: h.now() } }, run);
+	assert.deepEqual([failing, undecided], [["look"], []]);
+});
+
+test("a run is not green while a prompt check has no result", () => {
+	const run: CheckRun = { stage: "merge", results: [], prompts: ["look"], compared: [], after: "p1-review1" };
+	assert.deepEqual(verdict(toReview().state, run), { green: false, failing: [], undecided: [], missing: ["look"] });
+});
+
+test("a red command and a red prompt check share the redfix", () => {
+	const h = toReview({ prompts: ["look", "call"] });
+	h.red["p1 merge"] = ["test"];
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-check1"]);
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-check2"]);
+	assert.deepEqual(h.report("p1-check2"), ["p1-redfix"]);
+	assert.deepEqual(h.report("p1-redfix"), ["verify p1 merge", "p1-check3"]);
+	assert.deepEqual(h.report("p1-check3"), ["p1-check4"]);
+	assert.equal(h.report("p1-check4")[0], "merge p1");
+});
+
+test("a command that is still red after redfix starts no check session", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.alwaysRed["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.report("p1-check1");
+	assert.equal(h.report("p1-redfix")[0], "verify p1 merge");
+	assert.deepEqual([h.plan(1).why?.reason, checkSteps(h).length], ["still red after redfix: test", 1]);
+});
+
+test("a prompt check that is still red after redfix lets the other ones run before it blocks", () => {
+	const h = toReview({ prompts: ["look", "call"] });
+	h.report("p1-review1");
+	h.report("p1-check1", blockers(1));
+	h.report("p1-check2");
+	h.report("p1-redfix");
+	assert.deepEqual(h.report("p1-check3", blockers(1)), ["p1-check4"]);
+	h.report("p1-check4", blockers(1));
+	assert.equal(h.plan(1).why?.reason, "still red after redfix: look, call");
+});
+
+test("a finding that does not block leaves the check green and stays in the ledger", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.report("p1-review1");
+	assert.equal(h.report("p1-check1", blockers(0, 1))[0], "merge p1");
+	assert.deepEqual(h.plan(1).findings.map((f) => [f.id, f.by, f.answer]), [["F1", "p1-check1", null]]);
+});
+
+test("a check session that fails, or does not say what it found, blocks the plan", () => {
+	const cases: [Partial<StepReport>, string][] = [
+		[{ status: "failed", summary: "no browser" }, "p1-check1 failed: no browser"],
+		[{ status: "blocked", summary: "no token" }, "p1-check1 blocked: no token"],
+		[{ findings: undefined }, "p1-check1 does not say what it found"],
+	];
+	for (const [report, reason] of cases) {
+		const h = toReview({ prompts: ["look"] });
+		h.report("p1-review1");
+		h.report("p1-check1", report);
+		assert.deepEqual([h.plan(1).status, h.plan(1).why], ["blocked", { by: "step", reason }]);
+	}
+});
+
+test("a prompt check that nothing touches does not run", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const look = { name: "look", source: "AGENTS.md", prompt: "/skill:look", paths: ["app"] };
+	h.answer = (d) => {
+		const answer = h.answerDefault(d);
+		if (answer.kind === "setup") answer.setup.checks.push(look);
+		return answer;
+	};
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	assert.deepEqual(h.report("p1-review1").slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.state.setup?.checks[1], newCheck(look));
+});
+
+test("no check session starts while a red command is compared", () => {
+	const h = toReview({ prompts: ["look"], baselineRed: ["test"] });
+	h.red["p1 merge"] = ["test"];
+	let meanwhile: string[] | null = null;
+	h.answer = (d) => {
+		if (d.kind === "compare") meanwhile = h.next();
+		return h.answerDefault(d);
+	};
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask compare p1", "p1-check1"]);
+	assert.deepEqual(meanwhile, []);
+});
+
+test("a check session that did not open is opened again under its name, for the same check", () => {
+	const h = toReview({ prompts: ["look"] });
+	h.report("p1-review1");
+	h.send({ type: "launch_failed", step: "p1-check1", reason: "no window" });
+	assert.deepEqual(h.go(), ["p1-check1"]);
+	assert.deepEqual([h.state.doing[0].work, checkSteps(h)], [
+		{ do: "launch", step: "p1-check1", kind: "check", plan: 1, round: 1, check: "look" }, [["p1-check1", 1, "look"]],
+	]);
+});
+
+test("a check with two unfinished sessions in this run is not due any more, and earlier runs do not count", () => {
+	const step = (name: string, check: string | null, status?: StepReport["status"]): Step => ({
+		name, kind: check ? "check" : "redfix", round: null, check, session_id: "", handle: null, started: "", opened: "", ended: null, launch_failures: 0, reopened: 0,
+		report: status ? { step: name, status, summary: "", commits: [], decisions: [], manual_checks: [], notes: "" } : null,
+	});
+	const run: CheckRun = { stage: "merge", results: [], prompts: ["look", "call"], compared: [], after: "p1-redfix" };
+	const before = [step("p1-check1", "look", "failed"), step("p1-check2", "look", "failed"), step("p1-redfix", null, "done")];
+	const third = step("p1-check3", "look", "failed");
+	assert.equal(promptDue(run, before), "look");
+	assert.equal(promptDue(run, [...before, third]), "look");
+	assert.equal(promptDue(run, [...before, third, step("p1-check4", "look")]), "look"); // it still runs
+	const twice = [...before, third, step("p1-check4", "look", "blocked")];
+	assert.equal(promptDue(run, twice), "call");
+	const called = { check: "call", ok: true, timed_out: false, log: "", limit_min: null, step: "p1-check5" };
+	assert.equal(promptDue({ ...run, results: [called] }, twice), null);
+});
+
+test("checks are found by their kind and their place", () => {
+	const asked = { source: "AGENTS.md" };
+	const checks = [
+		newCheck({ ...asked, name: "test", command: "npm test", at: ["plan", "end"] }), newCheck({ ...asked, name: "look", prompt: "/skill:look" }),
+		newCheck({ ...asked, name: "load", command: "npm run load", at: ["end"] }), newCheck({ ...asked, name: "call", prompt: "/skill:call", at: ["end"] }),
+	];
+	const setup = { install_command: null, checks, env: {}, lane_env: [{}], pi_flags: [] };
+	const names = (at: "plan" | "end") => [commandsAt(setup, at), promptsAt(setup, at)].map((found) => found.map((c) => c.name));
+	assert.deepEqual([names("plan"), names("end")], [[["test"], ["look"]], [["test", "load"], ["call"]]]);
+});
+
+test("the end of the run is not taken for a plan", () => {
+	const h = toReview();
+	const work = { do: "verify", plan: "end" } as const;
+	assert.deepEqual([workKey(work), isTail(work)], ["verify end", false]);
+	assert.deepEqual([runAt(h.state, 1), runAt(h.state, "end"), runAt(h.state, "main")], [h.plan(1).check_runs[0], null, null]);
+	assert.equal(apply(h.state, { at: h.now(), type: "checked", plan: "end", results: [], prompts: [] }), h.state);
 });

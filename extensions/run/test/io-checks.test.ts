@@ -12,7 +12,7 @@ import { touches, treeOf } from "../io/tree.ts";
 import { commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
 const check = (name: string, command: string, x: Partial<Check> = {}): Check => ({
-	name, source: "AGENTS.md", command, paths: [], fresh: false, timeout_min: 1, ...x,
+	name, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1, ...x,
 });
 
 function setUp(t: T, x: Partial<Place> = {}) {

@@ -1,5 +1,5 @@
 /** What the model's answer to a decision means. */
-import { blockWhenRed } from "./checks.ts";
+import { blockWhenRed, newCheck, runAt } from "./checks.ts";
 import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
@@ -22,9 +22,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			if (question) question.answer = (answer as AnswerTo<"answer">).text;
 			return;
 		}
-		case "setup":
-			s.setup = (answer as AnswerTo<"setup">).setup;
+		case "setup": {
+			const { setup } = answer as AnswerTo<"setup">;
+			s.setup = { ...setup, checks: setup.checks.map(newCheck) };
 			return;
+		}
 		case "split":
 			s.plans = (answer as AnswerTo<"split">).plans.map((draft, i) => newPlan(i + 1, "split", draft));
 			return;
@@ -44,9 +46,9 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 		}
 		case "compare": {
 			const { new_reason, why } = answer as AnswerTo<"compare">;
-			const plan = planOf(s, decision.plan);
-			plan.check_runs[decision.run - 1].compared.push({ check: decision.check, new_reason, why });
-			return blockWhenRed(s, plan);
+			runAt(s, decision.plan)?.compared.push({ check: decision.check, new_reason, why });
+			if (typeof decision.plan === "number") blockWhenRed(s, planOf(s, decision.plan));
+			return;
 		}
 		case "revise":
 			changePlans(s, (answer as AnswerTo<"revise">).changes);
@@ -99,10 +101,12 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 		}
 		case "stop_check": // settling it records the choice
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
-		case "compare":
-			return settled(`The red check ${decision.check} of plan ${decision.plan} counts as a new failure.`, {
+		case "compare": {
+			const of = typeof decision.plan === "number" ? ` of plan ${decision.plan}` : "";
+			return settled(`The red check ${decision.check}${of} counts as a new failure.`, {
 				kind: "compare", new_reason: true, why: "nobody compared it",
 			});
+		}
 		case "revise":
 			return settled(`The later plans stayed as they were after plan ${decision.plan}.`, {
 				kind: "revise", changes: [], choices: [],

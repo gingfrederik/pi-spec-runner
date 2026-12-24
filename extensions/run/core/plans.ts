@@ -186,5 +186,5 @@ export function isDoing(s: RunState, key: string): boolean {
 /** The work after a plan's execute step, up to its merge. One plan at a time does it. */
 export function isTail(work: Work): boolean {
 	if (work.do === "launch") return work.plan !== null && work.kind !== "plan" && work.kind !== "execute";
-	return work.do === "merge" || (work.do === "verify" && work.stage === "merge");
+	return work.do === "merge" || ("stage" in work && work.stage === "merge");
 }

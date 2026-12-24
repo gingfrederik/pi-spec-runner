@@ -69,7 +69,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			if (!worktree) throw new Error(`plan ${work.plan} has no worktree`);
 			// Before the first step the diff is empty, so checks with paths stay out.
 			const results = await runChecks(setup.checks, branchRef(run.slug), placeOf(at, worktree, lane ?? 0));
-			return { type: "checked", plan: work.plan, results };
+			return { type: "checked", plan: work.plan, results, prompts: [] };
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);
@@ -107,7 +107,7 @@ function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): Work
 			const log = path.join(dir.verify, `error-${shortId()}.log`);
 			writeAtomic(log, `the checks could not be done: ${reason}\n`);
 			const results = setupOf(run).checks.map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
-			return { type: "checked", plan: work.plan, results };
+			return { type: "checked", plan: work.plan, results, prompts: [] };
 		}
 	}
 }

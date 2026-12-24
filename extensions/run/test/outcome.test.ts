@@ -102,7 +102,7 @@ test("200 random runs all end, keep every limit, merge no plan twice, and call o
 			paths: p(0.8) ? [pick(["a", "b", "c", "a/x"])] : [],
 			stop_point: p(0.1) ? "stop" : null,
 		}));
-		const h = new Host({ plans, lanes: pick([1, 2]), checks: ["t", "u"], baselineRed: p(0.3) ? ["u"] : [] });
+		const h = new Host({ plans, lanes: pick([1, 2]), checks: ["t", "u"], prompts: seed % 2 ? ["look", "call"] : [], baselineRed: p(0.3) ? ["u"] : [] });
 		const green = h.results.bind(h);
 		h.results = (key) => green(key).map((x) => ({ ...x, ok: x.ok && !p(0.1) }));
 		h.answer = (d) => {
@@ -124,11 +124,11 @@ test("200 random runs all end, keep every limit, merge no plan twice, and call o
 				continue;
 			}
 			const end = p(0.03) ? { status: "blocked" as const } : p(0.03) ? { status: "failed" as const } : p(0.02) ? stopAt("x", p(0.5)) : {};
-			h.report(step, { ...(step.includes("review") ? blockers(p(0.5) ? 1 : 0, p(0.5) ? 1 : 0) : {}), ...(step.startsWith("audit") && p(0.5) ? { gaps: ["g"] } : {}), ...end });
+			h.report(step, { ...(/review|check/.test(step) ? blockers(p(0.5) ? 1 : 0, p(0.5) ? 1 : 0) : {}), ...(step.startsWith("audit") && p(0.5) ? { gaps: ["g"] } : {}), ...end });
 		}
 		const merges = h.log.filter((x) => x.startsWith("merge"));
 		assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
-		assert.deepEqual([h.state.doing, h.log.filter((x) => /review4|audit4/.test(x))], [[], []], `seed ${seed}`);
+		assert.deepEqual([h.state.doing, h.log.filter((x) => /review4|check5|audit4/.test(x))], [[], []], `seed ${seed}`);
 		const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
 		if (outcome(h.state).result === "complete") assert.ok(clean && !h.state.halt, `seed ${seed}`);
 	}
