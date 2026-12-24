@@ -4,7 +4,7 @@ import type { Order } from "../core/after.ts";
 import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { type OpenItem, outcome, ownerItems } from "../core/outcome.ts";
+import { type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS } from "../core/report.ts";
@@ -228,9 +228,12 @@ function pendingPlan(plan: Plan): string {
 
 function finishFacts(run: RunState): string {
 	const { result, items } = outcome(run);
+	const passed = [...ownResults(run)].filter(([, last]) => last.result?.ok).map(([name]) => name);
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
+		// The steps' texts tell of a check that was red. Without this the opening says that it still is.
+		...(passed.length ? ["", `Checks that passed the last time they ran: ${passed.join(", ")}.`] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map(openItem))] : []),
 		...(run.halt ? ["", haltText(run)] : []),
 		...ownerTasksAsked(run),

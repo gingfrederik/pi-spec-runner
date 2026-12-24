@@ -303,6 +303,15 @@ test("the finish says how each plan ended, also one that merged after the model 
 	]);
 });
 
+test("the finish names the checks that passed in the end, also one that was red before", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look", "call"] });
+	const asked = recording(h);
+	h.go();
+	h.finish({ "p1-check1": blockers(1) });
+	assert.equal(h.state.plans[0].status, "merged");
+	textFor(asked, "finish", ["Checks that passed the last time they ran: test, look, call.\n"]);
+});
+
 test("the finish says what the fixes changed after the executor's summary", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const asked = recording(h);
