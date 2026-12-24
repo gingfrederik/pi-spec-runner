@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
+import { openDelivery } from "../core/after.ts";
 import { commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
 import type { At, Launch, RunEvent, Work } from "../core/protocol.ts";
@@ -9,12 +10,15 @@ import type { CommandCheck, PromptCheck, RunState, Setup } from "../core/state.t
 import { type Place, runBaseline, runChecks, touched } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
-import { branchOf, branchRef, leftByGit, mergePlan, openPlan, removePlan } from "./git.ts";
+import { branchOf, branchRef, changedFiles, leftByGit, mergePlan, openPlan, removePlan } from "./git.ts";
+import { cleanUp, mergeMain, syncMain } from "./integrate.ts";
 import { laneEnv } from "./launch.ts";
 import { treeOf } from "./tree.ts";
 
 export type WithoutTime<T> = T extends unknown ? Omit<T, "at"> : never;
-type Result = "baseline_done" | "baseline_failed" | "plan_started" | "start_failed" | "checked" | "merged" | "merge_failed";
+type Result =
+	| "baseline_done" | "baseline_failed" | "plan_started" | "start_failed" | "checked" | "merged" | "merge_failed"
+	| "synced" | "sync_conflict" | "delivered" | "refused";
 
 export type RepoWork = Exclude<Work, Launch | { do: "write_report" }>;
 export type WorkEvent = WithoutTime<Extract<RunEvent, { type: Result }>>;
@@ -61,8 +65,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		case "baseline": {
 			const place = placeOf(at, run.integration_worktree, 0);
 			const problem = (await prepare(place, at)) ?? missingSkill(setup, at.skills?.());
-			const commands = setup.checks.filter((check): check is CommandCheck => !isPrompt(check));
-			const done = problem ? { reason: problem } : await runBaseline(commands, place);
+			const done = problem ? { reason: problem } : await runBaseline(allCommands(setup), place);
 			return "reason" in done ? { type: "baseline_failed", reason: done.reason } : { type: "baseline_done", results: done.results };
 		}
 		case "start_plan": {
@@ -73,7 +76,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			return { type: "plan_started", plan: work.plan, ...opened };
 		}
 		case "verify": {
-			const { commands, prompts } = checksOf(setup, work);
+			const { commands, prompts } = checksOf(run, work);
 			const { worktree, lane, base } = whereChecked(run, work.plan);
 			// Before the first step the diff is empty, so checks with paths stay out.
 			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
@@ -97,6 +100,23 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			}
 			return { type: "merged", plan: work.plan, commit: merged.commit, leaked_plan_files: merged.leaked_plan_files };
 		}
+		case "sync_main": {
+			const synced = await syncMain(run, at);
+			if ("conflict" in synced) return { type: "sync_conflict", reason: synced.conflict };
+			if ("reason" in synced) return failed(work, synced.reason, at);
+			const { integration_worktree: here, base_commit } = run;
+			// Since the start, not since this sync: a session can have merged, or an install failed at an earlier order.
+			if (synced.moved && changedFiles(here, base_commit, "HEAD").some(changesInstall)) {
+				const problem = await install(placeOf(at, here, 0), at);
+				if (problem) return failed(work, problem, at);
+			}
+			return { type: "synced", moved: synced.moved };
+		}
+		case "merge_main": {
+			const merged = mergeMain(run);
+			if ("reason" in merged) return failed(work, merged.reason, at);
+			return { type: "delivered", commit: merged.commit, stayed: cleanUp(run) };
+		}
 	}
 }
 
@@ -109,9 +129,15 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 	return null;
 }
 
-/** The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow. */
-function checksOf(setup: Setup, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
-	if (work.plan === "main") throw new Error("there are no checks for the merge into the main branch yet");
+const allCommands = ({ checks }: Setup) => checks.filter((check): check is CommandCheck => !isPrompt(check));
+
+/**
+ * The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow.
+ * Before the merge into the main branch every command; the prompt checks looked at this content already, unless that branch moved.
+ */
+function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
+	const setup = setupOf(run);
+	if (work.plan === "main") return { commands: allCommands(setup), prompts: openDelivery(run)?.moved ? promptsAt(setup, "plan") : [] };
 	const at = work.plan === "end" ? "end" : "plan";
 	const start = "stage" in work && work.stage === "start";
 	return { commands: commandsAt(setup, at), prompts: start ? [] : promptsAt(setup, at) };
@@ -120,27 +146,32 @@ function checksOf(setup: Setup, work: Extract<Work, { do: "verify" }>): { comman
 /** Where the checks of a `verify` run, and what their paths are compared with. */
 function whereChecked(run: RunState, at: At): { worktree: string; lane: number; base: string } {
 	if (at === "end") return { worktree: run.integration_worktree, lane: 0, base: run.base_commit };
-	const { worktree, lane } = planOf(run, at as number);
+	if (at === "main") return { worktree: run.integration_worktree, lane: 0, base: branchRef(run.main_branch) };
+	const { worktree, lane } = planOf(run, at);
 	if (!worktree) throw new Error(`plan ${at} has no worktree`);
 	return { worktree, lane: lane ?? 0, base: branchRef(run.slug) };
 }
 
 /** The reason, and what a killed git left that may be behind it. */
-function withLeftovers(run: RunState, plan: number, reason: string): string {
-	return [reason, ...leftByGit(run, branchOf(run.slug, planOf(run, plan)))].join("\n");
+function withLeftovers(run: RunState, branch: string, reason: string): string {
+	return [reason, ...leftByGit(run, branch)].join("\n");
 }
 
 /** The event of a work that did not succeed. */
 function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): WorkEvent {
+	const branch = (plan: number) => branchOf(run.slug, planOf(run, plan));
 	switch (work.do) {
 		case "baseline": return { type: "baseline_failed", reason };
-		case "start_plan": return { type: "start_failed", plan: work.plan, reason: withLeftovers(run, work.plan, reason), leftover: false };
-		case "merge": return { type: "merge_failed", plan: work.plan, reason: withLeftovers(run, work.plan, reason) };
+		case "start_plan": return { type: "start_failed", plan: work.plan, reason: withLeftovers(run, branch(work.plan), reason), leftover: false };
+		case "merge": return { type: "merge_failed", plan: work.plan, reason: withLeftovers(run, branch(work.plan), reason) };
+		case "sync_main": return { type: "refused", reason: withLeftovers(run, run.slug, reason) };
+		case "merge_main": return { type: "refused", reason };
 		case "verify": {
+			if (work.plan === "main") return { type: "refused", reason };
 			// Every check is red: one without a result would count as one that does not apply, and the plan would merge.
 			const log = path.join(dir.verify, `error-${shortId()}.log`);
 			writeAtomic(log, `the checks could not be done: ${reason}\n`);
-			const { commands, prompts } = checksOf(setupOf(run), work);
+			const { commands, prompts } = checksOf(run, work);
 			const results = [...commands, ...prompts].map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
 			return { type: "checked", plan: work.plan, results, prompts: prompts.map(({ name }) => name) };
 		}

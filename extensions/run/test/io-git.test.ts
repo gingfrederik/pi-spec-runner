@@ -294,6 +294,19 @@ test("a merge goes only into the integration branch, and only from a branch that
 	assert.match("reason" in elsewhere ? elsewhere.reason : "", /elsewhere/);
 });
 
+test("a merge never goes into the checkout around an integration worktree that is gone", async (t) => {
+	const { repo, run, worktrees: [worktree], merge } = withPlans(t, "core");
+	const { integration_worktree: demo } = run;
+	commit(worktree, { "b.txt": "b" });
+	git(repo, "worktree", "remove", demo);
+	assert.deepEqual(await merge(run.plans[0]), { reason: `the integration worktree ${demo} is gone` });
+	git(repo, "switch", "-q", "demo");
+	const head = git(repo, "rev-parse", "HEAD");
+	fs.mkdirSync(demo);
+	assert.deepEqual(await merge(run.plans[0]), { reason: `the integration worktree ${demo} is gone` });
+	assert.equal(git(repo, "rev-parse", "HEAD"), head);
+});
+
 test("what a killed git left is named with its path", (t) => {
 	const { repo, run } = withPlans(t);
 	assert.deepEqual(leftByGit(run, "demo-1-core"), []);

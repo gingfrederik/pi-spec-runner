@@ -1,0 +1,510 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { newPlan } from "../core/plans.ts";
+import type { Check, Delivery, Plan, RunState } from "../core/state.ts";
+import { runDir } from "../io/dir.ts";
+import { branchOf, mergePlan, openIntegration, openPlan } from "../io/git.ts";
+import { cleanUp, mergeMain, syncMain } from "../io/integrate.ts";
+import { doWork, type RepoWork, type WorkContext } from "../io/work.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+
+const anOrder = (d: number): Delivery => ({ d, moved: null, conflict: null, steps: [], checks: null, result: null });
+
+/** A run that has ended, in a repository of its own. Its plan 1 is merged, with `files`, and its worktree is still there. */
+async function ended(t: T, files: Record<string, string> = { "a.txt": "run", "new.txt": "n" }) {
+	const repo = makeRepo(t);
+	commit(repo, { "c.txt": "c\n", "d.txt": "d\n", ".gitignore": "*.env\n" });
+	const run: RunState = aRun(repo, { ...openIntegration(repo, "demo", "main"), deliveries: [anOrder(1)] });
+	const dir = runDir(path.join(makeTmp(t), "run"));
+	const at: WorkContext = { run, dir, warn: (text) => assert.fail(text) };
+	const open = (slug: string, own: Record<string, string>): Plan => {
+		const plan = newPlan(run.plans.length + 1, "split", { slug, scope: slug, depends_on: [], paths: [], stop_point: null });
+		const opened = openPlan(run, plan);
+		assert.ok("worktree" in opened);
+		commit(opened.worktree, own);
+		run.plans.push(Object.assign(plan, { status: "running", lane: 0, ...opened }));
+		return plan;
+	};
+	const merge = async (slug: string, own: Record<string, string>) => {
+		const plan = open(slug, own);
+		const merged = await mergePlan(run, plan, { dir });
+		assert.ok("commit" in merged);
+		plan.status = "merged";
+		run.head = merged.commit;
+	};
+	await merge("core", files);
+	return {
+		repo, run, dir, at, open, merge,
+		demo: run.integration_worktree,
+		sync: () => syncMain(run, { dir }),
+		go: (work: RepoWork) => doWork(work, at),
+	};
+}
+
+const tip = (repo: string, branch = "main") => git(repo, "rev-parse", `refs/heads/${branch}`);
+const branches = (repo: string) => git(repo, "branch", "--format=%(refname:short)").split("\n");
+const worktrees = (repo: string) => git(repo, "worktree", "list", "--porcelain").split("\n").filter((line) => line.startsWith("worktree ")).length;
+const reason = (said: object) => ("reason" in said ? String(said.reason) : "");
+const read = (root: string, file: string) => fs.readFileSync(path.join(root, file), "utf8");
+/** What git says about a checkout, and the text of each file in it. */
+function look(root: string) {
+	const names = fs.readdirSync(root, { recursive: true, encoding: "utf8" }).filter((name) => !/^\.(git|worktrees)(\/|$)/.test(name));
+	const files = names.filter((name) => fs.statSync(path.join(root, name)).isFile()).sort();
+	const branch = spawnSync("git", ["-C", root, "symbolic-ref", "-q", "HEAD"]).stdout.toString();
+	return {
+		status: spawnSync("git", ["-C", root, "status", "--porcelain"]).stdout.toString(),
+		head: [branch, git(root, "rev-parse", "HEAD")],
+		texts: Object.fromEntries(files.map((name) => [name, read(root, name)])),
+	};
+}
+
+test("a main branch that did not move takes the run's work, and the worktrees go", async (t) => {
+	const { repo, run, sync } = await ended(t);
+	const [main, demo] = [tip(repo), tip(repo, "demo")];
+	assert.deepEqual(await sync(), { moved: false });
+	assert.equal(tip(repo, "demo"), demo);
+	const merged = mergeMain(run);
+	assert.deepEqual(merged, { commit: tip(repo) });
+	assert.equal(git(repo, "log", "-1", "--format=%s|%P|%T"), `Merge demo|${main} ${demo}|${git(repo, "rev-parse", `${demo}^{tree}`)}`);
+	assert.deepEqual([read(repo, "a.txt"), read(repo, "new.txt"), look(repo).status], ["run", "n", ""]);
+	assert.deepEqual([cleanUp(run), branches(repo), worktrees(repo)], [[], ["main"], 1]);
+	assert.equal(fs.existsSync(run.integration_worktree), false);
+});
+
+test("one that moved is merged into the run first", async (t) => {
+	const { repo, run, demo, sync } = await ended(t);
+	const theirs = commit(repo, { "c.txt": "owner" });
+	const before = tip(repo, "demo");
+	assert.deepEqual(await sync(), { moved: true });
+	assert.equal(git(demo, "log", "-1", "--format=%s|%P"), `Merge main into demo|${before} ${theirs}`);
+	assert.equal(tip(repo), theirs);
+	const synced = tip(repo, "demo");
+	assert.deepEqual([await sync(), tip(repo, "demo")], [{ moved: true }, synced]); // after a crash
+	assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+	assert.deepEqual([read(repo, "a.txt"), read(repo, "c.txt"), look(repo).status], ["run", "owner", ""]);
+});
+
+test("a conflict is told and changes nothing; once a session has merged, the sync goes on", async (t) => {
+	const { repo, run, demo, sync } = await ended(t);
+	commit(repo, { "a.txt": "owner", "c.txt": "owner" });
+	write(demo, { "draft.md": "not committed" });
+	const before = [look(repo), look(demo)];
+	assert.deepEqual(await sync(), { conflict: "main does not merge into demo: conflicts in a.txt" });
+	assert.deepEqual([look(repo), look(demo)], before);
+	assert.throws(() => git(demo, "merge", "-q", "main"));
+	commit(demo, { "a.txt": "both" });
+	assert.deepEqual(await sync(), { moved: true });
+	assert.ok("commit" in mergeMain(run));
+	assert.equal(read(repo, "a.txt"), "both");
+});
+
+test("an order after a refused one still says that the main branch moved, also when a plan merged in between", async (t) => {
+	const { repo, run, merge, sync } = await ended(t);
+	commit(repo, { "c.txt": "owner" });
+	assert.deepEqual(await sync(), { moved: true });
+	run.deliveries = [{ ...anOrder(1), moved: true, result: { refused: "red: look" } }, anOrder(2)];
+	assert.deepEqual(await sync(), { moved: true });
+	await merge("feedback-1", { "f.txt": "f" });
+	assert.equal(git(repo, "merge-base", "main", run.head), tip(repo)); // git alone: nothing is left to merge
+	assert.deepEqual(await sync(), { moved: true });
+});
+
+// The owner's checkout
+
+type Checkout = { set(repo: string): void; refused?: RegExp };
+const OVERWRITTEN = /local changes.*overwritten by merge.*a\.txt/s;
+const checkouts: Record<string, Checkout> = {
+	"an edit elsewhere": { set: (repo) => write(repo, { "c.txt": "mine" }) },
+	"a staged file elsewhere": { set: (repo) => { write(repo, { "c.txt": "mine" }); git(repo, "add", "c.txt"); write(repo, { "c.txt": "mine again" }); } },
+	"an overlapping edit": { set: (repo) => write(repo, { "a.txt": "mine", "c.txt": "mine" }), refused: OVERWRITTEN },
+	"an overlapping edit, and git set to stash": {
+		set: (repo) => { git(repo, "config", "merge.autoStash", "true"); write(repo, { "a.txt": "mine" }); }, refused: OVERWRITTEN,
+	},
+	"an overlapping edit that git was told to overlook": {
+		set: (repo) => { git(repo, "update-index", "--skip-worktree", "a.txt"); write(repo, { "a.txt": "mine" }); }, refused: OVERWRITTEN,
+	},
+	"an overlapping staged file": { set: (repo) => { write(repo, { "a.txt": "mine" }); git(repo, "add", "a.txt"); }, refused: OVERWRITTEN },
+	"an untracked file where the merge brings one": { set: (repo) => write(repo, { "new.txt": "mine" }), refused: /untracked.*new\.txt/s },
+	"an ignored file where the merge brings one": { set: (repo) => write(repo, { "x.env": "SECRET=1" }), refused: /untracked.*x\.env/s },
+	"an ignored folder where the merge brings a file": {
+		set: (repo) => { write(repo, { ".git/info/exclude": "new.txt/\n.worktrees/\n", "new.txt/mine": "mine" }); }, refused: /new\.txt/,
+	},
+	"a merge under way": {
+		set(repo) {
+			git(repo, "switch", "-q", "-c", "side");
+			commit(repo, { "c.txt": "side" });
+			git(repo, "switch", "-q", "main");
+			git(repo, "merge", "-q", "--no-commit", "--no-ff", "side");
+		},
+		refused: /MERGE_HEAD/,
+	},
+	"another branch": { set: (repo) => { git(repo, "switch", "-q", "-c", "other"); write(repo, { "a.txt": "mine" }); git(repo, "add", "a.txt"); } },
+	"a detached HEAD": { set: (repo) => { git(repo, "switch", "-q", "--detach"); write(repo, { "a.txt": "mine" }); } },
+};
+for (const [name, { set, refused }] of Object.entries(checkouts))
+	test(`the owner's checkout with ${name}: ${refused ? "refused, and" : "merged, and"} nothing of the owner's changes`, async (t) => {
+		const { repo, run } = await ended(t, { "a.txt": "run", "new.txt": "n" });
+		if (name.startsWith("an ignored file")) {
+			write(run.integration_worktree, { "x.env": "run" });
+			git(run.integration_worktree, "add", "-f", "x.env");
+			git(run.integration_worktree, "commit", "-q", "-m", "a tracked env file");
+		}
+		set(repo);
+		const [before, main] = [look(repo), tip(repo)];
+		const merged = mergeMain(run);
+		const after = look(repo);
+		if (refused) {
+			assert.match(reason(merged), refused);
+			assert.deepEqual([after, tip(repo)], [before, main]);
+			return assert.doesNotMatch(reason(merged), /changed during/);
+		}
+		assert.deepEqual(merged, { commit: tip(repo) });
+		assert.notEqual(tip(repo), main);
+		assert.equal(after.status, before.status);
+		if (before.head[0] !== "refs/heads/main\n") return assert.deepEqual(after, before);
+		assert.deepEqual(after.texts, { ...before.texts, "a.txt": "run", "new.txt": "n" });
+	});
+
+test("a main branch that is checked out in another worktree is merged there, by the same rules", async (t) => {
+	const { repo, run } = await ended(t);
+	const other = path.join(makeTmp(t), "other");
+	git(repo, "switch", "-q", "-c", "side");
+	git(repo, "worktree", "add", "-q", other, "main");
+	write(other, { "a.txt": "mine" });
+	const before = [look(repo), look(other)];
+	assert.match(reason(mergeMain(run)), OVERWRITTEN);
+	assert.deepEqual([look(repo), look(other)], before);
+	write(other, { "a.txt": "a\n", "c.txt": "mine" });
+	assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+	assert.deepEqual([look(repo), look(other).status, read(other, "a.txt")], [before[0], " M c.txt\n", "run"]);
+});
+
+test("a main branch that is checked out twice is refused: only one of the two could follow", async (t) => {
+	const { repo, run } = await ended(t);
+	const other = path.join(makeTmp(t), "other");
+	git(repo, "worktree", "add", "-q", "--force", other, "main");
+	const [before, main] = [[look(repo), look(other)], tip(repo)];
+	const said = reason(mergeMain(run));
+	assert.ok(said.includes(repo) && said.includes(other), said);
+	assert.deepEqual([look(repo), look(other), tip(repo)], [...before, main]);
+});
+
+for (const [name, checkout, args] of [
+	["merge", "main", []], ["apply", "main", ["--apply"]], ["update-refs", "top", ["--update-refs"]],
+] as [string, string, string[]][])
+	test(`a main branch that is being rebased (${name}) is refused, in any worktree`, async (t) => {
+		const { repo, run } = await ended(t);
+		const other = path.join(makeTmp(t), "other");
+		git(repo, "branch", "side");
+		const side = path.join(makeTmp(t), "side");
+		git(repo, "worktree", "add", "-q", side, "side");
+		commit(side, { "c.txt": "side" });
+		const main = commit(repo, { "c.txt": "main" });
+		git(repo, "switch", "-q", "-c", "top");
+		git(repo, "worktree", "add", "-q", other, "main");
+		commit(repo, { "t.txt": "t" });
+		git(run.integration_worktree, "merge", "-q", "main");
+		const at = checkout === "main" ? other : repo;
+		if (at === repo) git(repo, "worktree", "remove", other); // else git leaves the branch out of the rebase
+		assert.throws(() => git(at, "rebase", ...args, "side"));
+		assert.doesNotMatch(git(repo, "worktree", "list", "--porcelain"), /^branch refs\/heads\/main$/m);
+		const before = look(at);
+		assert.match(reason(mergeMain(run)), /main is being rebased.*rebase-/);
+		assert.deepEqual([look(at), tip(repo)], [before, main]);
+		git(at, "rebase", "--abort");
+		assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+	});
+
+for (const [name, value] of [
+	["branch.main.mergeOptions", "-s ours"], ["branch.main.mergeOptions", "--squash"], ["branch.main.mergeOptions", "--no-ff"], ["merge.ff", "false"],
+])
+	test(`the owner's ${name} = ${value} does not change what the merge is`, async (t) => {
+		const { repo, run } = await ended(t);
+		git(repo, "config", name, value);
+		const demo = tip(repo, "demo");
+		assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+		assert.equal(git(repo, "log", "-1", "--format=%s|%T"), `Merge demo|${git(repo, "rev-parse", `${demo}^{tree}`)}`);
+		assert.equal(look(repo).status, "");
+	});
+
+for (const [name, branch] of [["in the owner's checkout", "main"], ["when the main branch is checked out nowhere", "other"]])
+	test(`no hook of the repo runs ${name}`, async (t) => {
+		const { repo, run } = await ended(t);
+		if (branch !== "main") git(repo, "switch", "-q", "-c", branch);
+		const ran = path.join(makeTmp(t), "ran");
+		for (const hook of ["post-merge", "pre-merge-commit", "commit-msg", "post-index-change", "reference-transaction"]) {
+			write(repo, { [`.git/hooks/${hook}`]: `#!/bin/bash\necho ${hook} >> ${ran}\n` });
+			fs.chmodSync(path.join(repo, ".git/hooks", hook), 0o755);
+		}
+		assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+		assert.equal(fs.existsSync(ran), false);
+	});
+
+test("a merge that git had to stop half way names the files it changed", async (t) => {
+	const { repo, run } = await ended(t);
+	write(repo, { ".git/info/attributes": "new.txt filter=broken\n", "c.txt": "mine" });
+	git(repo, "config", "filter.broken.smudge", "false");
+	git(repo, "config", "filter.broken.required", "true");
+	const main = tip(repo);
+	assert.match(reason(mergeMain(run)), /smudge filter broken failed.*changed during.*: a\.txt$/s);
+	assert.deepEqual([tip(repo), read(repo, "c.txt")], [main, "mine"]);
+});
+
+test("a host that ends together with its terminal lets the merge in the owner's checkout go on", async (t) => {
+	const { repo, run } = await ended(t);
+	const began = path.join(makeTmp(t), "began");
+	write(repo, { ".git/info/attributes": "a.txt filter=slow\n" });
+	git(repo, "config", "filter.slow.smudge", `touch ${began}; while [ ! -e ${began}.on ]; do sleep 0.05; done; cat`);
+	const script = `
+		import { mergeMain } from ${JSON.stringify(new URL("../io/integrate.ts", import.meta.url).href)};
+		mergeMain(JSON.parse(process.argv[1]));
+	`;
+	const host = spawn(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(run)], { detached: true, stdio: "ignore" });
+	t.after(() => write(path.dirname(began), { "began.on": "" }));
+	while (!fs.existsSync(began)) {
+		assert.equal(host.exitCode, null, "the host ended before it merged");
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	const main = tip(repo);
+	process.kill(-host.pid!, "SIGKILL"); // all that a closed terminal would end
+	await once(host, "exit");
+	write(path.dirname(began), { "began.on": "" });
+	while (tip(repo) === main || fs.existsSync(path.join(repo, ".git/index.lock"))) await new Promise((resolve) => setTimeout(resolve, 10));
+	assert.deepEqual([look(repo).status, read(repo, "a.txt"), read(repo, "new.txt")], ["", "run", "n"]);
+	assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+	assert.equal(git(repo, "log", "-1", "--format=%s"), "Merge demo");
+});
+
+// Repeated, or too late
+
+test("a merge that is repeated gives the same commit, before and after the clean-up", async (t) => {
+	const { repo, run } = await ended(t);
+	const first = mergeMain(run);
+	assert.deepEqual(first, { commit: tip(repo) });
+	assert.deepEqual(mergeMain(run), first);
+	commit(repo, { "later.txt": "owner" });
+	assert.deepEqual(mergeMain(run), first);
+	assert.deepEqual([cleanUp(run), cleanUp(run)], [[], []]);
+	assert.deepEqual(mergeMain(run), first);
+	assert.equal(git(repo, "rev-list", "--count", "--grep=^Merge demo$", "main"), "1");
+});
+
+test("a run that the owner merged by hand is not merged again", async (t) => {
+	for (const flag of ["--ff-only", "--no-ff"]) {
+		const { repo, run, sync } = await ended(t);
+		git(repo, "merge", "-q", flag, "demo");
+		const theirs = tip(repo);
+		commit(repo, { "later.txt": "owner" });
+		const demo = tip(repo, "demo");
+		assert.deepEqual([await sync(), tip(repo, "demo")], [{ moved: true }, demo]);
+		assert.deepEqual(mergeMain(run), { commit: theirs });
+	}
+});
+
+test("a commit on the main branch meanwhile refuses it", async (t) => {
+	const { repo, run, sync } = await ended(t);
+	assert.deepEqual(await sync(), { moved: false });
+	const theirs = commit(repo, { "c.txt": "owner" });
+	assert.deepEqual(mergeMain(run), { reason: "main got new commits meanwhile; order the merge again" });
+	assert.equal(tip(repo), theirs);
+	assert.deepEqual(await sync(), { moved: true });
+	assert.ok("commit" in mergeMain(run));
+});
+
+test("an integration branch that is gone and not merged is refused", async (t) => {
+	const { repo, run } = await ended(t);
+	git(repo, "worktree", "remove", run.integration_worktree);
+	git(repo, "branch", "-D", "demo");
+	assert.deepEqual(mergeMain(run), { reason: "branch demo is gone and not merged" });
+});
+
+// The clean-up
+
+test("a blocked plan keeps its branch and worktree", async (t) => {
+	const { repo, run, open } = await ended(t);
+	const blocked = open("web", { "w.txt": "w" });
+	blocked.status = "blocked";
+	mergeMain(run);
+	assert.deepEqual([cleanUp(run), branches(repo)], [[], ["demo-2-web", "main"]]);
+	assert.equal(read(blocked.worktree!, "w.txt"), "w");
+});
+
+for (const [name, set, why] of [
+	["someone's file in the integration worktree", (demo) => write(demo, { "draft.md": "mine" }), /files that are not committed/],
+	["someone's file that git is set not to show", (demo) => {
+		git(demo, "config", "status.showUntrackedFiles", "no");
+		write(demo, { "draft.md": "mine" });
+	}, /files that are not committed/],
+	["a commit after the merge", (demo) => commit(demo, { "late.txt": "mine" }), /commits that main does not have/],
+	["another branch in the integration worktree", (demo) => git(demo, "switch", "-q", "-c", "other"), /is on other/],
+	["a lock on the integration worktree", (demo) => git(demo, "worktree", "lock", demo), /locked/],
+] as [string, (demo: string) => unknown, RegExp][])
+	test(`${name} keeps it and its branch, and that is named`, async (t) => {
+		const { repo, run, demo } = await ended(t);
+		mergeMain(run);
+		set(demo);
+		const [before, demo_tip] = [look(demo), tip(repo, "demo")];
+		const stayed = cleanUp(run);
+		assert.equal(stayed.length, 1);
+		assert.match(stayed[0], why);
+		assert.ok(stayed[0].includes(demo) && stayed[0].includes("demo"));
+		assert.deepEqual([look(demo), tip(repo, "demo")], [before, demo_tip]);
+		assert.equal(branches(repo).includes("demo-1-core"), false); // the rest goes
+	});
+
+test("a merged plan's branch with a later commit stays with its worktree", async (t) => {
+	const { repo, run } = await ended(t);
+	const late = commit(run.plans[0].worktree!, { "late.txt": "mine" });
+	mergeMain(run);
+	const stayed = cleanUp(run);
+	assert.equal(stayed.length, 1);
+	assert.match(stayed[0], /plan 1 .*commits that main does not have/);
+	assert.deepEqual([branches(repo), tip(repo, "demo-1-core")], [["demo-1-core", "main"], late]);
+	assert.ok(fs.existsSync(run.plans[0].worktree!));
+});
+
+test("a clean-up that ended half way is finished", async (t) => {
+	for (const end of [(repo, demo) => git(repo, "worktree", "remove", demo), (_repo, demo) => fs.rmSync(demo, { recursive: true })] as
+		((repo: string, demo: string) => void)[]) {
+		const { repo, run, demo } = await ended(t);
+		mergeMain(run);
+		end(repo, demo);
+		assert.deepEqual([cleanUp(run), branches(repo), worktrees(repo)], [[], ["main"], 1]);
+	}
+});
+
+// As works of the run
+
+const syncing: RepoWork = { do: "sync_main" };
+const verifying: RepoWork = { do: "verify", plan: "main" };
+const merging: RepoWork = { do: "merge_main" };
+
+test("the works of a delivery end in its events", async (t) => {
+	const { repo, run, demo, go } = await ended(t);
+	assert.deepEqual(await go(syncing), { type: "synced", moved: false });
+	assert.deepEqual(await go(verifying), { type: "checked", plan: "main", results: [], prompts: [] });
+	write(demo, { "draft.md": "mine" });
+	const delivered = await go(merging);
+	assert.ok(delivered.type === "delivered");
+	assert.deepEqual([delivered.commit, delivered.stayed.length, run.plans[0].status], [tip(repo), 1, "merged"]);
+	fs.rmSync(path.join(demo, "draft.md"));
+	assert.deepEqual(await go(merging), { type: "delivered", commit: tip(repo), stayed: [] });
+	assert.deepEqual(await go(merging), { type: "delivered", commit: tip(repo), stayed: [] });
+});
+
+test("the checks for the main branch are all commands, and the prompts for a plan when the main branch moved", async (t) => {
+	const { repo, run, go } = await ended(t);
+	const notes = path.join(makeTmp(t), "notes");
+	const asked = (name: string, at: Check["at"], paths: string[]) => ({ name, source: "AGENTS.md", at, paths });
+	const command = (name: string, at: Check["at"], paths: string[] = []): Check =>
+		({ ...asked(name, at, paths), command: `echo "${name} $(basename "$PWD")" >> ${notes}`, fresh: false, timeout_min: 1 });
+	const prompt = (name: string, at: Check["at"], paths: string[] = []): Check => ({ ...asked(name, at, paths), prompt: "Look." });
+	run.setup!.checks = [
+		command("test", ["plan"]), command("load", ["end"]), command("new", ["end"], ["new.txt"]), command("docs", ["plan"], ["c.txt"]),
+		prompt("look", ["plan"]), prompt("web", ["plan"], ["a.txt"]), prompt("shop", ["plan"], ["c.txt"]), prompt("tour", ["end"]),
+	];
+	commit(repo, { "c.txt": "owner" }); // the main branch's own change touches no check
+	await go(syncing);
+	for (const [moved, prompts] of [[true, ["look", "web"]], [false, []]] as [boolean, string[]][]) {
+		run.deliveries = [{ ...anOrder(1), moved }];
+		const checked = await go(verifying);
+		assert.ok(checked.type === "checked" && checked.plan === "main");
+		assert.deepEqual([checked.results.map((r) => [r.check, r.ok]), checked.prompts], [[["test", true], ["load", true], ["new", true]], prompts]);
+	}
+	assert.equal(fs.readFileSync(notes, "utf8"), "test demo\nload demo\nnew demo\n");
+});
+
+test("a sync that brings a lock file installs before the checks, also when a session merged, and again after a failure", async (t) => {
+	const { repo, run, demo, merge, go } = await ended(t);
+	const notes = path.join(makeTmp(t), "notes");
+	const installs = () => (fs.existsSync(notes) ? fs.readFileSync(notes, "utf8") : "");
+	run.setup!.install_command = `echo "$(basename "$PWD") $(cat package-lock.json)" >> ${notes}`;
+	commit(repo, { "c.txt": "owner" });
+	assert.equal((await go(syncing)).type, "synced");
+	assert.equal(installs(), "");
+	commit(repo, { "package-lock.json": "1" });
+	git(demo, "merge", "-q", "main"); // as a session does
+	assert.equal((await go(syncing)).type, "synced");
+	assert.equal(installs(), "demo 1\n");
+
+	const good = run.setup!.install_command;
+	run.setup!.install_command = "echo no network; exit 7";
+	const failed = await go(syncing);
+	assert.equal(failed.type, "refused");
+	assert.match(reason(failed), /install command failed.*no network/s);
+	await merge("feedback-1", { "f.txt": "f" });
+	run.setup!.install_command = good;
+	assert.equal((await go(syncing)).type, "synced");
+	assert.equal(installs(), "demo 1\ndemo 1\n");
+});
+
+test("a conflict is an event of its own", async (t) => {
+	const { repo, go } = await ended(t);
+	commit(repo, { "a.txt": "owner" });
+	assert.deepEqual(await go(syncing), { type: "sync_conflict", reason: "main does not merge into demo: conflicts in a.txt" });
+});
+
+for (const [name, set, why] of [
+	["is gone", (demo, repo) => git(repo, "worktree", "remove", "--force", demo), /integration worktree .*demo is gone/],
+	["is a plain folder", (demo, repo) => {
+		git(repo, "worktree", "remove", "--force", demo);
+		git(repo, "switch", "-q", "demo"); // git would answer for this checkout
+		write(demo, { "x.txt": "mine" });
+	}, /integration worktree .*demo is gone.*no worktree of git/s],
+	["is on another branch", (demo) => git(demo, "switch", "-q", "-c", "other"), /is on other, not on demo/],
+	["has a staged file", (demo) => { write(demo, { "a.txt": "mine" }); git(demo, "add", "a.txt"); }, /has staged files \(a\.txt\)/],
+	["has an edit in the way", (demo) => write(demo, { "c.txt": "mine" }), /local changes.*c\.txt/s],
+	["has a killed git's lock", (demo, repo) => write(repo, { ".git/worktrees/demo/index.lock": "" }), /index\.lock is a lock of git/],
+] as [string, (demo: string, repo: string) => unknown, RegExp][])
+	test(`an integration worktree that ${name} refuses the sync and stays as it is`, async (t) => {
+		const { repo, demo, go } = await ended(t);
+		commit(repo, { "c.txt": "owner" });
+		set(demo, repo);
+		const see = () => [look(repo), fs.existsSync(demo) && look(demo)];
+		const before = see();
+		const said = await go(syncing);
+		assert.equal(said.type, "refused");
+		assert.match(reason(said), why);
+		assert.equal(new Set(reason(said).split("\n")).size, reason(said).split("\n").length, reason(said)); // nothing is said twice
+		assert.deepEqual(see(), before);
+	});
+
+test("the unfinished merge of a session that died is dropped, and the conflict is told again", async (t) => {
+	const { repo, demo, go } = await ended(t);
+	commit(repo, { "a.txt": "owner" });
+	assert.throws(() => git(demo, "merge", "-q", "main"));
+	assert.equal((await go(syncing)).type, "sync_conflict");
+	assert.equal(look(demo).status, "");
+});
+
+test("whatever goes wrong in a delivery's work, it is refused with the reason", async (t) => {
+	const { repo, run, go } = await ended(t);
+	git(repo, "config", "--unset", "user.email");
+	git(repo, "config", "user.useConfigOnly", "true");
+	const main = tip(repo);
+	const nobody = await go(merging);
+	assert.equal(nobody.type, "refused");
+	assert.match(reason(nobody), /user\.email/);
+	assert.equal(tip(repo), main);
+	run.setup!.lane_env = [];
+	run.main_branch = "gone";
+	for (const work of [syncing, verifying, merging]) {
+		const said = await go(work);
+		assert.equal(said.type, "refused");
+		assert.match(reason(said), work === verifying ? /lane 0/ : /there is no branch gone/);
+	}
+	run.setup = null;
+	for (const work of [syncing, verifying, merging]) assert.equal((await go(work)).type, "refused");
+});
+
+test("a delivery's work that is aborted reports nothing", async (t) => {
+	const { at, repo, go } = await ended(t);
+	const main = tip(repo);
+	at.signal = AbortSignal.abort();
+	for (const work of [syncing, verifying, merging]) await assert.rejects(go(work), { name: "AbortError" });
+	assert.equal(tip(repo), main);
+});
