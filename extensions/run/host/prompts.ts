@@ -108,6 +108,14 @@ function promptChecksText(run: RunState, step: string): string {
 export const bullets = (items: string[]) => items.map((item) => `- ${oneLine(item)}`).join("\n");
 export const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
 
+const leftOut = ({ plans }: RunState) => plans.filter((p) => p.status === "blocked" || p.status === "skipped");
+
+/** The plans that can have done the work of a blocked or skipped one: the owner is told to ask for that by feedback. */
+export function laterPlans(run: RunState): Plan[] {
+	const left = leftOut(run);
+	return left.length ? run.plans.filter((p) => p.kind !== "split" && p.n > left[0].n && !left.includes(p)) : [];
+}
+
 function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
 	const asked = plan.kind === "feedback" ? "\nThe owner asked for this after the report. Where the spec says otherwise, this wins." : "";
 	const carried = plan.carried_over.length ? `\nCarried over from earlier plans:\n${bullets(plan.carried_over)}` : "";
@@ -260,9 +268,8 @@ function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepT
 }
 
 function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepText {
-	const left = run.plans.filter((p) => p.status === "blocked" || p.status === "skipped");
-	// The owner is told to ask for the work of a blocked plan by feedback, and that is a note too.
-	const later = left.length ? run.plans.filter((p) => p.kind !== "split" && p.n > left[0].n && !left.includes(p)) : [];
+	const left = leftOut(run);
+	const later = laterPlans(run);
 	const notes = run.notes.length ? " The owner's notes in your contract win over the spec. Audit them too." : "";
 	const leave_out = left.length
 		? ` Leave out what belongs to these blocked or skipped plans, in the spec and in the notes: ${left.map(planName).join(", ")}. None of it is a ` +

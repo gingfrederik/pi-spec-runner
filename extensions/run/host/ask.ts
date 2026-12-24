@@ -11,7 +11,7 @@ import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
 import type { CommandCheck, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
-import { bullets, findingLine, planName } from "./prompts.ts";
+import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
 
 type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
@@ -230,9 +230,15 @@ function pendingPlan(plan: Plan): string {
 function finishFacts(run: RunState): string {
 	const { result, items } = outcome(run);
 	const passed = passedChecks(run);
+	const later = laterPlans(run).filter((p) => p.merged);
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
+		// A blocked plan stays blocked in the list. Without this the opening doubts that its work was done.
+		...(later.length
+			? ["", "These plans merged after another was blocked or skipped. Work of that one which they had to do is merged with them, " +
+				"unless an open item names it as a gap. They had to do:", bullets(later.map((p) => `${planName(p)}: ${p.scope}`))]
+			: []),
 		// The steps' texts tell of a check that was red, or that has to run yet. Without this the opening says so too.
 		...(passed.length ? ["", `The run itself did these checks, and they passed: ${passed.join(", ")}.`] : []),
 		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),

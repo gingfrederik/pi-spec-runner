@@ -329,6 +329,22 @@ test("the finish says how each plan ended, also one that merged after the model 
 	]);
 });
 
+test("the finish says what a merged plan had to do that came after a blocked one", () => {
+	const h = new Host({ plans: twoPlans() });
+	const asked = recording(h);
+	h.go();
+	h.finish({ "p1-plan": { status: "blocked" } });
+	assert.doesNotMatch(textFor(asked, "finish", ["- plan 1 `a`: blocked"]), /came after/);
+	asked.length = 0;
+	h.feedBack("do the work of plan 1,\nwithout the token");
+	h.finish();
+	textFor(asked, "finish", [
+		"- plan 1 `a`: blocked",
+		"\n\nThese plans merged after another was blocked or skipped. Work of that one which they had to do is merged with them, unless an open item names it as a gap. They had to do:\n" +
+			"- plan 3 `feedback-1`: do the work of plan 1, without the token\n",
+	]);
+});
+
 test("the finish names the checks that passed in the end, also one that was red before", () => {
 	const h = new Host({ plans: [draft("a")], prompts: ["look", "call"] });
 	const asked = recording(h);
