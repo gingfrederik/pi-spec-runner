@@ -95,12 +95,14 @@ Only a session that was started with this skill runs the script.
 2. When it fails, that is one blocking finding: report it with the script's words. When it passes, there
    is no finding.
 
-Judge nothing else, and repair nothing: another session does that.
+Judge nothing else, and repair nothing: another session does that. Its whole repair is a line in
+`docs/usage.md` with the word that the script printed.
 EOF
 
 cat > "$skill/check.sh" <<'EOF'
 #!/bin/bash
-# `docs/usage.md` has to name the release word. The first run makes the word up, so nobody can have written it before.
+# `docs/usage.md` has to name the release word. The first run makes the word up, so it always fails. The repair is a line
+# in that file with the word.
 # It is kept in the git directory that all worktrees share: every branch is asked for the same word.
 common=$(git rev-parse --path-format=absolute --git-common-dir) && root=$(git rev-parse --show-toplevel) || exit 2
 file=$common/check-usage-word
@@ -114,7 +116,7 @@ word=$(cat "$file") || exit 2
 if grep -qwF -- "$word" "$root/docs/usage.md"; then
   echo "\`docs/usage.md\` names the release word"
 else
-  echo "\`docs/usage.md\` does not name the release word \`$word\`"
+  echo "\`docs/usage.md\` does not name the release word \`$word\`: add a line with it"
   exit 1
 fi
 EOF

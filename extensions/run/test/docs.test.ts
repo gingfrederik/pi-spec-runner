@@ -104,7 +104,7 @@ test("the toy's check fails once, then passes when the word is in `docs/usage.md
 	};
 
 	const first = await Promise.all([...lanes, ...lanes, ...lanes].map(check));
-	const word = /^`docs\/usage\.md` does not name the release word `(\S+)`$/.exec(first[0].said)?.[1];
+	const word = /^`docs\/usage\.md` does not name the release word `(\S+)`: add a line with it$/.exec(first[0].said)?.[1];
 	assert.ok(word, first[0].said);
 	for (const ran of first) assert.deepEqual(ran, { code: 1, said: first[0].said }); // all of one word
 	for (const at of [repo, ...lanes]) assert.equal(git(at, "status", "--porcelain"), "");
