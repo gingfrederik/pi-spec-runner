@@ -56,7 +56,7 @@ while :; do
   code=$?
   kill "$watcher" 2> /dev/null; wait "$watcher" 2> /dev/null
   stty sane 2> /dev/null # a killed pi leaves the terminal raw
-  [ -e ${stuck} ] && { rm -f ${stuck}; code=1; }
+  [ -e ${stuck} ] && { rm -f ${stuck}; code=1; } # it can hang before our extension is there to mark the signal
   [ "$code" -eq 0 ] && break # the owner quit pi
   over && break
   [ $(($(date +%s) - begun)) -ge 600 ] && pause=${first_pause_s}

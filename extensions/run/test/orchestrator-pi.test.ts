@@ -118,6 +118,38 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual([after.run.decision?.turn, after.run.decision?.missed], [true, 0]);
 	});
 
+	it("an orchestrator that a signal ends comes back too: that was not the owner", async (t) => {
+		const o = await runOrchestrator(t, { says: [HANG, HANG] });
+		const before = await o.until(({ seen }) => seen.length === 1, "the question about the setup");
+		process.kill(before.owner!.pid, "SIGTERM");
+		const after = await o.until(({ seen }) => seen.length === 2, "the question once more");
+		assert.ok(runs(after) && after.owner!.pid !== before.owner!.pid);
+		assert.deepEqual([after.owner!.session_id, after.tab!.pid], [before.owner!.session_id, before.tab!.pid]);
+	});
+
+	it("an owner who quits pi ends the loop", async (t) => {
+		const o = await runOrchestrator(t, { says: [], prepare: inBaseline });
+		const { tab } = await o.until(runs, "the lease");
+		await o.mux.send(o.handle, "/quit");
+		await o.until(() => !isAlive(tab!), "the end of the tab");
+	});
+
+	it("a new session in the orchestrator's tab says that nobody drives the run, and an ended run says nothing", async (t) => {
+		const o = await runOrchestrator(t, { says: ["hello"], prepare: inBaseline });
+		await o.until(runs, "the lease");
+		await o.mux.send(o.handle, "Hi"); // Pi keeps a session once it has an answer
+		await o.shows("hello");
+		await o.mux.send(o.handle, "/new");
+		await o.shows("Nobody drives the run demo now");
+		assert.equal(o.look().owner, null);
+
+		const ended = await runOrchestrator(t, { says: [], prepare: (run) => void (run.ended = "2026-01-02T00:00:00Z") });
+		await ended.until(runs, "the lease");
+		await ended.mux.send(ended.handle, "/new");
+		await ended.shows("New session started");
+		assert.doesNotMatch(await ended.mux.tail(ended.handle), /Nobody drives/);
+	});
+
 	it("an error at the start ends pi, and the run goes on when the error has passed", async (t) => {
 		const o = await runOrchestrator(t, { says: [HANG, HANG] });
 		const { owner } = await o.until(({ seen }) => seen.length === 1, "the question about the setup");

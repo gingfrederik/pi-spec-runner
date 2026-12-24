@@ -108,7 +108,9 @@ in different places.
 - A crash of the orchestrator's Pi: its tab starts it again, with the same session.
 - After a reboot, or when tmux or Rex ended, the run waits on disk. Run `/skill:spec-runner <spec>`
   again: it reopens the orchestrator, which goes on where the run was.
-- Quitting Pi in the orchestrator's tab stops the driving. The same command goes on.
+- Quitting Pi in the orchestrator's tab stops the driving, and so does leaving its session with `/new` or
+  `/fork`; Pi then says so. The same command goes on, in another tab while that one is open. `/resume` of the
+  session does too.
 
 ## Updating
 

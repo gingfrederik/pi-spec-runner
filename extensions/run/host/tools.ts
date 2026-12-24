@@ -3,9 +3,9 @@ import fs from "node:fs";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { Answer } from "../core/protocol.ts";
-import { loadState, type RunDir, runDir } from "../io/dir.ts";
+import { loadState, readJson, type RunDir, runDir } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
-import { type Owner, takeLease } from "../io/lease.ts";
+import { holds, type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
 import { textResult } from "../step/tools.ts";
 import { statusText } from "./ask.ts";
@@ -21,6 +21,28 @@ const places = () => ({
 	flags: JSON.parse(process.env.SPEC_RUNNER_FLAGS || "[]") as string[],
 	env: carriedEnv(),
 });
+
+/** The run that this process drove last. Pi can load this file again for the next session, so it is not a variable of it. */
+const LAST = Symbol.for("pi-spec-runner.last-run");
+const driven = globalThis as { [LAST]?: string };
+
+/** For a session without a role: the owner may have left the orchestrator's with /new or /fork, and pi goes on, so nothing drives the run. */
+export function tellLeft(ctx: ExtensionContext): void {
+	const dir = driven[LAST] ? runDir(driven[LAST]) : null;
+	const run = dir && loadState(dir);
+	if (!run || run.ended) return;
+	const driver = readJson<Owner>(dir.owner);
+	if (driver && holds(driver)) return;
+	const back = `Go back to its session, ${run.slug}-orchestrator, with /resume, or run \`/skill:spec-runner ${run.spec}\` in another tab.`;
+	ctx.ui.notify(`Nobody drives the run ${run.slug} now. ${back}`, "warning");
+}
+
+/** Pi ends with 0 after a SIGTERM too, and to the launch file 0 means that the owner quit it. Returns what undoes this. */
+function markSignal(): () => void {
+	const mark = () => void process.on("exit", () => void (process.exitCode = 143)); // 128 + SIGTERM, as a shell has it
+	process.on("SIGTERM", mark);
+	return () => void process.off("SIGTERM", mark);
+}
 
 /** Drives the run from this session, unless another process does or the run is gone. Throws when it could drive it, but not now. */
 export async function startOrchestrator(pi: ExtensionAPI, role: { run: string }, ctx: ExtensionContext): Promise<void> {
@@ -41,10 +63,13 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 		if ("lease" in taken) taken.lease.release();
 	};
 	let closed = false;
+	const unmark = markSignal();
 	// The owner can reload or leave the session while the lease is still being taken. Then `pi` and `ctx` are of no use
 	// after the wait, and that is no error. Pi waits for this handler, so the next session finds the lease free.
 	pi.on("session_shutdown", () => {
 		closed = true;
+		unmark();
+		driven[LAST] = dir.root;
 		return letGo();
 	});
 	const taken = await taking.catch((e) => {
