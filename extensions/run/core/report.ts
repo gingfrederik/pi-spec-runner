@@ -1,7 +1,7 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
 import { fenced, oneLine } from "./markdown.ts";
 import { lastResults, type LastResult, type OpenItem, outcome } from "./outcome.ts";
-import { foundBy, planOf } from "./plans.ts";
+import { changedBy, foundBy, planOf } from "./plans.ts";
 import type { Check, CheckResult, Choice, Finding, Halt, Plan, RunState, Step, Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
@@ -63,7 +63,7 @@ const section = (heading: string, lines: string[]) => (lines.length ? `## ${head
 const planName = (plan: Plan, say: Say) => `${say("Plan")} ${plan.n} \`${plan.slug}\``;
 const allSteps = (run: RunState): Step[] => [...run.plans, ...run.audits].flatMap((x) => x.steps);
 
-function cut(text: string): string {
+export function cut(text: string): string {
 	const whole = oneLine(text);
 	return whole.length > MAX_AT_TOP ? `${whole.slice(0, MAX_AT_TOP)}…` : whole;
 }
@@ -162,11 +162,12 @@ function planRow(plan: Plan, say: Say): string[] {
 		.filter((s) => s.kind === "review" && s.report?.status === "done")
 		.map((s) => foundBy(plan, s.name))
 		.map((found) => `${found.length} (${found.filter((f) => f.blocking).length} ${say("blocking")})`);
+	const built = plan.steps.find((s) => s.kind === "execute")?.report?.summary ?? "";
 	return [
 		String(plan.n),
 		plan.slug,
 		say(plan.status),
-		plan.steps.find((s) => s.kind === "execute")?.report?.summary ?? "",
+		[built, ...changedBy(plan).map((s) => `${s.name}: ${s.report!.summary}`)].join(" — "),
 		rounds.join(", "),
 		plan.unresolved_blocking.join(", "),
 		plan.merged ? duration(plan.steps[0].started, plan.merged.at) : "",

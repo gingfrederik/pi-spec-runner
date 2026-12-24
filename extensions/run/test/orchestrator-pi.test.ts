@@ -81,10 +81,10 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 	it("an empty list next to the plans or the changes counts as left out", async (t) => {
 		const plan = { slug: "No branch", scope: "all", depends_on: [], paths: [], stop_point: null };
 		const both = (plans: unknown[], changes: unknown[]): Say => [["run_plans", { plans, changes, choices: [] }]];
-		const o = await runOrchestrator(t, { says: [setup(), both([plan], []), both([], [{ n: 1, carry: ["x"] }]), HANG] });
-		const { seen } = await o.until(({ seen }) => seen.length === 4, "the two answers");
+		const o = await runOrchestrator(t, { says: [setup(), both([plan], []), both([], [{ n: 1, carry: ["x"] }]), both([], []), HANG] });
+		const { seen } = await o.until(({ seen }) => seen.length === 5, "the three answers");
 		assert.match(seen[2], /The slug of plan 1 becomes a branch name/); // read as a split
-		assert.match(seen[3], /The open decision is split, not revise/);
+		for (const text of seen.slice(3)) assert.match(text, /The open decision is split, not revise/); // no change is an answer to a revise
 	});
 
 	it("a model that cannot be reached is asked again later, and any other error is a missed turn", async (t) => {

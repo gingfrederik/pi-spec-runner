@@ -88,23 +88,41 @@ orchestrator's model; the cost is what Pi recorded.
 | tmux | plan 1 blocked, although its fix was committed (3) | 3 min | 5 | 7 turns, $0.02 | $0.09 |
 | tmux | complete, the opening was partly false (2) | 5 min | 8 | 10 turns, $0.03 | $0.14 |
 | tmux | complete, after two review rounds | 7 min | 10 | 10 turns, $0.03 | $0.17 |
-| tmux, the final code | complete | 6 min | 8 | 10 turns, $0.03 | $0.14 |
+| tmux | complete | 6 min | 8 | 10 turns, $0.03 | $0.14 |
+| tmux | complete; a step called the run's own words the owner's (5) | 5 min | 9 | 9 turns, $0.03 | $0.15 |
+| tmux | complete, but the opening was false about a fix (6) | 9 min | 12 | 12 turns, $0.03 | $0.21 |
+| tmux, the final code | complete, the opening is true | 6 min | 8 | 11 turns, $0.03 | $0.14, and $0.34 for a review by a subagent (7) |
 
-What they showed, fixed since then:
+What they showed:
 
 1. The opening called a merged plan "still pending": the model hears of no plan's end, so `finish` now lists them.
-2. The opening said that the review was skipped, because executors reported that they left out their skill's own
-   review; and steps gave the owner things to do that the run does. The prompts now rule out both.
+2. The opening said that the review was skipped, because executors report that they left out their skill's own final
+   review. `finish` now gives the number of reviews, and no opening after that said it again; the executors still do.
+   Steps also give the owner things to do that the run does. The contract now names those, and that helps only in
+   part: see below.
 3. The model wrote the next field of `report_step` into the text of `summary`, was told that the field is missing,
    and sent the same again, five times. Such a field is now taken out of the text (`step/swallowed.ts`).
 4. `run_plans` was refused when the list that should be left out came along empty. An empty one now counts as left out.
+5. A step reported "as the owner instructed" about a note that the orchestrator had carried over. The contract now says
+   whose words those are; the two runs after it show no such claim.
+6. The opening said that a function was still exported which a fix had removed: `finish` and the plans table had only
+   the executor's summary. Both now have those of the fixes too.
+7. An executor ran its skill's final review after all, by a subagent on the most capable model that the machine's own
+   `AGENTS.md` names, although its role says to skip it. One of 19 executors did; nothing in code prevents it, and
+   the session's own cost does not contain it.
 
-What is still so: "Only you can do" names the same thing several times, because each step words it in its own way.
+What is still so, in the last run too:
+
+- "Only you can do" is long and not clean: 14 items for about three things. Each step words the same thing in its own
+  way (npm publish five times, `Straße` four times), and some items are no work for the owner: "Confirm the spec's
+  Unicode stop point …", which the run had checked, and "Spec step 2 (titleCase) … not in this plan".
+- An item can be out of date: in the run before, a step asked the owner to accept a choice that a later fix took back.
 
 Not checked:
 
 - Two lanes (`--parallel`): a run of the old version was active on the machine, and then the second lane rightly
   stays closed. `two-lanes.test.ts` has them with a simulated model.
 - The decision `compare`, a sync and a red fix: no toy run came to them.
+- A stop point that is met, and an audit that finds gaps: no toy run came to them either.
 - A usage limit or a network drop during a run, and sleep: no run met one.
 - Another model than Haiku, and a report in another language than English.

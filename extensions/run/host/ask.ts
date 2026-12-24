@@ -3,10 +3,10 @@ import fs from "node:fs";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type OpenItem, outcome } from "../core/outcome.ts";
-import { openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
-import { isEnglish, LABELS } from "../core/report.ts";
-import type { Halt, Plan, RunInfo, RunState, StepKind, Time } from "../core/state.ts";
+import { cut, isEnglish, LABELS } from "../core/report.ts";
+import type { Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, disposition, planName } from "./prompts.ts";
@@ -213,6 +213,8 @@ function finishFacts(run: RunState): string {
 		"",
 		"Write `opening`, at most 5 lines: what was built and what to look at first. Do not repeat the result or call the run complete " +
 			`when it is not. Write it in ${run.language}.`,
+		"The report's first line says what the run left undone. Work that only the owner can do is not open: the report lists it under " +
+			"“Only you can do”, so never call it open.",
 		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
 	].join("\n");
 }
@@ -221,8 +223,12 @@ function finishFacts(run: RunState): string {
 function endedPlan(plan: Plan): string {
 	if (!plan.merged) return statusLine(plan);
 	const ended = (kind: StepKind) => plan.steps.filter((s) => s.kind === kind && s.report?.status === "done");
-	// The executor says that it left out the review: the run does it.
-	return `${statusLine(plan)}, reviews: ${ended("review").length} — ${oneLine(ended("execute")[0]?.report?.summary ?? "")}`;
+	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
+	return [
+		// The executor says that it left out the review: the run does it.
+		`${statusLine(plan)}, reviews: ${ended("review").length} — ${summary(ended("execute")[0])}`,
+		...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`),
+	].join("\n");
 }
 
 function labelsAsked(language: string): string {

@@ -178,14 +178,14 @@ test("a blocked plan shows its reason, branch and worktree, and its dependent is
 test("a plan's row has its summary, findings per round, what is unresolved, and its time", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.finish({
-		"p1-execute": { summary: "built it" },
+		"p1-execute": { summary: "built it" }, "p1-fix1": { summary: "renamed it" }, "p1-fix2": { summary: "moved it" },
 		"p1-review1": blockers(1, 2), "p1-review2": blockers(1), "p1-review3": blockers(1),
 	});
 	const [plan] = h.state.plans;
 	const merged = { ...plan.merged!, at: new Date(Date.parse(plan.steps[0].started) + 85 * 60_000).toISOString() };
 	h.state = { ...h.state, plans: [{ ...plan, merged }] };
 	const rounds = "3 (1 blocking), 1 (1 blocking), 1 (1 blocking)";
-	assertHas(section(report(h), "Plans"), `| 1 | a | merged | built it | ${rounds} | F5 | 1 h 25 min |`);
+	assertHas(section(report(h), "Plans"), `| 1 | a | merged | built it — p1-fix1: renamed it — p1-fix2: moved it — p1-fix3: ok | ${rounds} | F5 | 1 h 25 min |`);
 });
 
 test("the same manual check from two steps appears once, and a rejected finding with its reason", () => {

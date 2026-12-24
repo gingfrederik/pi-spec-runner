@@ -149,6 +149,11 @@ export function foundBy(plan: Plan, step: string): Finding[] {
 	return plan.findings.filter((f) => f.by === step);
 }
 
+/** The steps that changed what the executor had built: its own summary knows nothing of them. */
+export function changedBy(plan: Plan): Step[] {
+	return plan.steps.filter((s) => ["sync", "fix", "redfix"].includes(s.kind) && s.report?.status === "done");
+}
+
 /** Two works with the same key are the same work. A plan never has two of one kind at a time. */
 export function workKey(work: Work): string {
 	if (work.do === "launch") return work.step;

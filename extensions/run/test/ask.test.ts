@@ -238,6 +238,31 @@ test("the finish says how each plan ended, also one that merged after the model 
 	]);
 });
 
+test("the finish says what the fixes changed after the executor's summary", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute", { summary: "two splitters" });
+	h.report("p1-review1", blockers(1));
+	h.report("p1-fix1", { summary: "one splitter is gone", answers: [{ id: "F1", result: "fixed", detail: "abc1234" }] });
+	h.finish();
+	textFor(asked, "finish", ["reviews: 2 — two splitters\n  - then p1-fix1: one splitter is gone\n"]);
+});
+
+test("the finish cuts a long summary, and says that the owner's own work is not open", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute", { summary: "x".repeat(1000) });
+	h.finish();
+	const text = textFor(asked, "finish", [
+		`reviews: 1 — ${"x".repeat(300)}…\n`, "Work that only the owner can do is not open", "“Only you can do”",
+	]);
+	assert.ok(!text.includes("x".repeat(301)), text);
+});
+
 test("a halt without words shows its evidence", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const met = { kind: "stop_check", met: true, evidence: "it is" } as const;

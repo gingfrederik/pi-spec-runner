@@ -15,6 +15,18 @@ test("several fields are found, texts and lists, with or without their end", () 
 	assert.deepEqual(withSwallowed({ summary }, FIELDS), { summary: "Fixed.", commits: [], answers: [F1], notes: "42 is left" });
 });
 
+test("a text keeps the markup at its end that is its own", () => {
+	const summary = 'Fixed <b>it</b></summary>\n<parameter name="notes">see <b>a</b>\n<parameter name="status">done</parameter>';
+	assert.deepEqual(withSwallowed({ summary }, FIELDS), { summary: "Fixed <b>it</b>", notes: "see <b>a</b>", status: "done" });
+	const last = 'Fixed.</summary>\n<parameter name="notes">see <b>a</b>';
+	assert.deepEqual(withSwallowed({ summary: last }, FIELDS), { summary: "Fixed.", notes: "see <b>a</b>" });
+});
+
+test("a list that held the other fields is a list again", () => {
+	const decisions = '["a"]</decisions>\n<parameter name="commits">["efccbfa"]';
+	assert.deepEqual(withSwallowed({ decisions }, FIELDS), { decisions: ["a"], commits: ["efccbfa"] });
+});
+
 test("nothing changes when it is not clear that a field was swallowed", () => {
 	const swallowed = 'Fixed.</summary>\n<parameter name="commits">["efccbfa"]';
 	for (const sent of [
