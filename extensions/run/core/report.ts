@@ -68,12 +68,17 @@ export function reportText(run: RunState, facts: Facts): string {
 const section = (heading: string, lines: string[]) => (lines.length ? `## ${heading}\n\n${lines.join("\n")}` : "");
 
 const planName = (plan: Plan, say: Say) => `${say("Plan")} ${plan.n} \`${plan.slug}\``;
-const intoMain = (run: RunState, say: Say) => `${say("at the merge into")} \`${run.main_branch}\``;
 
-/** The merge into the main branch that the step belongs to. What an earlier one found can be repaired since: nobody knows. */
-function mergeOf(run: RunState, step: Step, say: Say): string {
-	const last = run.resumed.at(-1)!.by === "merge" && run.deliveries.at(-1)!.steps.includes(step);
-	return last ? intoMain(run, say) : `${say("at an earlier, refused merge into")} \`${run.main_branch}\``;
+/** Which merge into the main branch it was. What an earlier one found can be repaired since: nobody knows. */
+function mergeOf(run: RunState, delivery: Delivery, say: Say): string {
+	const last = run.resumed.at(-1)!.by === "merge" && delivery === run.deliveries.at(-1);
+	return `${say(last ? "at the merge into" : "at an earlier, refused merge into")} \`${run.main_branch}\``;
+}
+
+/** The same for a check whose last time was at such a merge. A later one can have left it out. */
+function lastMergeOf(run: RunState, check: string, say: Say): string {
+	const asked = ({ checks }: Delivery) => checks?.prompts.includes(check) || checks?.results.some((r) => r.check === check);
+	return mergeOf(run, run.deliveries.findLast(asked)!, say);
 }
 
 export function cut(text: string): string {
@@ -149,7 +154,7 @@ function lastTime(run: RunState, name: string, last: LastResult, say: Say): stri
 	if (at === "baseline") return "";
 	const word = say(result ? resultWord(result) : noResult(run, name, last));
 	if (at === null) return word;
-	return `${word}, ${at === "end" ? say("at the end") : at === "main" ? intoMain(run, say) : `${say("Plan")} ${at}`}`;
+	return `${word}, ${at === "end" ? say("at the end") : at === "main" ? lastMergeOf(run, name, say) : `${say("Plan")} ${at}`}`;
 }
 
 /** A session has no log: its report says what it saw. One that did not open wrote none. */
@@ -201,7 +206,7 @@ function checkLines(run: RunState, facts: Facts, say: Say): string[] {
 	const rows = run.setup.checks.map((check) => checkRow(run, check, last.get(check.name)!, facts, say));
 	// What the run itself could not check is among the open items.
 	const left = [...last].filter(([, { at }]) => at === "main").flatMap(([name, { sessions }]) =>
-		sessions.flatMap((s) => (s.report!.not_checked ?? []).map((what) => `- ${couldNotCheck(name, what, mergeOf(run, s, say), say)}`)),
+		sessions.flatMap((s) => (s.report!.not_checked ?? []).map((what) => `- ${couldNotCheck(name, what, lastMergeOf(run, name, say), say)}`)),
 	);
 	return [...table(head, rows), "", ...(left.length ? [...new Set(left), ""] : []), say("Nothing else was checked.")];
 }
@@ -348,10 +353,10 @@ function findingLines(run: RunState, say: Say): string[] {
 	// Outside the plans nobody answers a finding. A later session of the same check looks at everything again.
 	const checked = [...lastResults(run)].flatMap(([name, { at, sessions }]) => {
 		if ((at !== "end" && at !== "main") || !sessions.length) return [];
-		return found(`${say("Check")} \`${name}\`, ${at === "end" ? say("at the end") : mergeOf(run, sessions[0], say)}`, sessions);
+		return found(`${say("Check")} \`${name}\`, ${at === "end" ? say("at the end") : lastMergeOf(run, name, say)}`, sessions);
 	});
-	const syncs = run.deliveries.flatMap((d) => d.steps.filter((s) => s.kind === "sync"));
-	return [...filed, ...checked, ...syncs.flatMap((step) => found(mergeOf(run, step, say), [step]))];
+	const synced = run.deliveries.flatMap((d) => d.steps.filter((s) => s.kind === "sync").flatMap((step) => found(mergeOf(run, d, say), [step])));
+	return [...filed, ...checked, ...synced];
 }
 
 function answerOf({ answer, rechecked }: Finding, say: Say): string {

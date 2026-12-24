@@ -542,7 +542,7 @@ test("a round at the end that went on after a refused merge is newer only for wh
 	h.integrate();
 	h.rule();
 	h.finish();
-	assert.match(row(h, "load")!, /red, at the merge into `main`/);
+	assert.match(row(h, "load")!, /red, at an earlier, refused merge into `main` \| `main\.log` \|$/);
 	assert.match(row(h, "look")!, /green, at the end \| `[^`]*end1-check2/);
 });
 
@@ -577,12 +577,15 @@ test("what a merge that was refused before had found says so once more was order
 	h.report("main1-sync", blockers(0, 1));
 	h.report("main1-check1", blockers(1));
 	const found = () => section(report(h), "Findings not fixed").trim().split("\n").slice(2);
+	assert.match(row(h, "look")!, /red, at the merge into `main`/);
 	assert.deepEqual(found(), [
 		"- Check `look`, at the merge into `main` (blocking, filed by main1-check1): f0",
 		"- at the merge into `main` (not blocking, filed by main1-sync): f0",
 	]);
 	h.integrate(); // the main branch did not move, so that no prompt check runs again
 	assert.ok("commit" in h.state.deliveries[1].result!);
+	assert.match(row(h, "look")!, /red, at an earlier, refused merge into `main`/);
+	assert.match(row(h, "test")!, /green, at the merge into `main`/);
 	assert.deepEqual(found(), [
 		"- Check `look`, at an earlier, refused merge into `main` (blocking, filed by main1-check1): f0",
 		"- at an earlier, refused merge into `main` (not blocking, filed by main1-sync): f0",
