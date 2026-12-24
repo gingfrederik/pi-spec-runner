@@ -174,6 +174,7 @@ for (const [error, want] of [
 	["input length and `max_tokens` exceed context limit: 199000 + 8192 > 200000", false],
 	["400 invalid_request_error", false],
 	["Request was aborted", false],
+	["This operation was aborted", true],
 	["request req_5031 refused", false],
 ] as const)
 	test(`${want ? "passes by itself" : "stays"}: ${error}`, () => assert.equal(isOutage(error), want));

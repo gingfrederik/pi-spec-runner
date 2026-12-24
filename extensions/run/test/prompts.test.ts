@@ -84,10 +84,7 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 		"status `stop`", "`blocked`", "`manual_checks`",
 	];
 	for (const rule of rules) assert.ok(contract.includes(rule), rule);
-	const whose =
-		"The scope, what is carried over, the plan and the orchestrator's answers are the run's own words: never report them as a decision of the " +
-		"owner or a rule of the spec.";
-	assert.ok(contract.includes(whose), contract);
+	assert.doesNotMatch(contract, /own words/);
 	const left =
 		"`manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does " +
 		"itself is never in it: its own reviews, its merges, the other plans, the check of a stop point.";

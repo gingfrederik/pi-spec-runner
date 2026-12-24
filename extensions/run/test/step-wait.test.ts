@@ -31,6 +31,15 @@ test("a question waits for its answer, over several calls", async (t) => {
 	assert.equal(await ask(step, "C?", 0), null);
 	assert.deepEqual(fs.readdirSync(dir.questions).sort(), ["p1-execute-q1.json", "p1-execute-q2.json"]);
 });
+test("a torn question file of the same step does not stop the next question", async (t) => {
+	const { step, dir } = setUp(t);
+	fs.mkdirSync(dir.questions, { recursive: true });
+	fs.writeFileSync(dir.question("p1-execute-q1"), "");
+	const waiting = ask(step, "A?", 5000, undefined, 1);
+	const file = dir.question("p1-execute-q2");
+	writeJson(file, { ...readJson<QuestionFile>(file)!, answer: "yes" });
+	assert.equal(await waiting, "yes");
+});
 test("an aborted question ends at once and stays asked", async (t) => {
 	const { step, dir } = setUp(t);
 	const stop = new AbortController();

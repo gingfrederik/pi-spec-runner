@@ -21,7 +21,8 @@ const STAYS = new RegExp(
 	"i",
 );
 // For an error whose status does not decide: all that Pi itself tries again (pi-ai, utils/retry.ts), but for
-// `schema_enforcement_failed`, which is the model's own output.
+// `schema_enforcement_failed`, which is the model's own output. Also an operation that was aborted: an abort by hand does not
+// come this way, `agent_settled` says `aborted` first.
 const PASSES = new RegExp(
 	[
 		"rate.?limit|rate increased|too many requests|throttl|limit[ _](was )?reached|hit your (\\w+ )?limit|quota|ResourceExhausted|retry delay",
@@ -29,7 +30,7 @@ const PASSES = new RegExp(
 		"bad.?gateway|gateway.?time-?out|server.?error|internal.?error|api_error|provider.?returned.?(an.?)?error",
 		"service.?(is.?)?unavailable|temporarily.?unavailable|subscription_sharing_us(age|er)_unavailable",
 		"upstream.?(connect|request.?failed|stream)|(forward|retrying) upstream|reset before headers",
-		"fetch failed|network.?error|connection( to the provider)?.?(was )?(error|refused|reset|lost|closed)|socket hang up|other side closed|terminated",
+		"fetch failed|network.?error|connection( to the provider)?.?(was )?(error|refused|reset|lost|closed)|socket hang up|other side closed|terminated|operation was aborted",
 		"websocket.?(error|closed)|request to \\S+ failed, reason|getaddrinfo",
 		"ECONNRESET|ECONNREFUSED|ECONNABORTED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH",
 		"timed? ?out|did not get a response|ended without|stream.?(was )?(ended|interrupted|disconnected|failed)|stream has been canceled",
