@@ -151,7 +151,8 @@ not enough.
 
 The repo's `AGENTS.md` (or `CLAUDE.md`) decides which checks run. The run takes the install command and every
 check from there, and from `package.json` or its like where those say nothing. It adds none of its own: when
-no file names a check, nothing is checked. Write them like this:
+no file names a check, nothing is checked. Tests that a file names without saying when run before every merge. Write
+them like this:
 
 ```markdown
 Before a merge, `npm test` has to pass.

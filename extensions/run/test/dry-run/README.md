@@ -174,7 +174,12 @@ same model. The time is without the waits for the owner.
 | A2, feedback, "merge it" | complete but for false open items (11), merged | 12 min | 19 | 16 turns, $0.04 | $0.28 |
 | B2, `--stop`, a ruling, a question | halted; after the ruling complete, the opening was partly false (12) | 8 min | 13 | 17 turns, $0.04 | $0.20 |
 | A3 | complete, the opening was partly false (12) | 11 min | 13 | 10 turns, $0.03 | $0.20 |
-| A4, the final code, "merge it" | complete, the opening is true, merged; two steps had stopped at a full disk (15) | 16 min | 11 | 12 turns, $0.03 | $0.18 |
+| A4, "merge it" | complete, the opening is true, merged; two steps had stopped at a full disk (15) | 16 min | 11 | 12 turns, $0.03 | $0.18 |
+| B3, `--stop`, a ruling | halted, then complete; both openings are true about the checks | 7 min | 14 | 14 turns, $0.03 | $0.20 |
+| C3, `--blocked`, feedback, "merge it" twice | plan 1 blocked, plan 2 skipped; a feedback plan and a gap plan built the work of both, merged; the last opening was partly false (17) | 12 min | 17 | 14 turns, $0.04 | $0.29 |
+
+The code changed between the runs: A and B had the first version, and each later one the repairs of the faults seen
+before it. A4 ran on `65152f6`, B3 and C3 on `0a9c1b3`. After those two only the text of `finish` changed (17).
 
 What they showed:
 
@@ -182,32 +187,49 @@ What they showed:
    The skill and its script now say what the repair is; every redfix after that made it.
 9. The audit was told to leave out blocked plans, and listed what they lack as gaps, "out of scope". Each such gap
    starts a plan. The prompt now says that it is no gap; C2 has none.
-10. A planner left out `plan_path`. The refusal also called the plan file left over: "commit it or remove it", which its
-   contract forbids. It asked, moved the file away, and gave up. It is now asked only for the path.
+10. A planner left out `plan_path`. The refusal also listed the plan file under "Commit what belongs to the step and
+   remove the rest", and its contract forbids to commit it. It asked, moved the file away, and gave up. It is now asked
+   only for the path.
 11. Checkers put into `not_checked` what the check never asked for, and each of those is an open item. The prompt now
    says what belongs there; no last check after that had one.
 12. The opening or "Only you can do" told the owner to run `/skill:check-usage`, which the run had done: steps read in
    `AGENTS.md` that it needs a session of its own. The contract now names such checks as the run's, and `finish` says
    which of them passed; the report of A4 has none of it, though two steps still wrote it. In a halted run the opening
-   called a check red that never ran: `finish` now says which it is, and no halted run has shown that yet.
-13. "Merge it" with plans left out: when other plans were merged (A, B), the orchestrator first named the ones left out
-   and what ends with the merge, and asked for the order again; in A it came, and it merged. When nothing was merged
-   (C, C2), it called `run_integrate` at once, and that was refused. So nothing is lost, and the prompt stays as it is.
-14. In a halted run, `run_finish` was refused once each time (B, B2): the model had also numbered the open items. The
+   called a check red that never ran: `finish` now says what the report says of it, and B3's opening has it right.
+13. "Merge it" with plans left out: when other plans were merged (A, B, C3), the orchestrator first named the ones left
+   out and what ends with the merge, and asked for the order again; in A and C3 it came, and it merged. When nothing was
+   merged (C, C2), it called `run_integrate` at once, and that was refused. So nothing is lost, and the prompt stays as
+   it is.
+14. In a halted run, `run_finish` was refused once each time (B, B2, B3): the model had also numbered the open items. The
    second call was right. No other call of the orchestrator was refused.
 15. The machine's disk ran full, and the model call of a step failed, twice. The step could not even write that it had
-   stopped, so the run waited for it. After `kill -9` of the step's pi the run opened it again, and it went on.
+   stopped. The run opens such a step again after 30 minutes without a sign of it, or 180 when a tool was at work at
+   the last one. I did not wait for that: after `kill -9` of the step's pi the run opened it again at once, and it
+   went on.
+16. In C the setup left `npm test` out of the checks: `AGENTS.md` names it as the verification and does not say when.
+   A merge would not have waited for it, but C had none. The other seven runs had it. The setup is now asked to take
+   such a command as a check before every merge; B3 and C3 have it, and B3 gives that as the reason.
+17. The audit was told to leave out blocked plans, also after feedback had asked for their work. It is now told to audit
+   what later plans took over, and in C3 it found a real gap there. But the opening said that `titleCase` was perhaps
+   not merged, because its plan was skipped; "merge it" was answered with the same doubt. `finish` now says in full
+   what such later plans built, and, after the steps' texts, that the run does its checks. No run has had this. I put
+   the question of C3 to the same model again, without tools. With the text of C3, or with the scopes of those plans
+   added, it called `titleCase` not built in most answers. With the new text it named it as built 15 of 15 times, and
+   never gave `check-usage` to the owner; with the older sentence on the checks it did that 5 of 15 times. When the
+   feedback was about something else, no answer called `titleCase` built.
 
 What is still so:
 
 - The orchestrator can take its own answer for the owner's. It had told a step not to write the release word (B), and
   its opening then said that "the owner had ruled" so.
+- The orchestrator writes its own details into the feedback, and the plan calls all of it the owner's (C3).
+- An opening can call the publishing "left undone", which only the owner can do (B3, C3).
 - After a halt it writes "then rerun plan 1" under "Only you can do" (B, B2). The owner only has to type his ruling.
 - A step gives the owner small things to confirm, such as `titleCase('Straße')`, which the spec does not settle.
-- A step that stops while the disk is full is waited for without an end (15).
 
 Not checked:
 
+- The new text of `finish` in a run (17), and the opening again after 30 minutes (15): only tests have them.
 - Two lanes (`--parallel`): a run of the old version was active on the machine, and then the second lane rightly
   stays closed. `two-lanes.test.ts` has them with a simulated model.
 - The decision `compare` and a sync, also the one before "merge it" when `main` has moved: no toy run came to them.
