@@ -250,13 +250,16 @@ test("a plan whose last checks could not be done is not merged", async (t) => {
 	assert.equal((await go(merge)).type, "merged");
 });
 
-test("without a check for its merge, files that are not committed do not hold a plan", async (t) => {
+test("without a check for its merge, files that are not committed do not hold a plan, and stay in its worktree", async (t) => {
 	const { at, go, plan } = setUp(t, { checks: [] });
 	await go(start);
-	commit(plan().worktree!, { "b.txt": "b" });
-	write(plan().worktree!, { "mine.txt": "" });
+	const { worktree } = plan();
+	commit(worktree!, { "b.txt": "b" });
+	write(worktree!, { "mine.txt": "mine" });
 	await go({ do: "verify", plan: 1, stage: "merge" });
 	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merged"]);
+	assert.equal(plan().merged!.stayed, `the worktree of plan 1 is still there: ${worktree} has files that are not committed (mine.txt)`);
+	assert.equal(fs.readFileSync(path.join(worktree!, "mine.txt"), "utf8"), "mine");
 });
 
 test("a plan whose worktree is gone is merged when its branch is what the checks saw", async (t) => {

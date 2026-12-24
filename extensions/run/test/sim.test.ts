@@ -412,6 +412,25 @@ test("an edit that nobody committed after the redfix blocks the plan, and stays"
 	assertKept(ended, 1);
 });
 
+test("in a repo without checks a file that nobody committed stays, and every report names it", async (t) => {
+	const { run, repo, shown, report } = await simulate(t, {
+		plans: [draft("a"), draft("b")],
+		checks: [],
+		play: (step, _, sim) => {
+			if (step === "p1-review1") leave(sim, step, { "mine.txt": "mine\n" });
+			return {};
+		},
+		then: [{ do: "integrate" }],
+	});
+	const { worktree } = planOf(run, 1);
+	const { result } = run.deliveries[0];
+	const stays = `the worktree of plan 1 is still there: ${worktree} has files that are not committed (mine.txt)`;
+	assert.deepEqual([statuses(run), result && "stayed" in result && result.stayed], [["merged", "merged"], [stays]]);
+	assert.equal(fs.readFileSync(path.join(worktree!, "mine.txt"), "utf8"), "mine\n");
+	assert.deepEqual([branches(repo), worktrees(repo)], [["demo-1-a", "main"], 2]);
+	for (const text of [shown[0], report]) assert.ok(text.includes(stays), text);
+});
+
 test("a red end check brings a gap plan", async (t) => {
 	const { run, sim, dir } = await simulate(t, {
 		plans: [draft("a")],

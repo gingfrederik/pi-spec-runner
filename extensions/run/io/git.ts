@@ -193,7 +193,7 @@ function unchecked(run: RunState, plan: PlanId): string | null {
 	if (not_done !== undefined) return `the last checks of ${branch} could not be done: ${not_done}`;
 	if (!commit) return null;
 	if (tipOf(main_checkout, branch) !== commit) return `${branch} is no longer at the commit that the checks saw (${commit})`;
-	if (!results.length && !prompts.length) return null; // no check that a file could have made green
+	if (!results.length && !prompts.length) return null; // no check that a file could have made green. `removePlan` keeps them
 	return known.worktree && gitDirOf(known.worktree) ? notCommitted(known.worktree, "the worktree") : null; // gone: git would answer for the checkout around it
 }
 
@@ -315,65 +315,61 @@ export async function mergePlan(
 
 /**
  * After a git that died while it removed the worktree. The folder's `.git` can be gone before the rest: then git refuses
- * to remove it, and asked in there it answers for the checkout around it. This writes that file again, and returns
- * whether it was gone. Not by `git worktree repair`, which writes to every worktree on record: in a copy of a repo
- * these are the original's.
+ * to remove it, and asked in there it answers for the checkout around it. This writes that file again. Not by
+ * `git worktree repair`, which writes to every worktree on record: in a copy of a repo these are the original's.
  */
-export function mendHalfRemoved(main_checkout: string, worktree: string): boolean {
+export function mendHalfRemoved(main_checkout: string, worktree: string): void {
 	const file = path.join(worktree, ".git");
-	if (!fs.existsSync(worktree) || fs.existsSync(file)) return false;
+	if (!fs.existsSync(worktree) || fs.existsSync(file)) return;
 	const records = path.join(commonDir(main_checkout), "worktrees");
 	const names = (record: string) => orNothing(() => [path.resolve(record, fs.readFileSync(path.join(record, "gitdir"), "utf8").trim())]);
 	const own = fs.readdirSync(records).map((name) => path.join(records, name)).find((record) => names(record).includes(file));
 	if (!own) throw new Error(`git has no record of the worktree ${worktree}`);
 	fs.writeFileSync(file, `gitdir: ${own}\n`, { flag: "wx" });
-	return true;
 }
 
+/** What git says is not committed in a worktree, one line for each file. It asks the owner's settings whether new files count, so it is told. */
+function changesIn(at: string): string[] {
+	// Without its lock git does not write the index, which could run a hook.
+	const args = ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"];
+	return runGit(["-C", at, ...args]).split("\0").filter(Boolean);
+}
+const hasFiles = (at: string, changes: string[]) => `${at} has files that are not committed (${named(changes.map((line) => line.slice(3)))})`;
+
 /**
- * Whether nothing in the worktree is lost with it, so that git removes it without force. Files that are only missing are
+ * What would be lost with the worktree. Null: nothing, and git removes it without force. Files that are only missing are
  * committed: a git that died while it removed the worktree had begun with them. They come back, or git would refuse;
  * but not when something else is there, and the worktree stays as somebody left it.
  */
-export function readyToRemove(worktree: string): boolean {
-	if (!fs.existsSync(worktree)) return true;
-	// git asks the owner's settings whether files that are not committed count.
-	const changes = runGit(["-C", worktree, "status", "--porcelain", "--untracked-files=normal"]).split("\n").filter(Boolean);
-	if (changes.some((line) => !line.startsWith(" D "))) return false;
+export function lostWith(worktree: string): string | null {
+	if (!fs.existsSync(worktree)) return null;
+	const changes = changesIn(worktree);
+	const own = changes.filter((line) => !line.startsWith(" D "));
+	if (own.length) return hasFiles(worktree, own);
 	if (changes.length) git(worktree, "checkout-index", "--all", "--quiet");
-	return true;
+	return null;
 }
-
-export const NOT_COMMITTED = "the worktree has files that are not committed";
 
 /** The files in a worktree of the run that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
 export function notCommitted(at: string, name: string): string | null {
-	// Without its lock git does not write the index, which could run a hook.
-	const status = runGit(["-C", at, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"]);
-	const files = status.split("\0").filter(Boolean).map((line) => line.slice(3));
-	return files.length ? `${name} ${at} has files that are not committed (${named(files)}): commit them, or take them out` : null;
+	const changes = changesIn(at);
+	return changes.length ? `${name} ${hasFiles(at, changes)}: commit them, or take them out` : null;
 }
 
-/**
- * Removes a merged plan's worktree, whatever is in it, and its branch. Returns what stayed and why. When its removal
- * had begun before, what is not committed there came later, and stays.
- */
+/** Removes a merged plan's worktree and its branch. Returns what stayed and why. A worktree with files that are not committed stays: the merge did not bring them. */
 export function removePlan(run: RunInfo, plan: PlanId): string | null {
 	const branch = branchOf(run.slug, plan);
 	const stays = (what: string, why: string) => `the ${what} of plan ${plan.n} is still there: ${why}`;
 	try {
 		const worktree = listWorktrees(run.main_checkout).find((wt) => wt.branch === branch);
 		if (worktree) {
-			const mended = mendHalfRemoved(run.main_checkout, worktree.path);
-			try {
-				if (mended && !readyToRemove(worktree.path)) return stays("worktree", NOT_COMMITTED);
-				const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
-				const { branchError } = removeWorktree(state, !mended);
-				return branchError ? stays("branch", branchError) : null;
-			} finally {
-				// When it stays: with that file the next try would take it for one whose removal never began.
-				if (mended) fs.rmSync(path.join(worktree.path, ".git"), { force: true });
-			}
+			mendHalfRemoved(run.main_checkout, worktree.path);
+			const lost = lostWith(worktree.path);
+			if (lost) return stays("worktree", lost);
+			const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
+			// Without force git looks once more. But it never removes a worktree with submodules then.
+			const { branchError } = removeWorktree(state, fs.existsSync(path.join(worktree.path, ".gitmodules")));
+			return branchError ? stays("branch", branchError) : null;
 		}
 		if (branchExists(run.main_checkout, branch)) git(run.main_checkout, "branch", "-D", branch);
 		return null;

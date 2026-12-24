@@ -12,8 +12,8 @@ import { openDelivery } from "../core/after.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
 import {
-	branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mendHalfRemoved, mergeHere, named, NOT_COMMITTED, notCommitted, orNothing,
-	readyToMerge, readyToRemove, removePlan, tipOf,
+	branchOf, branchRef, commonDir, git, isIn, lockOf, lostWith, lostWork, mendHalfRemoved, mergeHere, named, notCommitted, orNothing, readyToMerge,
+	removePlan, tipOf,
 } from "./git.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
@@ -118,7 +118,8 @@ function removeIntegration(run: RunState): string | null {
 		}
 		if (worktree.branch !== slug) return stays(`the worktree is on ${worktree.branch ?? "no branch"}`);
 		mendHalfRemoved(repo, root);
-		if (!readyToRemove(root)) return stays(NOT_COMMITTED);
+		const lost = lostWith(root);
+		if (lost) return stays(lost);
 		const { branchError } = removeWorktree({ root, branch: slug, mainRoot: repo, baseSha, managed: true }, false);
 		return branchError ? `the integration branch ${slug} is still there: ${branchError}` : null;
 	} catch (e) {

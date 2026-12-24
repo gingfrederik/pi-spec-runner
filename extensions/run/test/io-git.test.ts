@@ -117,7 +117,44 @@ test("a worktree that git was killed in when all its files were there is kept, a
 	write(worktree, { "draft.md": "not committed" });
 	assert.deepEqual(openPlan(run, plan), { branch: "demo-1-core", worktree });
 	assert.equal(git(worktree, "status", "--porcelain"), "?? draft.md");
+	git(worktree, "clean", "-fq");
 	assert.equal(removePlan(run, plan), null);
+});
+
+for (const [name, files, change] of [
+	["a new file", "mine.txt", (at) => write(at, { "mine.txt": "mine" })],
+	["a new file that git is set not to show", "mine.txt", (at) => { git(at, "config", "status.showUntrackedFiles", "no"); write(at, { "mine.txt": "mine" }); }],
+	["an edit", "a.txt", (at) => write(at, { "a.txt": "mine" })],
+	["a staged edit", "a.txt", (at) => { write(at, { "a.txt": "mine" }); git(at, "add", "a.txt"); }],
+] as [string, string, (at: string) => void][])
+	test(`${name} in a merged plan's worktree is not lost with it: the worktree stays, and is named`, async (t) => {
+		const { repo, run, worktrees: [worktree], merge } = withPlans(t, "core");
+		const [plan] = run.plans;
+		commit(worktree, { "b.txt": "b" });
+		change(worktree);
+		assert.ok("commit" in (await merge(plan)));
+		const stays = `the worktree of plan 1 is still there: ${worktree} has files that are not committed (${files})`;
+		for (let i = 0; i < 2; i++) assert.equal(removePlan(run, plan), stays); // the clean-up after the merge into the main branch tries again
+		assert.equal(fs.readFileSync(path.join(worktree, files), "utf8"), "mine");
+		assert.equal(git(repo, "branch", "--format=%(refname:short)", "--list", "demo-1-core"), "demo-1-core");
+		git(worktree, "checkout", "-q", "HEAD", "--", ".");
+		git(worktree, "clean", "-fdq");
+		assert.deepEqual([removePlan(run, plan), fs.existsSync(worktree), git(repo, "branch", "--list", "demo-1-core")], [null, false, ""]);
+	});
+
+test("the worktree of a merged plan goes in a repo with a submodule too", async (t) => {
+	const { run, worktrees: [worktree], merge } = withPlans(t, "core");
+	const [plan] = run.plans;
+	write(worktree, { ".gitmodules": '[submodule "sub"]\n\tpath = sub\n\turl = ../sub\n' });
+	fs.mkdirSync(path.join(worktree, "sub"));
+	git(worktree, "add", ".gitmodules");
+	git(worktree, "update-index", "--add", "--cacheinfo", `160000,${git(worktree, "rev-parse", "HEAD")},sub`);
+	git(worktree, "commit", "-q", "-m", "sub");
+	assert.ok("commit" in (await merge(plan)));
+	write(worktree, { "mine.txt": "mine" });
+	assert.match(removePlan(run, plan)!, /not committed \(mine\.txt\)/);
+	fs.rmSync(path.join(worktree, "mine.txt"));
+	assert.deepEqual([removePlan(run, plan), fs.existsSync(worktree)], [null, false]);
 });
 
 test("a worktree that someone locked, or made without its files, stays as it is", (t) => {
@@ -202,8 +239,8 @@ test("a merge is a commit of its own and names what it brought", async (t) => {
 test("a merge that is repeated gives the same result, before and after the clean-up", async (t) => {
 	const { repo, run, worktrees: [worktree], merge } = withPlans(t, "core");
 	const [plan] = run.plans;
-	commit(worktree, { "b.txt": "b" });
-	write(worktree, { "left.txt": "not committed" });
+	commit(worktree, { "b.txt": "b", ".gitignore": "*.log\n" });
+	write(worktree, { "left.log": "ignored" });
 	const first = await merge(plan);
 	assert.ok("commit" in first);
 	assert.deepEqual(await merge(plan), first);
