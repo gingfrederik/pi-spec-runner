@@ -8,10 +8,11 @@ import { test } from "node:test";
 import { newRun } from "../core/state.ts";
 import { orchestratorText } from "../host/ask.ts";
 import { type Caller, type HandOver, startRun } from "../host/start.ts";
-import { loadState, readJson, runDir, runRoot, writeJson } from "../io/dir.ts";
+import { loadState, readJson, runDir, runRoot, runsRoot, writeJson } from "../io/dir.ts";
 import { openIntegration } from "../io/git.ts";
 import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
+import { REX_TAB } from "../io/orchestrator.ts";
 import { commit, git, makeRepo, makeTmp, ownTmux, SPEC, type T, write } from "./repo.ts";
 
 const NAME = "docs/2026-01-01-my-feature-design.md";
@@ -393,4 +394,8 @@ test("what was handed over is in the text", async (t) => {
 	const text = await startRun(rex.hand, rex.caller);
 	assert.match(text, /^Watch it: Rex session `my-feature`, tab `orchestrator`$/m);
 	assert.match(text, /^- references: none\n- notes: none$/m);
+	const line = `Rex restarts: the run goes on by itself when your Rex configuration trusts \`${REX_TAB}\` for paths under \`${runsRoot(rex.agent_dir)}\`. The rule is in the README, under "Rex restarts".`;
+	assert.equal(text.split("\n")[3], line);
+	assert.deepEqual(rex.calls, [["open", "rex", "my-feature", "orchestrator", rex.main, REX_TAB, rex.dir.orchestrator.launch]]);
+	assert.equal((await startRun(rex.hand, rex.caller)).split("\n")[3], line); // the run exists now
 });
