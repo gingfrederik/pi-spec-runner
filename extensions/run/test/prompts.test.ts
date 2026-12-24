@@ -8,7 +8,7 @@ import type { CheckResult, Plan } from "../core/state.ts";
 import { findingsFile, findingsText, stepLaunch, stepText } from "../host/prompts.ts";
 import { runDir } from "../io/dir.ts";
 import { roleEnv } from "../role.ts";
-import { blockers, draft, Host } from "./host.ts";
+import { blockers, draft, Host, stopAt } from "./host.ts";
 import { makeTmp, write } from "./repo.ts";
 
 const dir = runDir("/runs/demo");
@@ -146,6 +146,17 @@ test("the merger is told of exactly the plans its branch lacks", () => {
 	assert.match(textOf(h, "p3-sync").role, /do not copy it in\. List the conflicted files under `notes`\./);
 	// The integration branch can also move by a commit that is no plan's.
 	assert.doesNotMatch(launchOf(h, "p3-sync", []).prompt, /these plans merged/);
+});
+
+test("the merger is told what a repeated execution did, not the one that stopped", () => {
+	const h = after(["p1-plan"], started(new Host({ plans: [draft("a"), draft("b")] })));
+	h.report("p1-execute", { ...stopAt("x"), summary: "half of it" });
+	h.rule();
+	h.report("p1-execute-2", { summary: "all of it" });
+	after(["p1-review1", "p2-plan"], h);
+	h.facts.behind = [2];
+	h.report("p2-execute");
+	assert.match(launchOf(h, "p2-sync", [h.plan(1)]).prompt, /- plan 1 `a`: all of it\n/);
 });
 
 const ON_FILE = "These are on file: do not report one again under `findings`, also not one that you reject or defer.";

@@ -165,7 +165,7 @@ function planRow(plan: Plan, say: Say): string[] {
 		.filter((s) => s.kind === "review" && s.report?.status === "done")
 		.map((s) => foundBy(plan, s.name))
 		.map((found) => `${found.length} (${found.filter((f) => f.blocking).length} ${say("blocking")})`);
-	const built = plan.steps.find((s) => s.kind === "execute")?.report?.summary ?? "";
+	const built = plan.steps.findLast((s) => s.kind === "execute")?.report?.summary ?? "";
 	return [
 		String(plan.n),
 		plan.slug,

@@ -77,9 +77,9 @@ function takeEndCheck(audit: Audit, step: Step, { status, findings, not_checked 
 	if (status === "done" && findings) addResult(audit.checks!, step, findings, not_checked);
 }
 
-/** An audit that did not finish is repeated once; after that it is incomplete. An end check's session changes nothing here. */
+/** An audit that did not finish is repeated once; after that it is incomplete. One whose stop got a ruling is no try. An end check's session changes nothing here. */
 export function leaveUnfinished(audit: Audit): void {
-	audit.incomplete = !audit.gaps && audit.steps.filter((s) => s.kind === "audit").length > 1;
+	audit.incomplete = !audit.gaps && audit.steps.filter((s) => s.kind === "audit" && s.ruling === null).length > 1;
 }
 
 /** An audit counts as finished only when it says which gaps it found, and where they are written down. */

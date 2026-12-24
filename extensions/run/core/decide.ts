@@ -4,7 +4,7 @@ import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { isDoing, isTail, lastReview, openFindings } from "./plans.ts";
+import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Plan, RunState, StepKind } from "./state.ts";
 
@@ -52,7 +52,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	const { n } = plan;
 	const launch = (kind: StepKind, round: number | null = null, check: string | null = null): Launch => ({
 		do: "launch",
-		step: `p${n}-${kind}${round ?? ""}`,
+		step: nextName(`p${n}-${kind}${round ?? ""}`, plan.steps, kind, round),
 		kind,
 		plan: n,
 		round,
@@ -64,8 +64,11 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (!run) return { do: "verify", plan: n, stage: "start" };
 	const checks = verdict(state, run);
 	if (!latest) return checks.green ? launch("plan") : null;
-	if (!latest.report) return launch(latest.kind, latest.round, latest.check);
-	if (latest.report.status !== "done") return null;
+	const { kind, round, check, report, ruling } = latest;
+	if (!report) return { ...launch(kind, round, check), step: latest.name }; // its session did not open
+	if (report.status !== "done" && ruling === null) return null;
+	// A check that is done again is still due below, under its next number.
+	if (ruling !== null && kind !== "check") return launch(kind, round);
 	const last = plan.steps.findLast((s) => s.kind !== "check")!; // a check changes nothing
 	if (run.after === last.name) {
 		if (checks.undecided.length) return null;

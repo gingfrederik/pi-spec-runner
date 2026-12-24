@@ -31,10 +31,10 @@ export function runAt(s: RunState, at: At): CheckRun | null {
 
 const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
 
-/** The next prompt check of this run without a result. One that two sessions did not finish is left out. */
+/** The next prompt check of this run without a result. One that two sessions did not finish is left out; one that got a ruling is no try. */
 export function promptDue(run: CheckRun, steps: Step[]): string | null {
 	const own = steps.slice(steps.findIndex((s) => s.name === run.after) + 1); // -1: all of them
-	const unfinished = (name: string) => own.filter((s) => s.check === name && s.report).length;
+	const unfinished = (name: string) => own.filter((s) => s.check === name && s.report && s.ruling === null).length;
 	return run.prompts.find((name) => !hasResult(run, name) && unfinished(name) < 2) ?? null;
 }
 

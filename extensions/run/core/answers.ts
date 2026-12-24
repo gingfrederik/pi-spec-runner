@@ -101,16 +101,24 @@ function reviseProblems(state: RunState, changes: PlanChange[], spec: string): s
 	return [...problems, ...planProblems(state, plans.filter(isTouched), plans, spec)];
 }
 
+const hasTwoLanes = ({ setup }: RunState) => (setup?.lane_env.length ?? 1) > 1;
+
+/** The paths of a plan matter when another one can run beside it. */
+export function pathProblems(state: RunState, paths: string[], of = ""): string[] {
+	return (hasTwoLanes(state) ? paths.filter(notPlain) : []).map(
+		(path) => `The path "${path}"${of} cannot be compared with other plans' paths: name a file or directory, relative to the repo's root.`,
+	);
+}
+
 /** What is wrong with `plans`, some or all of the plans in `all`. */
 function planProblems(state: RunState, plans: Plan[], all: Plan[], spec: string): string[] {
 	const problems: string[] = [];
-	const twoLanes = (state.setup?.lane_env.length ?? 1) > 1;
+	const twoLanes = hasTwoLanes(state);
 	for (const { n, scope, depends_on, paths, stop_point } of plans) {
 		if (blank(scope)) problems.push(`Plan ${n} has no scope.`);
 		if (twoLanes && !paths.length)
 			problems.push(`Plan ${n} needs paths, because this run has two lanes: name what it writes, "." when unsure.`);
-		for (const path of twoLanes ? paths.filter(notPlain) : [])
-			problems.push(`The path "${path}" of plan ${n} cannot be compared with other plans' paths: name a file or directory, relative to the repo's root.`);
+		problems.push(...pathProblems(state, paths, ` of plan ${n}`));
 		if (stop_point !== null && !inSpec(stop_point, spec))
 			problems.push(`The stop point of plan ${n} is not in the spec, or too short to tell: quote the spec's whole sentence, and add the words next to it when it is short. Use null only for a plan without a stop point.`);
 		for (const m of depends_on) {

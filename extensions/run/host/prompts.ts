@@ -108,7 +108,7 @@ function executeText(plan: Plan): StepText {
 }
 
 function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
-	const added = (p: Plan) => `${planName(p)}: ${p.steps.find((s) => s.kind === "execute")?.report?.summary ?? ""}`;
+	const added = (p: Plan) => `${planName(p)}: ${p.steps.findLast((s) => s.kind === "execute")?.report?.summary ?? ""}`;
 	// A commit that is no plan's can move the integration branch too.
 	const since = lacks.length ? ` Since this branch was cut, these plans merged:\n${bullets(lacks.map(added))}` : "";
 	return {

@@ -4,7 +4,7 @@
  */
 import { commandsAt, promptDue, promptsAt, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
-import { newPlan, openAuditStop } from "./plans.ts";
+import { addPlan, nextName, openAuditStop } from "./plans.ts";
 import type { Launch, Work } from "./protocol.ts";
 import type { Audit, RunState, StepKind } from "./state.ts";
 
@@ -27,9 +27,7 @@ export function closeRound(s: RunState): void {
 	const red = round.checks ? verdict(s, round.checks).failing : [];
 	if ((!round.gaps?.length && !red.length) || !s.gap_plans_left) return;
 	s.gap_plans_left--;
-	round.gap_plan = Math.max(...s.plans.map((p) => p.n)) + 1;
-	const scope = gapScope(round, red);
-	s.plans.push(newPlan(round.gap_plan, "gap", { slug: `gaps-${round.g}`, scope, depends_on: [], paths: [], stop_point: null }));
+	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });
 }
 
 /** Something is under way, or the model has to judge what the round brought. */
@@ -45,7 +43,7 @@ function roundWork(state: RunState, { g, steps, gaps, incomplete, checks }: Audi
 	});
 	const latest = steps.at(-1)!;
 	if (!latest.report) return launch(latest.name, latest.kind, latest.check); // its session did not open
-	if (!gaps && !incomplete) return launch(`audit${g}-2`, "audit");
+	if (!gaps && !incomplete) return launch(nextName(`audit${g}`, steps, "audit", g), "audit");
 	if (!checks) {
 		const asked = commandsAt(state.setup!, "end").length + promptsAt(state.setup!, "end").length;
 		return asked ? { do: "verify", plan: "end" } : null;

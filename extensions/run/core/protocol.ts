@@ -88,5 +88,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "report_written" }
 	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[] } // the owner said it during the run
 	| { type: "warned"; text: string } // the owner has to read it in the report
+	| { type: "ruled"; ruling: string; choices: Choice[] } // the owner, after the end, on what halted the run
+	| { type: "fed_back"; scope: string; paths: string[]; choices: Choice[] } // the owner, after the end
 	| { type: "reopening"; step: string; counts: boolean; why: string } // its session is about to be opened again
 );

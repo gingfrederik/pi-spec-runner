@@ -234,7 +234,7 @@ test("a check session that did not open is opened again under its name, for the 
 
 test("a check with two unfinished sessions in this run is not due any more, and earlier runs do not count", () => {
 	const step = (name: string, check: string | null, status?: StepReport["status"]): Step => ({
-		name, kind: check ? "check" : "redfix", round: null, check, session_id: "", handle: null, started: "", opened: "", ended: null, launch_failures: 0, reopened: 0,
+		name, kind: check ? "check" : "redfix", round: null, check, session_id: "", handle: null, started: "", opened: "", ended: null, launch_failures: 0, reopened: 0, ruling: null,
 		report: status ? { step: name, status, summary: "", commits: [], decisions: [], manual_checks: [], notes: "" } : null,
 	});
 	const run: CheckRun = { stage: "merge", results: [], prompts: ["look", "call"], compared: [], after: "p1-redfix" };
@@ -243,6 +243,7 @@ test("a check with two unfinished sessions in this run is not due any more, and 
 	assert.equal(promptDue(run, before), "look");
 	assert.equal(promptDue(run, [...before, third]), "look");
 	assert.equal(promptDue(run, [...before, third, step("p1-check4", "look")]), "look"); // it still runs
+	assert.equal(promptDue(run, [...before, third, { ...step("p1-check4", "look", "stop"), ruling: "go on" }]), "look");
 	const twice = [...before, third, step("p1-check4", "look", "blocked")];
 	assert.equal(promptDue(run, twice), "call");
 	const called = { check: "call", ok: true, timed_out: false, log: "", limit_min: null, step: "p1-check5" };

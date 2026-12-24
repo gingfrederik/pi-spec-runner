@@ -107,7 +107,7 @@ export function makeStep(
 	const round = ["review", "fix", "check", "audit"].includes(kind) ? 1 : null;
 	const step: Step = {
 		name, kind, round, check: kind === "check" ? "look" : null, session_id: "s1", handle: null, started: "2026-01-01T00:00:00Z", opened: "2026-01-01T00:00:00Z",
-		ended: null, launch_failures: 0, reopened: 0, report: null,
+		ended: null, launch_failures: 0, reopened: 0, report: null, ruling: null,
 	};
 	const plan: Plan = {
 		...newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null }),

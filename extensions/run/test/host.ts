@@ -207,6 +207,18 @@ export class Host {
 		return kind === "review" ? { rechecked: toRecheck(found.plan).map(({ id }) => ({ id, holds: true, why: "" })) } : {};
 	}
 
+	/** The owner's ruling, after the end. */
+	rule(ruling = "go on"): string[] {
+		this.send({ type: "ruled", ruling, choices: [] });
+		return this.go();
+	}
+
+	/** The owner's feedback, after the end. */
+	feedBack(scope = "make it blue", paths: string[] = []): string[] {
+		this.send({ type: "fed_back", scope, paths, choices: [] });
+		return this.go();
+	}
+
 	running(): string[] {
 		return this.state.doing.flatMap(({ work }) => (work.do === "launch" ? [work.step] : []));
 	}

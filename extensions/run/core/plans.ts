@@ -1,6 +1,6 @@
 /** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
 import type { PlanChange, PlanDraft, Work } from "./protocol.ts";
-import type { Audit, Finding, Halt, Plan, RunState, Step, Time } from "./state.ts";
+import type { Audit, Finding, Halt, Plan, RunState, Step, StepKind, Time } from "./state.ts";
 
 export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
 	return {
@@ -27,6 +27,13 @@ export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on
 		stop_met: null,
 		revision: "none",
 	};
+}
+
+/** Changes `s`: adds a plan that waits for no other one. Returns its number. */
+export function addPlan(s: RunState, kind: Plan["kind"], what: Pick<PlanDraft, "slug" | "scope" | "paths">): number {
+	const n = Math.max(...s.plans.map((p) => p.n)) + 1;
+	s.plans.push(newPlan(n, kind, { ...what, depends_on: [], stop_point: null }));
+	return n;
 }
 
 /** A copy of the plan with the change in it. */
@@ -62,6 +69,14 @@ export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"
 	plan.why = { by, reason };
 	if (s.integrating === plan.n) s.integrating = null;
 	if (by === "stop" || by === "halt") return;
+	skipDependents(s, plan);
+	// No pending plan is left to revise. A gap plan that comes later is not what a merge asked about.
+	if (!s.plans.some((p) => p.status === "pending"))
+		for (const p of s.plans) if (p.revision === "due") p.revision = "none";
+}
+
+/** Changes `s`: skips every pending plan that waits for `plan`, which will not merge, also through another one. */
+export function skipDependents(s: RunState, plan: Plan): void {
 	const lost = [plan];
 	for (const from of lost)
 		for (const p of s.plans.filter((p) => p.status === "pending" && p.depends_on.includes(from.n))) {
@@ -69,9 +84,6 @@ export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"
 			p.why = { by: "dependency", reason: `plan ${from.n} is ${from.status}` };
 			lost.push(p);
 		}
-	// No pending plan is left to revise. A gap plan that comes later is not what a merge asked about.
-	if (!s.plans.some((p) => p.status === "pending"))
-		for (const p of s.plans) if (p.revision === "due") p.revision = "none";
 }
 
 /** Changes `s`: nothing new starts from now on. The first halt stays. */
@@ -87,10 +99,10 @@ export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { w
 
 type OpenStop = { step: string; words: string | null; evidence: string };
 
-/** A stop that does not say which stop point it met has no words: its summary is all there is. */
+/** A stop that does not say which stop point it met has no words: its summary is all there is. One with a ruling is settled. */
 function stopOf(step: Step | undefined): OpenStop | null {
-	const { name, report } = step ?? {};
-	if (!name || report?.status !== "stop") return null;
+	if (!step || step.ruling !== null || step.report?.status !== "stop") return null;
+	const { name, report } = step;
 	return { step: name, words: report.stop?.words ?? null, evidence: report.stop?.evidence ?? report.summary };
 }
 
@@ -144,6 +156,12 @@ export function revisionIsDue(plan: Plan): boolean {
 	return plan.status === "merged" && plan.revision === "due";
 }
 
+/** A step that is done again, after a ruling or because it did not finish, gets a number behind its name: `p1-execute-2`. */
+export function nextName(name: string, steps: Step[], kind: StepKind, round: number | null): string {
+	const before = steps.filter((s) => s.kind === kind && s.round === round).length;
+	return before ? `${name}-${before + 1}` : name;
+}
+
 /** The findings a step filed. */
 export function foundBy(plan: Plan, step: string): Finding[] {
 	return plan.findings.filter((f) => f.by === step);
@@ -185,6 +203,11 @@ export function isDoing(s: RunState, key: string): boolean {
 
 /** The work after a plan's execute step, up to its merge. One plan at a time does it. */
 export function isTail(work: Work): boolean {
-	if (work.do === "launch") return work.plan !== null && work.kind !== "plan" && work.kind !== "execute";
+	if (work.do === "launch") return work.plan !== null && inTail(work);
 	return work.do === "merge" || ("stage" in work && work.stage === "merge");
+}
+
+/** The same for a step of a plan. */
+export function inTail({ kind }: { kind: StepKind }): boolean {
+	return kind !== "plan" && kind !== "execute";
 }

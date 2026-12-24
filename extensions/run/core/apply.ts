@@ -1,4 +1,5 @@
 /** What an event means for the state. The only place that changes it. */
+import { feedBack, orderProblems, rule } from "./after.ts";
 import { blockWhenRed, isPrompt } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
@@ -10,7 +11,7 @@ import type { Audit, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** Returns `state` itself when the event changes nothing, for example because it came twice. */
 export function apply(state: RunState, event: RunEvent): RunState {
-	if (state.ended) return state;
+	if (state.ended && event.type !== "ruled" && event.type !== "fed_back") return state;
 	const s = structuredClone(state);
 	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
 	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
@@ -185,6 +186,18 @@ function change(s: RunState, e: RunEvent): boolean {
 			s.warnings.push(e.text);
 			return true;
 
+		case "ruled":
+			if (orderProblems(s, { do: "rule", ruling: e.ruling }).length) return false;
+			s.choices.push(...e.choices);
+			rule(s, e.ruling, e.at);
+			return true;
+
+		case "fed_back":
+			if (orderProblems(s, { do: "feedback", scope: e.scope, paths: e.paths }).length) return false;
+			s.choices.push(...e.choices);
+			feedBack(s, e.scope, e.paths, e.at);
+			return true;
+
 		case "reopening": {
 			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
 			if (!step) return false;
@@ -215,7 +228,7 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 /** Adds the step's record, or renews it when the step is launched again. */
 function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch, session_id: string, at: Time): void {
 	const old = stepOf(s, name)?.step;
-	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null };
+	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null, ruling: null };
 	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
 	const { steps } = plan === null ? auditOf(s, round ?? 1) : planOf(s, plan);
 	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh });

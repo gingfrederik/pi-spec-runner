@@ -10,9 +10,9 @@
  * When every plan has ended, a round follows: the audit, then the checks for the end. One gap plan
  * closes what they found, and brings the next round.
  *
- * One addition comes later and needs no change to these fields: after the report, a ruling on a stop
- * reopens the plans whose `why.by` is `stop` or `halt`, and the owner's feedback becomes a plan of the
- * new `Plan.kind` `feedback`.
+ * After the report the owner can order that the run goes on. A ruling on what halted it stays with the
+ * step that stopped, which is done again under a new name, and reopens the plans that the halt had
+ * ended. Feedback becomes a plan of its own.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
 import type { Decision, Work } from "./protocol.ts";
@@ -87,6 +87,7 @@ export type Step = {
 	launch_failures: number; // in a row
 	reopened: number; // the reopenings that count
 	report: StepReport | null;
+	ruling: string | null; // the owner's, on what this step stopped for
 };
 export type FindingAnswer = {
 	result: "fixed" | "rejected" | "deferred";
@@ -111,7 +112,7 @@ export type CheckRun = {
 export type Plan = {
 	n: number;
 	slug: string;
-	kind: "split" | "gap";
+	kind: "split" | "gap" | "feedback";
 	scope: string;
 	depends_on: number[];
 	paths: string[]; // what it will write; [] = unknown
@@ -136,7 +137,7 @@ export type Plan = {
 export type Audit = {
 	g: number;
 	commit: string; // the integration branch when it started
-	steps: Step[]; // of the audit 1, or 2 when it was repeated; then the sessions of the end checks
+	steps: Step[]; // of the audit, repeated when it did not finish or the owner ruled on its stop; then the sessions of the end checks
 	file: string | null;
 	gaps: string[] | null; // null until the audit finished
 	checks: CheckRun | null; // of the end checks; null while they have not run, or when there are none
@@ -193,7 +194,7 @@ export type RunState = RunInfo & {
 	plans: Plan[];
 	integrating: number | null; // the plan that holds the steps from sync to merge
 	audits: Audit[];
-	gap_plans_left: number;
+	gap_plans_left: number; // since the start, or since the owner's last order
 	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
 	decision: OpenDecision | null; // the one the model was asked for
 	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
@@ -203,6 +204,7 @@ export type RunState = RunInfo & {
 	halt: Halt | null;
 	opening: { text: string | null; labels?: Record<string, string> } | null; // the report's first lines; text null: the model wrote none
 	ended: Time | null;
+	resumed: { ended: Time; at: Time; by: "ruling" | "feedback" | "merge"; text: string }[]; // what the owner ordered after a report
 };
 
 export function newRun(info: RunInfo): RunState {
@@ -225,5 +227,6 @@ export function newRun(info: RunInfo): RunState {
 		halt: null,
 		opening: null,
 		ended: null,
+		resumed: [],
 	};
 }

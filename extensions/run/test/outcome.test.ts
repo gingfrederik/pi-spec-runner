@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { auditsDone, lastResults, outcome } from "../core/outcome.ts";
+import { auditsDone, lastResults, outcome, plansDone } from "../core/outcome.ts";
+import { inTail } from "../core/plans.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const of = (h: Host) => {
@@ -179,7 +180,8 @@ test("before the end the outcome is never complete", () => {
 /** The same numbers for the same seed, so a failure can be repeated. */
 const random = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
 
-test("200 random runs all end, keep every limit, merge no plan twice, and call only clean runs complete", () => {
+test("200 random runs all end, also after what the owner orders, keep every limit, merge no plan twice, and call only clean runs complete", () => {
+	const taken = { ruled: 0, fed_back: 0 };
 	for (let seed = 1; seed <= 200; seed++) {
 		const r = random(seed);
 		const p = (chance: number) => r() < chance;
@@ -199,29 +201,55 @@ test("200 random runs all end, keep every limit, merge no plan twice, and call o
 			if (a.kind === "stop_check") a.met = p(0.3);
 			return p(0.1) ? "none" : a;
 		};
-		h.go();
-		for (let i = 0; !h.state.ended; i++) {
-			const running = h.running();
-			assert.ok(i < 400 && running.length, `seed ${seed} hangs after ${h.log.slice(-5).join(", ")}`);
-			h.facts.behind = h.state.plans.filter(() => p(0.3)).map((x) => x.n);
-			const step = pick(running);
-			if (p(0.1)) h.send({ type: "asked", id: `q${i}`, step, text: "?" });
-			if (p(0.05)) {
-				h.send({ type: "launch_failed", step, reason: "no window" });
-				h.go();
-				continue;
+		const reported = new Set<string>();
+		const drive = () => {
+			for (let i = 0; !h.state.ended; i++) {
+				const running = h.running();
+				assert.ok(i < 400 && running.length, `seed ${seed} hangs after ${h.log.slice(-5).join(", ")}`);
+				const inTails = h.state.plans.filter((x) => x.status === "running" && x.steps.some(inTail));
+				assert.ok(inTails.length < 2, `seed ${seed}: two plans between review and merge`);
+				assert.ok(h.state.audits.every((a) => a.closed) || plansDone(h.state), `seed ${seed}: a plan runs beside a round`);
+				h.facts.behind = h.state.plans.filter(() => p(0.3)).map((x) => x.n);
+				const step = pick(running);
+				if (p(0.1)) h.send({ type: "asked", id: `q${reported.size}-${i}`, step, text: "?" });
+				if (p(0.05)) {
+					h.send({ type: "launch_failed", step, reason: "no window" });
+					h.go();
+					continue;
+				}
+				assert.ok(!reported.has(step), `seed ${seed}: ${step} runs twice`);
+				reported.add(step);
+				const end = p(0.03) ? { status: "blocked" as const } : p(0.03) ? { status: "failed" as const } : p(0.02) ? stopAt("x", p(0.5)) : {};
+				h.report(step, { ...(/review|check/.test(step) ? blockers(p(0.5) ? 1 : 0, p(0.5) ? 1 : 0) : {}), ...(step.startsWith("audit") && p(0.5) ? { gaps: ["g"] } : {}), ...end });
 			}
-			const end = p(0.03) ? { status: "blocked" as const } : p(0.03) ? { status: "failed" as const } : p(0.02) ? stopAt("x", p(0.5)) : {};
-			h.report(step, { ...(/review|check/.test(step) ? blockers(p(0.5) ? 1 : 0, p(0.5) ? 1 : 0) : {}), ...(step.startsWith("audit") && p(0.5) ? { gaps: ["g"] } : {}), ...end });
+		};
+		const gapPlans = () => h.state.plans.filter((x) => x.kind === "gap").length;
+		const holds = (gapsBefore: number, orders: number) => {
+			const merges = h.log.filter((x) => x.startsWith("merge"));
+			assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
+			const names = [...h.state.plans, ...h.state.audits].flatMap((x) => x.steps.map((s) => s.name));
+			assert.equal(new Set(names).size, names.length, `seed ${seed}`);
+			assert.deepEqual([h.state.doing, h.state.integrating, h.log.filter((x) => /review4/.test(x))], [[], null, []], `seed ${seed}`);
+			if (!orders) assert.deepEqual(h.log.filter((x) => /check5|audit4/.test(x)), [], `seed ${seed}`);
+			assert.ok(gapPlans() - gapsBefore <= 2, `seed ${seed}`);
+			assert.equal(h.state.resumed.length, orders, `seed ${seed}`);
+			if (outcome(h.state).result !== "complete") return;
+			const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
+			assert.ok(clean && !h.state.halt, `seed ${seed}`);
+			const { results, prompts } = h.state.audits.at(-1)!.checks ?? { results: [], prompts: [] };
+			assert.ok(results.every((x) => x.ok) && prompts.every((name) => results.some((x) => x.check === name)), `seed ${seed}`);
+		};
+		h.go();
+		drive();
+		holds(0, 0);
+		for (let orders = 1; orders <= 2 && p(0.8); orders++) {
+			const gapsBefore = gapPlans();
+			taken[h.state.halt ? "ruled" : "fed_back"]++;
+			if (h.state.halt) h.rule();
+			else h.feedBack("more", p(0.5) ? ["a"] : []);
+			drive();
+			holds(gapsBefore, orders);
 		}
-		const merges = h.log.filter((x) => x.startsWith("merge"));
-		assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
-		assert.deepEqual([h.state.doing, h.log.filter((x) => /review4|check5|audit4/.test(x))], [[], []], `seed ${seed}`);
-		const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
-		assert.ok(h.state.plans.filter((x) => x.kind === "gap").length <= 2, `seed ${seed}`);
-		if (outcome(h.state).result !== "complete") continue;
-		assert.ok(clean && !h.state.halt, `seed ${seed}`);
-		const { results, prompts } = h.state.audits.at(-1)!.checks ?? { results: [], prompts: [] };
-		assert.ok(results.every((x) => x.ok) && prompts.every((name) => results.some((x) => x.check === name)), `seed ${seed}`);
 	}
+	assert.ok(taken.ruled > 30 && taken.fed_back > 100, JSON.stringify(taken));
 });
