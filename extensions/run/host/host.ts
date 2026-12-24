@@ -50,7 +50,7 @@ export type HostOptions = {
 	env?: Record<string, string>; // carriedEnv, for every step
 	flags?: string[]; // more flags for every step's pi
 	tick_ms?: number; // 30_000
-	retry_ms?: number; // 10_000: between two tries to start a plan again after a crash
+	retry_ms?: number; // 10_000: between two tries to start a plan, or to merge into the main branch, after a crash
 	now?: () => number;
 	recorded?: (event: RunEvent) => void; // after an event is saved
 	other_run_active?: () => Promise<boolean>; // otherRunActive
@@ -64,8 +64,8 @@ const IDLE_MS = MIN_MS; // a turn that was asked for and does not run for this l
 const ABORT_MS = 5 * MIN_MS; // a tool that does not listen can keep a turn going after its abort
 const OWNER_STAYS_MS = 30 * MIN_MS; // after the last sign that the owner is there
 const PI_END_POLLS = 100; // of 100 ms each
-const MORE_STARTS = 5;
-const START_FAILS_FAST_MS = 30_000;
+const MORE_TRIES = 5;
+const FAILS_FAST_MS = 30_000;
 const PANE_LINES = 20;
 /**
  * Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again,
@@ -273,7 +273,8 @@ export class RunHost {
 		switch (work.do) {
 			case "launch": return this.lookAfter(work);
 			case "write_report": return this.writeReport();
-			case "start_plan": return this.startPlan(work);
+			case "start_plan":
+			case "merge_main": return this.workOnAgain(work);
 			default: return this.workOn(work);
 		}
 	}
@@ -497,12 +498,12 @@ export class RunHost {
 	}
 
 	/** After a crash git of the host before may still be at work on it, or may have left something that goes in a moment. */
-	private async startPlan(work: Extract<Work, { do: "start_plan" }>): Promise<Unsent> {
-		for (let more = this.inherited.has(workKey(work)) ? MORE_STARTS : 0; ; more--) {
+	private async workOnAgain(work: Extract<Work, { do: "start_plan" | "merge_main" }>): Promise<Unsent> {
+		for (let more = this.inherited.delete(workKey(work)) ? MORE_TRIES : 0; ; more--) {
 			const begun = performance.now();
 			const event = await this.workOn(work);
-			const passes = event.type === "start_failed" && !event.leftover && performance.now() - begun < START_FAILS_FAST_MS;
-			if (!passes || !more) return event;
+			const failed = event.type === "refused" || (event.type === "start_failed" && !event.leftover);
+			if (!failed || !more || performance.now() - begun >= FAILS_FAST_MS) return event;
 			await pause(this.options.retry_ms ?? 10_000, undefined, { signal: this.end.signal });
 		}
 	}

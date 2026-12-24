@@ -268,6 +268,14 @@ export async function mergePlan(run: RunState, plan: PlanId, at: { dir: RunDir; 
 	return { commit: git(here, "rev-parse", "HEAD"), changed, leaked_plan_files: changed.filter((file) => file.startsWith(PLAN_FILES)) };
 }
 
+/**
+ * After a git that died while it removed the worktree. The folder's `.git` can be gone before the rest: then git refuses
+ * to remove it, and asked in there it answers for the checkout around it. This writes that file again.
+ */
+export function mendHalfRemoved(main_checkout: string, worktree: string): void {
+	if (fs.existsSync(worktree) && !fs.existsSync(path.join(worktree, ".git"))) git(main_checkout, "worktree", "repair");
+}
+
 /** Removes a merged plan's worktree, whatever is in it, and its branch. Returns what stayed and why. */
 export function removePlan(run: RunInfo, plan: PlanId): string | null {
 	const branch = branchOf(run.slug, plan);
@@ -275,6 +283,7 @@ export function removePlan(run: RunInfo, plan: PlanId): string | null {
 	try {
 		const worktree = listWorktrees(run.main_checkout).find((wt) => wt.branch === branch);
 		if (worktree) {
+			mendHalfRemoved(run.main_checkout, worktree.path);
 			const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
 			const { branchError } = removeWorktree(state, true);
 			return branchError ? stays("branch", branchError) : null;

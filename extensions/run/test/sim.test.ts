@@ -3,13 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import type { Order } from "../core/after.ts";
 import { outcome } from "../core/outcome.ts";
 import { isTail, planOf, stepOf } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { RunState } from "../core/state.ts";
-import type { RunHost } from "../host/host.ts";
 import { blockers, draft, stopAt } from "./host.ts";
 import { commit, git, write } from "./repo.ts";
 import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated, until } from "./sim.ts";
@@ -326,15 +324,13 @@ test("a question that the model does not answer", async (t) => {
 	assert.deepEqual([outcome(run).result, run.questions.length], ["complete", 1]);
 });
 
-/** The owner's order. It has to be taken. */
-const orders = (order: Order) => (host: RunHost) => assert.deepEqual(host.order(order), []);
 const treeOf = (repo: string, commit: string) => git(repo, "rev-parse", `${commit}^{tree}`);
 
 test("a stop, a ruling, feedback and the merge", async (t) => {
 	const { run, repo, dir, sim, shown, events } = await simulate(t, {
 		plans: [draft("a"), draft("b")],
 		play: (step) => (step === "p1-execute" ? stopAt(STOP) : {}),
-		then: [orders({ do: "rule", ruling: "250 is fine." }), orders({ do: "feedback", scope: "Make it blue.", paths: [] }), orders({ do: "integrate" })],
+		then: [{ do: "rule", ruling: "250 is fine." }, { do: "feedback", scope: "Make it blue.", paths: [] }, { do: "integrate" }],
 	});
 	assert.deepEqual(sim.opened, [
 		"p1-plan", "p1-execute", "p1-execute-2", "p1-review1", "p2-plan", "p2-execute", "p2-review1", "audit1",
@@ -361,10 +357,11 @@ test("a stop, a ruling, feedback and the merge", async (t) => {
 test("a merge that the main branch stands in the way of", async (t) => {
 	const { run, repo, sim, dir } = await simulate(t, {
 		plans: [draft("a")],
-		then: [(host) => {
-			commit(host.state.main_checkout, { "p1-execute.txt": "the owner's\n", "other.txt": "x\n" });
-			orders({ do: "integrate" })(host);
-		}],
+		play: (step, _, sim) => {
+			if (step === "audit1") commit(sim.run.main_checkout, { "p1-execute.txt": "the owner's\n", "other.txt": "x\n" });
+			return {};
+		},
+		then: [{ do: "integrate" }],
 	});
 	assert.deepEqual([sim.opened.at(-1), run.deliveries.length, run.deliveries[0].moved], ["main1-sync", 1, true]);
 	assert.match(fs.readFileSync(dir.step("main1-sync").launch, "utf8"), /git merge main[\s\S]*p1-execute\.txt/);
@@ -381,7 +378,7 @@ test("a blocked plan keeps its branch after the merge", async (t) => {
 	const ended = await simulate(t, {
 		plans: [draft("a"), draft("b")],
 		play: (step) => (step === "p1-execute" ? { status: "blocked", summary: "no licence" } : {}),
-		then: [orders({ do: "integrate" })],
+		then: [{ do: "integrate" }],
 	});
 	const { run, repo } = ended;
 	assert.deepEqual([statuses(run), branches(repo), worktrees(repo)], [["blocked", "merged"], ["demo-1-a", "main"], 2]);

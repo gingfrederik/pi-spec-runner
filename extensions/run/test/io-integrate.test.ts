@@ -428,14 +428,32 @@ test("a merged plan's branch with a later commit stays with its worktree", async
 	assert.ok(fs.existsSync(run.plans[0].worktree!));
 });
 
-test("a clean-up that ended half way is finished", async (t) => {
-	for (const end of [(repo, demo) => git(repo, "worktree", "remove", demo), (_repo, demo) => fs.rmSync(demo, { recursive: true })] as
-		((repo: string, demo: string) => void)[]) {
+/** What a git that is killed while it removes a worktree leaves of it: some of the files, and often no `.git`. */
+const halfRemoved = (worktree: string, ...gone: string[]) => gone.forEach((name) => fs.rmSync(path.join(worktree, name)));
+
+for (const [name, end] of [
+	["after the integration worktree", (demo, _plan, repo) => git(repo, "worktree", "remove", demo)],
+	["after the integration worktree's folder", (demo) => fs.rmSync(demo, { recursive: true })],
+	["within the integration worktree", (demo) => halfRemoved(demo, ".git", "a.txt")],
+	["within the integration worktree, before its .git", (demo) => halfRemoved(demo, "a.txt")],
+	["within a plan's worktree", (_demo, plan) => halfRemoved(plan, ".git", "a.txt")],
+] as [string, (demo: string, plan: string, repo: string) => unknown][])
+	test(`a clean-up that ended half way, ${name}, is finished`, async (t) => {
 		const { repo, run, demo } = await ended(t);
 		mergeMain(run);
-		end(repo, demo);
+		write(repo, { "c.txt": "mine" }); // git would ask the owner's checkout about a folder without a .git
+		end(demo, run.plans[0].worktree!, repo);
 		assert.deepEqual([cleanUp(run), branches(repo), worktrees(repo)], [[], ["main"], 1]);
-	}
+		assert.deepEqual([fs.existsSync(demo), read(repo, "c.txt")], [false, "mine"]);
+	});
+
+test("someone's file in what a killed clean-up left of the integration worktree stays there", async (t) => {
+	const { repo, run, demo } = await ended(t);
+	mergeMain(run);
+	halfRemoved(demo, ".git", "a.txt");
+	write(demo, { "draft.md": "mine" });
+	assert.match(cleanUp(run).join(), /files that are not committed/);
+	assert.deepEqual([read(demo, "draft.md"), branches(repo)], ["mine", ["demo", "main"]]);
 });
 
 // As works of the run

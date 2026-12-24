@@ -14,7 +14,7 @@ import { bootId, isAlive } from "../io/lease.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { blockers, draft } from "./host.ts";
-import { aDraft, git, makeTmp, type T, write } from "./repo.ts";
+import { aDraft, commit, git, makeTmp, type T, write } from "./repo.ts";
 import { atEnd, isOpen, Sim, simRun, until } from "./sim.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -482,6 +482,51 @@ test("a plan that this host starts is not tried again", async (t) => {
 	s.host.start();
 	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
 	assert.equal(s.host.state.plans[0].status, "blocked");
+});
+
+/** The host before had begun to merge the run into the main branch. The run changed a.txt. */
+function mergingMain(t: T, retry_ms: number) {
+	const at = "2026-01-01T00:00:00Z";
+	const s = setUp(t, {
+		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
+		resumed: [{ ended: at, at, by: "merge", text: "" }],
+		deliveries: [{ d: 1, moved: false, conflict: null, steps: [], checks: { stage: "main", results: [], prompts: [], compared: [], after: null }, result: null }],
+		doing: [{ work: { do: "merge_main" }, since: at }],
+	}, { retry_ms });
+	const head = commit(s.run.integration_worktree, { "a.txt": "run" });
+	const audit = { g: 1, commit: head, steps: [], file: null, gaps: [], checks: null, closed: true, gap_plan: null, incomplete: false, checked_stops: [] };
+	Object.assign(s.host.state, { head, audits: [audit], opening: { text: "Done." } });
+	return s;
+}
+
+test("a merge into the main branch that git of the host before was still doing is waited for", async (t) => {
+	const s = mergingMain(t, 100);
+	const lock = path.join(s.repo, ".git/index.lock");
+	fs.writeFileSync(lock, "");
+	setTimeout(() => fs.rmSync(lock), 150);
+	s.host.start();
+	await until(() => s.host.state.deliveries[0].result !== null, "the end of the merge");
+	const { result } = s.host.state.deliveries[0];
+	assert.ok(result && "commit" in result, JSON.stringify(result));
+	assert.deepEqual([result.commit, fs.readFileSync(path.join(s.repo, "a.txt"), "utf8")], [git(s.repo, "rev-parse", "main"), "run"]);
+});
+
+test("a merge into the main branch is tried again only when the host before had begun it", async (t) => {
+	const s = mergingMain(t, 1);
+	write(s.repo, { "a.txt": "mine" });
+	const workOn = s.host["workOn"].bind(s.host);
+	let tries = 0;
+	s.host["workOn"] = (work) => {
+		if (work.do === "merge_main") tries++;
+		return workOn(work);
+	};
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the refusal");
+	assert.equal(tries, 6);
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order({ do: "integrate" }), []);
+	await until(() => s.host.state.ended !== null, "the next refusal");
+	assert.equal(tries, 7);
 });
 
 const halted = (status: "blocked" | "merged", findings: null | []): Partial<RunState> => ({

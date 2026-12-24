@@ -10,8 +10,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
-import { branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
-import { treeOf } from "./tree.ts";
+import { branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mendHalfRemoved, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
 
@@ -106,9 +105,12 @@ function removeIntegration(run: RunState): string | null {
 			return null;
 		}
 		if (worktree.branch !== slug) return stays(`the worktree is on ${worktree.branch ?? "no branch"}`);
+		mendHalfRemoved(repo, root);
 		// git asks the owner's settings whether files that are not committed count.
-		if (fs.existsSync(root) && treeOf(root) === null) return stays("the worktree has files that are not committed");
-		const { branchError } = removeWorktree({ root, branch: slug, mainRoot: repo, baseSha, managed: true }, false);
+		const changes = fs.existsSync(root) ? runGit(["-C", root, "status", "--porcelain", "--untracked-files=normal"]).split("\n").filter(Boolean) : [];
+		// Files that are only missing are committed: a git that died while it removed the worktree had begun with them.
+		if (changes.some((line) => !line.startsWith(" D "))) return stays("the worktree has files that are not committed");
+		const { branchError } = removeWorktree({ root, branch: slug, mainRoot: repo, baseSha, managed: true }, changes.length > 0);
 		return branchError ? `the integration branch ${slug} is still there: ${branchError}` : null;
 	} catch (e) {
 		return stays((e as Error).message);

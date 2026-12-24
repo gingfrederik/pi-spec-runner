@@ -4,6 +4,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import type { Order } from "../core/after.ts";
 import { apply } from "../core/apply.ts";
 import { newPlan, openFindings, stepOf, toRecheck, workKey } from "../core/plans.ts";
 import type { Answer, Decision, PlanDraft, RunEvent } from "../core/protocol.ts";
@@ -253,13 +254,14 @@ export type Simulated = {
 	answer?: SimModel["answer"];
 	stop_after?: number;
 	stop_in?: string;
-	then?: ((host: RunHost) => void)[]; // after each end of the run the next one, as if the owner had just typed
+	then?: Order[]; // after each end of the run the next one, as if the owner had just typed it. Each has to be taken
 };
 type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string; shown: string[] };
 
 /**
- * Runs a whole run from `run_setup` to its report. `stop_after`: stop the host after so many recorded
- * events, then start another one. `stop_in`: the same in the middle of the first work with this `workKey`.
+ * Runs a whole run from `run_setup` to the report after its last order. `stop_after`: stop the host after so
+ * many recorded events, then start another one. `stop_in`: the same in the middle of the first work with this
+ * `workKey`; when that ends without any waiting, after it is done and before its event is saved.
  */
 export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in, then = [] } = x;
@@ -275,7 +277,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	const events: RunEvent[] = [];
 	const shown: string[] = [];
 	let host: RunHost;
-	let stopped: Promise<void> | null = null;
+	let stopped: Promise<void> | null = null; // the first host; no other one is stopped
 	const stop = () => void (stopped ??= host.stop());
 	sim.onOpen = (step) => void (step === stop_in && stop());
 	const drive = () => {
@@ -288,26 +290,37 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 			recorded(event) {
 				events.push(event);
 				if (events.length === stop_after) stop();
-				if (event.type === "intended" && workKey(event.work) === stop_in) whenBegun(() => host["under_way"].has(stop_in) && stop());
 			},
 		});
+		const workOn = host["workOn"].bind(host);
+		host["workOn"] = async (work) => {
+			const event = workOn(work);
+			if (workKey(work) === stop_in) {
+				await Promise.race([event, begun()]);
+				stop();
+			}
+			return event;
+		};
 		model.use(host);
 		host.start();
 	};
 	atEnd(t, () => host.stop());
 	drive();
-	await until(() => stopped !== null || host.state.ended !== null, "the end of the run, or of its first host", LONG_MS);
-	if ((stop_after ?? stop_in) !== undefined && !stopped) throw new Error("the first host was not stopped");
-	if (stopped) {
-		await stopped;
-		drive();
-		await until(() => host.state.ended !== null, "the end of the run", LONG_MS);
-	}
-	for (const order of then) {
+	for (let first = true; ; ) {
+		await until(() => (first && stopped !== null) || host.state.ended !== null, "the end of the run, or of its first host", LONG_MS);
+		if (first && stopped) {
+			await stopped;
+			first = false;
+			drive();
+			continue;
+		}
+		const order = then[host!.state.resumed.length]; // what the host before has taken is not ordered again
+		if (!order) break;
 		host!.ownerSpoke();
-		order(host!);
-		await until(() => host.state.ended !== null, "the end of the run after an order", LONG_MS);
+		const problems = host!.order(order);
+		if (!first || !stopped) assert.deepEqual(problems, []); // of a host that stops there nobody hears it
 	}
+	if ((stop_after ?? stop_in) !== undefined && !stopped) throw new Error("the first host was not stopped");
 	await host!.stop();
 
 	const run = sim.run;
@@ -319,8 +332,8 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	return { run, repo, dir, sim, model, events, shown, report: fs.readFileSync(dir.report, "utf8") };
 }
 
-/** After all microtasks, in which the host begins what it intended, and before any I/O, which could already end it. */
-const whenBegun = (fn: () => void) => queueMicrotask(() => process.nextTick(fn));
+/** After all microtasks, in which a work begins, and before any I/O, which could already end it. */
+const begun = () => new Promise<void>((resolve) => queueMicrotask(() => process.nextTick(resolve)));
 const filesIn = (folder: string) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
 
 export async function until(ok: () => boolean, what: string, limit_ms = 20_000): Promise<void> {
