@@ -12,7 +12,7 @@ import type { At } from "../core/protocol.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
-import { treeOf } from "./tree.ts";
+import { hasMerge, putBack, treeOf } from "./tree.ts";
 
 type PlanId = Pick<Plan, "n" | "slug">;
 
@@ -239,7 +239,10 @@ export async function readyToMerge({ integration_worktree: at, slug }: RunInfo, 
 	await endLeftovers(dir.verify, at, true); // a merge that outlived its host, or the install after one
 	const on = git(at, "branch", "--show-current");
 	if (on !== slug) return `the integration worktree ${at} is on ${on || "no branch"}, not on ${slug}`;
-	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
+	if (!hasMerge(at)) return null;
+	if (lockOf(at)) return `the index of ${at} is locked, and a merge there is not finished`;
+	// Not the run's own, which ended above. It can be the owner's, with the conflicts resolved: so no file counts as one that it brought.
+	putBack(at, "staged", { logs: dir.verify, brings: [] });
 	return null;
 }
 
@@ -257,11 +260,13 @@ export async function mergeHere(
 	if (lockOf(at)) return `${name} does not merge into ${slug}: the index of ${at} is locked`;
 	const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
 	// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
-	const command = ["git", "merge", "--no-ff", "--no-autostash", commit, "-m", subject].map(shellQuote).join(" ");
+	// The hash: a branch can move or go before the next host reads the record, and git names some conflicted files after it.
+	const brings = git(at, "rev-parse", commit);
+	const command = ["git", "merge", "--no-ff", "--no-autostash", brings, "-m", subject].map(shellQuote).join(" ");
 	const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
 	// `git merge --abort` would not do: while the pre-merge-commit hook runs, git has staged the merge and knows of none.
 	const put_back = treeOf(at) !== null || (!staged && "staged");
-	const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, signal }).then(
+	const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, brings, signal }).then(
 		({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
 		(e: Error) => e.message,
 	);
@@ -359,7 +364,7 @@ export function lostWith(worktree: string): string | null {
 /** The files in a worktree of the run that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
 export function notCommitted(at: string, name: string): string | null {
 	const changes = changesIn(at);
-	return changes.length ? `${name} ${hasFiles(at, changes)}: commit them, or take them out` : null;
+	return changes.length ? `${name} ${hasFiles(at, changes)}: commit them, or move out what you made yourself` : null;
 }
 
 /** Removes a merged plan's worktree and its branch. Returns what stayed and why. A worktree with files that are not committed stays: the merge did not bring them. */

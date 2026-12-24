@@ -96,7 +96,7 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 	const { contract } = launchOf(started(), "p1-plan");
 	const rules = [
 		"Never ask the user", "Never merge, push, rebase", "Never invoke `finishing-a-development-branch`", "`ask_run`", "`report_step`",
-		"status `stop`", "`blocked`", "`manual_checks`",
+		"status `stop`", "`blocked`", "`manual_checks`", "Never throw away what you did not change yourself",
 	];
 	for (const rule of rules) assert.ok(contract.includes(rule), rule);
 	assert.doesNotMatch(contract, /own words/);

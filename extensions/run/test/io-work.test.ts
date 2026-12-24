@@ -12,7 +12,7 @@ import type { Check, PromptCheck, Setup } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
 import { openIntegration, stale } from "../io/git.ts";
 import { doWork, isWarm, type RepoWork, type WorkContext, type WorkEvent } from "../io/work.ts";
-import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
 
 const cloned = (entry: string): FillLine => ({ entry, status: "cloned", detail: "from /r" });
 
@@ -210,7 +210,7 @@ test("only the commit that a plan's checks saw is merged", async (t) => {
 test("files that are not committed in a plan's worktree: no check is green, and nothing merges", async (t) => {
 	const { at, go, plan } = setUp(t);
 	const verify: RepoWork = { do: "verify", plan: 1, stage: "merge" };
-	const files = /the worktree \S+demo-1-core has files that are not committed \(mine\.txt\)/;
+	const files = /the worktree \S+demo-1-core has files that are not committed \(mine\.txt\): commit them, or move out what you made yourself/;
 	await go(start);
 	const { worktree } = plan();
 	commit(worktree!, { "b.txt": "b", ".gitignore": "*.log\n" });
@@ -392,6 +392,24 @@ test("a start that a killed git's folder stops says which folder to remove", asy
 	assert.ok(reason(failed).includes(`\n${folder} is no worktree of git`), reason(failed));
 });
 
+test("the copies of an earlier host are named with the next work, whatever becomes of it", async (t) => {
+	const { at, go, warnings } = setUp(t, { install_command: "exit 7" });
+	// That host was stopped before it could say so. One warning for a worktree, however often a command wrote there.
+	write(at.dir.verify, { "undone/demo/2026-01/a.txt": "mine", "undone/demo/2026-02/a.txt": "mine" });
+	assert.equal((await go({ do: "baseline" })).type, "baseline_failed");
+	assert.deepEqual([warnings.length, warnings[0].includes(path.join(at.dir.verify, "undone/demo"))], [1, true]);
+});
+
+test("what could not be copied is still there, and the warning does not say that it was undone", async (t) => {
+	const { demo, go, warnings, check, at } = setUp(t);
+	at.run.setup!.checks = [{ ...check, command: "echo x > a.txt; echo s > secret.txt; chmod 0 secret.txt" }];
+	assert.match(reason(await go({ do: "baseline" })), /secret\.txt/);
+	assert.equal(git(demo, "status", "--porcelain"), "M a.txt\n?? secret.txt");
+	assert.equal(warnings.length, 1);
+	assert.doesNotMatch(warnings[0], /undid/);
+	assert.match(warnings[0], /If one of yours is gone, its copy is in /);
+});
+
 test("an aborted work reports nothing", async (t) => {
 	const { at, go } = setUp(t);
 	at.signal = AbortSignal.abort();
@@ -424,7 +442,8 @@ for (const [name, work, which, at_work, event] of [
 	["the install after a merge", merge, "install", "demo", "merged"],
 ] as [string, RepoWork, "check" | "install", string, WorkEvent["type"]][])
 	test(`a host that died during ${name}: the command ends, its changes go, and the work is done again`, async (t) => {
-		const { repo, at, go, plan } = setUp(t, { install_command: null });
+		const { repo, at, go, plan, warnings } = setUp(t, { install_command: null });
+		const worktree = path.join(repo, ".worktrees", at_work);
 		if (work.do === "verify" || work.do === "merge") {
 			await go(start);
 			commit(plan().worktree!, { "package-lock.json": "{}" });
@@ -438,6 +457,7 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 		if (which === "install") setup.install_command = command;
 		else setup.checks[0].command = command;
 		await crash(work, at, pid);
+		write(worktree, { "mine.txt": "saved after the crash" });
 		t.after(() => {
 			try {
 				process.kill(-Number(fs.readFileSync(pid, "utf8")), "SIGKILL");
@@ -447,8 +467,11 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 		const done = await doWork(work, at);
 		assert.deepEqual([done.type, "results" in done ? oks(done) : []], [event, which === "check" ? [["test", true]] : []]);
 		assert.equal(fs.readFileSync(seen, "utf8"), "");
-		assert.equal(git(path.join(repo, ".worktrees", at_work), "status", "--porcelain"), "");
+		assert.equal(git(worktree, "status", "--porcelain"), "");
 		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
+		assert.deepEqual(undone(at.dir, worktree), { "a.txt": "x\n", "snap.txt": "", "mine.txt": "saved after the crash" });
+		assert.equal(warnings.length, 1);
+		assert.ok(warnings[0].includes(path.join(at.dir.verify, "undone", at_work)), warnings[0]);
 	});
 
 const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [], stayed: null });

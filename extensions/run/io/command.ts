@@ -20,24 +20,26 @@ export type CommandRun = {
 /**
  * `running-…/running.json`, there from before a command starts until what it changed is put back. Its
  * process is the host that runs the command. Next to it, `group` holds the command's process group.
+ * brings: the commit that it merges.
  */
-export type Running = Proc & { started: Time; worktree: string; put_back: PutBack };
+export type Running = Proc & { started: Time; worktree: string; put_back: PutBack; brings?: string };
 
 const [RUNNING, GROUP] = ["running.json", "group"];
 const PIECE_MS = 30_000;
 
 /**
- * Rejects only when `signal` was aborted: the command is ended then, and there is no log. Ends what
- * the command started and left running, too: a forgotten server would keep its port.
+ * Rejects when `signal` was aborted: the command is ended then, and there is no log. Also when what it changed
+ * cannot be put back. Ends what the command started and left running, too: a forgotten server would keep its port.
  */
 export async function runCommand(
 	command: string,
-	{ cwd, env, log, limit_min, put_back = false, signal, jobs: given }: {
+	{ cwd, env, log, limit_min, put_back = false, brings, signal, jobs: given }: {
 		cwd: string;
 		env: Record<string, string>; // over this process's own
 		log: string;
 		limit_min: number;
 		put_back?: PutBack; // in the worktree `cwd`
+		brings?: string; // the hash of the commit that the command merges
 		signal?: AbortSignal;
 		jobs?: Jobs; // for tests
 	},
@@ -46,7 +48,7 @@ export async function runCommand(
 	// A folder of its own: job ids start at 1 in every table, and other processes run commands with logs next to this one.
 	const folder = fs.mkdtempSync(path.join(path.dirname(log), "running-"));
 	try {
-		const running: Running = { pid: process.pid, boot_id: bootId(), started: new Date().toISOString(), worktree: realPath(cwd), put_back };
+		const running: Running = { pid: process.pid, boot_id: bootId(), started: new Date().toISOString(), worktree: realPath(cwd), put_back, brings };
 		writeJson(path.join(folder, RUNNING), running);
 		const jobs = given ?? new JobTable({ logDir: folder });
 		// Its own shell records the group, and only then becomes the command: this host can die right after the start.
@@ -75,7 +77,8 @@ export async function runCommand(
 		};
 	} finally {
 		try {
-			if (put_back) putBack(cwd, put_back); // before the folder goes: after a crash it is what tells `endLeftovers`
+			// Before the folder goes: after a crash it is what tells `endLeftovers`.
+			if (put_back) putBack(cwd, put_back, { logs: path.dirname(log), brings: brings ? [brings] : [] });
 		} finally {
 			fs.rmSync(folder, { recursive: true, force: true }); // also when that failed: from now on someone may be editing
 		}
@@ -84,7 +87,8 @@ export async function runCommand(
 
 /**
  * Cleans up after hosts that died while a command ran in this worktree: ends the command, and puts
- * back what its record says. Other changes stay, because they are someone's work.
+ * back what its record says. Other changes stay, because they are someone's work. What somebody changed
+ * after the crash goes too, with a copy: git cannot tell it from what the command did.
  * `folder`: where the logs go. `put_back`: false where someone may be editing. Then the command only
  * ends, and nobody puts it back later. To be called before a worktree is used again.
  */
@@ -102,8 +106,9 @@ export async function endLeftovers(folder: string, worktree: string, put_back: b
 	}
 	const recorded = leftovers.map(({ left }) => left.put_back);
 	const what = recorded.includes(true) || (recorded.includes("staged") && "staged");
+	const brings = leftovers.flatMap(({ left }) => left.brings ?? []);
 	try {
-		if (put_back && what) putBack(worktree, what);
+		if (put_back && what) putBack(worktree, what, { logs: folder, brings });
 	} finally {
 		for (const { own } of leftovers) fs.rmSync(own, { recursive: true, force: true });
 	}

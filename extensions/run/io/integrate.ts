@@ -4,7 +4,7 @@
  * The owner works in the checkout that has the main branch, so git itself has to refuse whatever would
  * touch the owner's files. Nothing here resets, cleans, stashes or checks out anything there.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
@@ -15,6 +15,7 @@ import {
 	branchOf, branchRef, commonDir, git, isIn, lockOf, lostWith, lostWork, mendHalfRemoved, mergeHere, named, notCommitted, orNothing, readyToMerge,
 	removePlan, tipOf,
 } from "./git.ts";
+import { triedMerge } from "./tree.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
 
@@ -39,7 +40,7 @@ export async function syncMain(
 	const commit = tipOf(here, main_branch);
 	const moved = !isIn(here, commit, run.base_commit);
 	if (isIn(here, "HEAD", commit)) return { moved }; // merged already
-	const files = isIn(here, commit, "HEAD") ? [] : conflicts(here, commit);
+	const files = isIn(here, commit, "HEAD") ? [] : triedMerge(here, commit).conflicts;
 	if (files.length) return { conflict: `${main_branch} does not merge into ${slug}: conflicts in ${named(files)}` };
 	const reason = await mergeHere(run, { commit, name: main_branch, subject: `Merge ${main_branch} into ${slug}` }, at);
 	return reason ? { reason } : { moved };
@@ -130,16 +131,6 @@ function removeIntegration(run: RunState): string | null {
 const hasMore = ({ main_checkout, main_branch }: RunState, branch: string) =>
 	branchExists(main_checkout, branch) && !isIn(main_checkout, branchRef(branch), branchRef(main_branch));
 const moreThan = ({ main_branch }: RunState) => `it has commits that ${main_branch} does not have`;
-
-/** The files in which git cannot merge `commit` into HEAD by itself. Changes nothing. */
-function conflicts(cwd: string, commit: string): string[] {
-	const args = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "HEAD", commit];
-	const { status, stdout, stderr, error } = spawnSync("git", ["-C", cwd, ...args], { maxBuffer: MAX_OUTPUT });
-	if (status === 0) return [];
-	const files = status === 1 ? stdout.toString().split("\0").slice(1).filter(Boolean) : []; // the first one is the tree
-	if (!files.length) throw new Error(stderr?.toString().trim() || error?.message || "git merge-tree failed");
-	return files;
-}
 
 /** The commit that brought `tip` into the main branch: a merge, or `tip` itself when the branch only moved on to it. */
 function broughtBy(cwd: string, tip: string, main: string): string {

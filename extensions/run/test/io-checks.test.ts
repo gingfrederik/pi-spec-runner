@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -8,8 +8,8 @@ import { type Place, runBaseline, runChecks } from "../io/checks.ts";
 import type { Running } from "../io/command.ts";
 import { runDir, writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
-import { touches, treeOf } from "../io/tree.ts";
-import { commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+import { putBack, touches, treeOf } from "../io/tree.ts";
+import { commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
 
 const check = (name: string, command: string, x: Partial<Check> = {}): Check => ({
 	name, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1, ...x,
@@ -127,6 +127,183 @@ test("what a command changes in a clean worktree is put back, and its result is 
 	for (let i = 0; i < 2; i++) assert.equal((await run(check("test", command)))[0].ok, true);
 	assert.deepEqual([count(), git(worktree, "status", "--porcelain")], [1, ""]);
 	assert.ok(fs.existsSync(path.join(worktree, "node_modules/y")));
+});
+
+test("what someone saves while a check runs is copied before it goes", async (t) => {
+	const { worktree, place, run } = setUp(t);
+	const tmp = makeTmp(t);
+	const [runs, saved] = [path.join(tmp, "runs"), path.join(tmp, "saved")];
+	const running = run(check("test", `touch ${runs}; until [ -e ${saved} ]; do sleep 0.05; done`));
+	while (!fs.existsSync(runs)) await new Promise((resolve) => setTimeout(resolve, 10));
+	write(worktree, { "a.txt": "edited", "new/b.txt": "b", "staged.txt": "s" });
+	git(worktree, "add", "staged.txt");
+	fs.writeFileSync(saved, "");
+	assert.equal((await running)[0].ok, true);
+	assert.equal(git(worktree, "status", "--porcelain"), "");
+	assert.deepEqual(undone(place.dir, worktree), { "a.txt": "edited", "new/b.txt": "b", "staged.txt": "s" });
+});
+
+test("each time has copies of its own, and a command that writes nothing leaves none", async (t) => {
+	const { worktree, place, run } = setUp(t);
+	const root = path.join(place.dir.verify, "undone");
+	await run(check("test", "true"), check("lint", "rm a.txt; exit 1")); // git has a file that is only gone
+	assert.deepEqual([fs.existsSync(root), git(worktree, "status", "--porcelain")], [false, ""]);
+	await run(check("one", "echo 1 > a.txt"), check("two", "echo 2 > a.txt"));
+	const own = path.join(root, path.basename(worktree));
+	assert.deepEqual(fs.readdirSync(own).sort().map((time) => fs.readFileSync(path.join(own, time, "a.txt"), "utf8")), ["1\n", "2\n"]);
+});
+
+test("whatever git undoes has a copy: odd names, links and repositories, but no pipe", (t) => {
+	const { worktree, place } = setUp(t);
+	commit(worktree, { ".gitignore": "ignored\n", "模 ä.txt": "n" });
+	write(worktree, { "模 ä.txt": "e", "two\nlines.txt": "l", "new/ignored": "i", "new/c.txt": "c" });
+	fs.symlinkSync("/no/such", path.join(worktree, "link"));
+	execFileSync("git", ["init", "-q", path.join(worktree, "own")]);
+	write(worktree, { "own/d.txt": "d" });
+	fs.symlinkSync("/no/such", path.join(worktree, "own/link"));
+	execFileSync("mkfifo", [path.join(worktree, "own/pipe")]);
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	const copies = Object.entries(undone(place.dir, worktree)).filter(([name]) => !name.startsWith("own/.git/"));
+	assert.deepEqual(Object.fromEntries(copies), {
+		"模 ä.txt": "e", "two\nlines.txt": "l", "new/c.txt": "c", link: "/no/such", "own/d.txt": "d", "own/link": "/no/such",
+	});
+	assert.equal(git(worktree, "status", "--porcelain"), "");
+});
+
+test("what took the place of a tracked file or folder has a copy, and so has a repository that is staged", (t) => {
+	const { worktree, place } = setUp(t);
+	const elsewhere = makeTmp(t);
+	write(elsewhere, { "f.txt": "not in the worktree" });
+	fs.symlinkSync("/no/such", path.join(worktree, "link"));
+	commit(worktree, { "linked/f.txt": "f", "file/f.txt": "f" });
+	for (const folder of ["linked", "file"]) fs.rmSync(path.join(worktree, folder), { recursive: true });
+	fs.symlinkSync(elsewhere, path.join(worktree, "linked"));
+	write(worktree, { file: "a file now" });
+	git(worktree, "rm", "-q", "--cached", "link"); // two entries of git status, one path
+	const own = path.join(worktree, "own");
+	execFileSync("git", ["clone", "-q", worktree, own], { stdio: "pipe" });
+	write(own, { "d.txt": "d" });
+	git(worktree, "add", "own"); // `reset` and `clean` delete it: HEAD does not have it
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	const copies = Object.entries(undone(place.dir, worktree)).filter(([name]) => !name.startsWith("own/.git/"));
+	assert.deepEqual(Object.fromEntries(copies), {
+		linked: elsewhere, file: "a file now", link: "/no/such", "own/d.txt": "d",
+		"own/a.txt": "a\n", "own/link": "/no/such", "own/linked/f.txt": "f", "own/file/f.txt": "f",
+	});
+	assert.deepEqual([git(worktree, "status", "--porcelain"), fs.existsSync(own), fs.readdirSync(elsewhere)], ["", false, ["f.txt"]]);
+});
+
+for (const what of [true, "staged"] as const)
+	test(`an ignored file or link that took the place of a tracked folder has a copy, too (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
+		const { worktree, place } = setUp(t);
+		const elsewhere = makeTmp(t);
+		write(elsewhere, { "f.txt": "not in the worktree" });
+		write(worktree, { ".gitignore": "data\nlinked\n", "data/.gitkeep": "", "linked/f.txt": "f", "p/data/x/.gitkeep": "", "p/data/x/y.txt": "y" });
+		git(worktree, "add", "-f", ".");
+		commit(worktree, {});
+		if (what === "staged") git(worktree, "rm", "-rq", "data", "linked", "p/data");
+		for (const folder of ["data", "linked", "p/data"]) fs.rmSync(path.join(worktree, folder), { recursive: true, force: true });
+		write(worktree, { data: "a file now", "p/data": "deeper" });
+		fs.symlinkSync(elsewhere, path.join(worktree, "linked"));
+		assert.doesNotMatch(git(worktree, "status", "--porcelain", "--untracked-files=all"), /(data|linked)$/m); // git does not name them
+		putBack(worktree, what, { logs: place.dir.verify, brings: [] });
+		assert.deepEqual(undone(place.dir, worktree), { data: "a file now", linked: elsewhere, "p/data": "deeper" });
+		assert.deepEqual([git(worktree, "status", "--porcelain"), fs.readdirSync(elsewhere)], ["", ["f.txt"]]);
+		assert.equal(fs.readFileSync(path.join(worktree, "p/data/x/y.txt"), "utf8"), "y");
+	});
+
+test("what took the place of a folder that a merge removed has a copy, and what the merge put there has none", (t) => {
+	const { worktree, place } = setUp(t);
+	write(worktree, { ".gitignore": "data\n", "data/.gitkeep": "", "folder/f.txt": "f" });
+	git(worktree, "add", "-f", ".");
+	commit(worktree, {});
+	git(worktree, "switch", "-q", "-c", "other");
+	git(worktree, "rm", "-rq", "data", "folder");
+	const brings = commit(worktree, { "a.txt": "theirs", folder: "a file now" });
+	git(worktree, "switch", "-q", "plan");
+	commit(worktree, { "a.txt": "ours" });
+	assert.throws(() => git(worktree, "merge", "other"));
+	write(worktree, { data: "mine" });
+	putBack(worktree, true, { logs: place.dir.verify, brings: [brings] });
+	assert.deepEqual([undone(place.dir, worktree), git(worktree, "status", "--porcelain")], [{ data: "mine" }, ""]);
+});
+
+for (const what of [true, "staged"] as const)
+	test(`a folder that took the place of a tracked file has a copy, whatever is in it (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
+		const { worktree, place } = setUp(t);
+		commit(worktree, { ".gitignore": "ignored\n", "repo.txt": "r", "empty-repo.txt": "e", "folder.txt": "f" });
+		const inPlaceOf = (name: string, files: Record<string, string>, own: boolean) => {
+			fs.rmSync(path.join(worktree, name));
+			if (own) execFileSync("git", ["init", "-q", path.join(worktree, name)]);
+			write(path.join(worktree, name), files);
+		};
+		inPlaceOf("repo.txt", {}, true);
+		commit(path.join(worktree, "repo.txt"), { "c.txt": "c" });
+		inPlaceOf("folder.txt", { ignored: "i" }, false);
+		if (what === true) inPlaceOf("empty-repo.txt", { "d.txt": "d" }, true); // git says no more of it than that the file is gone
+		else execFileSync("git", ["-C", worktree, "add", "-A"], { stdio: "pipe" });
+		putBack(worktree, what, { logs: place.dir.verify, brings: [] });
+		const copies = Object.entries(undone(place.dir, worktree)).filter(([name]) => !name.includes("/.git/"));
+		assert.deepEqual(Object.fromEntries(copies), {
+			"repo.txt/c.txt": "c", "folder.txt/ignored": "i", ...(what === true && { "empty-repo.txt/d.txt": "d" }),
+		});
+		assert.equal(git(worktree, "status", "--porcelain"), "");
+		assert.equal(fs.readFileSync(path.join(worktree, "repo.txt"), "utf8"), "r");
+	});
+
+test("a file that only a changed .gitignore ignored has a copy, too", (t) => {
+	const { worktree, place } = setUp(t);
+	commit(worktree, { ".gitignore": "ignored\n" });
+	write(worktree, { ".gitignore": "ignored\n.env.local\n", ".env.local": "a key", ignored: "i", "new.txt": "n" });
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	assert.deepEqual(undone(place.dir, worktree), { ".gitignore": "ignored\n.env.local\n", ".env.local": "a key", "new.txt": "n" });
+	assert.equal(fs.readdirSync(path.join(place.dir.verify, "undone", path.basename(worktree))).length, 1);
+	assert.deepEqual(fs.readdirSync(worktree).sort(), [".git", ".gitignore", "a.txt", "ignored"]);
+});
+
+test("a file that only the changed .gitignore did not ignore stays without a copy, unless something else is there now", (t) => {
+	const { worktree, place } = setUp(t);
+	const elsewhere = makeTmp(t);
+	write(elsewhere, { "x.js": "not in the worktree" });
+	write(worktree, { ".gitignore": "build/\ndata\nkept.env\nown/\nlink\n", "data/.gitkeep": "", "kept.env": "tracked" });
+	git(worktree, "add", "-f", ".");
+	commit(worktree, {});
+	write(worktree, { ".gitignore": "", "build/x.js": "x", "build/deep/y.js": "y" });
+	execFileSync("git", ["init", "-q", path.join(worktree, "own")]);
+	write(worktree, { "own/d.txt": "d" });
+	fs.symlinkSync(elsewhere, path.join(worktree, "link"));
+	// HEAD has these two paths, so both are undone, though its .gitignore names them.
+	fs.rmSync(path.join(worktree, "data"), { recursive: true });
+	git(worktree, "rm", "-q", "--cached", "kept.env");
+	write(worktree, { data: "a file now", "kept.env": "edited" });
+	putBack(worktree, true, { logs: place.dir.verify, brings: [] });
+	assert.deepEqual(undone(place.dir, worktree), { ".gitignore": "", data: "a file now", "kept.env": "edited" });
+	const [time] = fs.readdirSync(path.join(place.dir.verify, "undone", path.basename(worktree)), { withFileTypes: true });
+	assert.deepEqual(fs.readdirSync(path.join(time.parentPath, time.name)).sort(), [".gitignore", "data", "kept.env"]); // no empty folder
+	for (const file of ["build/x.js", "build/deep/y.js", "own/d.txt", "link/x.js"]) assert.ok(fs.existsSync(path.join(worktree, file)), file);
+	assert.equal(git(worktree, "status", "--porcelain"), "");
+});
+
+for (const what of [true, "staged"] as const)
+	test(`an edit in a submodule stays, also when git is set to go into submodules (${what === true ? "all is undone" : "only what is staged"})`, (t) => {
+		const { worktree, place } = setUp(t);
+		const other = makeRepo(t);
+		git(worktree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", other, "sub");
+		commit(worktree, {});
+		git(worktree, "config", "submodule.recurse", "true");
+		write(worktree, { "sub/a.txt": "mine", "a.txt": "edited" });
+		git(worktree, "add", "a.txt");
+		putBack(worktree, what, { logs: place.dir.verify, brings: [] });
+		assert.deepEqual(undone(place.dir, worktree), { "a.txt": "edited" });
+		assert.deepEqual([git(worktree, "status", "--porcelain"), fs.readFileSync(path.join(worktree, "sub/a.txt"), "utf8")], ["M sub", "mine"]);
+	});
+
+test("what cannot be copied is not undone", (t) => {
+	const { worktree, place } = setUp(t);
+	write(worktree, { "a.txt": "edited", "secret.txt": "s" });
+	fs.chmodSync(path.join(worktree, "secret.txt"), 0);
+	assert.throws(() => putBack(worktree, true, { logs: place.dir.verify, brings: [] }), /secret\.txt/);
+	assert.equal(git(worktree, "status", "--porcelain"), "M a.txt\n?? secret.txt");
 });
 
 test("a check that is aborted puts back what it changed", async (t) => {

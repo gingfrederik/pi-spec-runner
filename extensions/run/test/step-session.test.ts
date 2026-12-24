@@ -46,6 +46,41 @@ test("a review's report names the commit it reviewed", (t) => {
 	assert.equal(step.report({ ...sent, rechecked: [{ id: "F1", holds: true, why: "" }] }), null);
 	assert.equal(stored(s)?.head, s.commit);
 });
+for (const kind of ["review", "audit", "check"] as const)
+	test(`the owner commits while a step of kind ${kind} works: it is asked once, and the commit stays`, (t) => {
+		const s = makeStep(t, kind);
+		const step = open(s);
+		const theirs = commit(s.repo, { "owner.txt": "mine" }, "the owner's");
+		const sent = aDraft(kind === "audit" ? { audit_file: path.join(s.repo, "a.txt"), gaps: [] } : { findings: [] });
+		assert.match(step.report(sent)!, new RegExp(`^Refused \\(1 of 5\\)[^]*\ncommit ${theirs} the owner's\n`));
+		assert.equal(open(s).report(sent), null); // a reopened session knows that it was told
+		assert.deepEqual([stored(s)?.status, git(s.repo, "rev-parse", "HEAD")], ["done", theirs]);
+		// A review may not have read that commit, so the next round has to look at it.
+		assert.equal(stored(s)?.head, kind === "review" ? s.commit : undefined);
+	});
+test("a step that takes back its own commit as told is not asked about it again, and the report says that it is taken back", (t) => {
+	const s = makeStep(t, "review");
+	const step = open(s);
+	const theirs = commit(s.repo, { "owner.txt": "mine" }, "the owner's");
+	const own = commit(s.repo, { "step.txt": "x" }, "the step's");
+	assert.match(step.report(aDraft({ findings: [] }))!, new RegExp(`commit ${own} the step's\n`));
+	git(s.repo, "revert", "--no-edit", own);
+	assert.equal(step.report(aDraft())!.split("\n")[1].split(":")[0], "findings"); // refused for something else, it still knows
+	assert.equal(step.report(aDraft({ findings: [] })), null);
+	const back = git(s.repo, "log", "-1", "--format=commit %H %s");
+	assert.deepEqual([stored(s)?.decisions, saved(s).refusals], [[
+		`Changed in the worktree meanwhile, by the step's word not by it: commit ${theirs} the owner's`,
+		`Committed in the worktree meanwhile and taken back: ${back}, commit ${own} the step's`,
+	], 2]);
+});
+test("a refused stop does not make the step forget what it was told", (t) => {
+	const s = makeStep(t, "review");
+	const step = open(s);
+	commit(s.repo, { "owner.txt": "mine" }, "the owner's");
+	assert.match(step.report(aDraft({ findings: [] }))!, /the owner's/);
+	assert.match(step.report(wrongStop)!, /not in the spec/);
+	assert.equal(step.report(aDraft({ findings: [] })), null);
+});
 test("a stop of the spec is marked as one", (t) => {
 	const s = makeStep(t, "execute");
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };

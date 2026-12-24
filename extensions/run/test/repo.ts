@@ -60,6 +60,18 @@ export function commit(root: string, files: Record<string, string>, message = "c
 	return git(root, "rev-parse", "HEAD");
 }
 
+/** The copies of what the run undid in this worktree: each path with its text, or where the link leads. */
+export function undone({ verify }: RunDir, worktree: string): Record<string, string> {
+	const root = path.join(verify, "undone", path.basename(worktree));
+	const found = fs.existsSync(root) ? fs.readdirSync(root, { recursive: true, withFileTypes: true }) : [];
+	const files = found.filter((f) => !f.isDirectory() && fs.realpathSync(f.parentPath) === f.parentPath); // node lists what is behind a link, too
+	return Object.fromEntries(files.map((f) => {
+		const file = path.join(f.parentPath, f.name);
+		const [, ...own] = path.relative(root, file).split(path.sep); // without the folder for the time
+		return [own.join("/"), f.isSymbolicLink() ? fs.readlinkSync(file) : fs.readFileSync(file, "utf8")];
+	}));
+}
+
 export function makeRepo(t: T): string {
 	const repo = makeTmp(t);
 	git(repo, "init", "-q", "-b", "main");

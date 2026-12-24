@@ -7,7 +7,7 @@ import { checkReport, type Draft, snapshot, type StepPlace } from "../step/repor
 import { aDraft, commit, git, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
 const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({
-	kind, worktree, branch: "main", start: snapshot(worktree), open: [], recheck: [], subagents: [], spec: SPEC, ...x,
+	kind, worktree, branch: "main", start: snapshot(worktree), told: [], open: [], recheck: [], subagents: [], spec: SPEC, ...x,
 });
 /** Each pattern matches one problem, in this order, and there are no others. */
 function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
@@ -74,7 +74,7 @@ test("work on another branch than the plan's does not count", (t) => {
 test("only a done report needs a clean worktree", (t) => {
 	const repo = makeRepo(t);
 	write(repo, { "a.txt": "changed", "new/b.txt": "b" });
-	refuses(aDraft(), at(repo), /not clean[\s\S]* M a\.txt[\s\S]*new\/b\.txt/);
+	refuses(aDraft(), at(repo), /not clean.* remove what else you made\. What is not yours stays: commit it by itself, and say so under `decisions`[\s\S]* M a\.txt[\s\S]*new\/b\.txt/);
 	refuses(aDraft({ status: "blocked" }), at(repo));
 	write(repo, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`many/${i}`, "x"])));
 	refuses(aDraft(), at(repo), /… and 12 more$/);
@@ -93,7 +93,7 @@ test("a done report leaves nothing half done in git, also when the status is cle
 		assert.equal(git(repo, "status", "--porcelain"), "");
 	};
 	begin("merge", "other");
-	refuses(aDraft(), place, /merge is not finished/);
+	refuses(aDraft(), place, /merge is not finished\. Finish it\. Abort it only when you began it\.$/); // the owner can have begun it
 	refuses(aDraft({ status: "blocked" }), place);
 	git(repo, "commit", "-q", "--no-edit");
 	refuses(aDraft(), place);
@@ -170,21 +170,102 @@ test("named files exist, and a plan is in the worktree", (t) => {
 	refuses(aDraft({ status: "failed", audit_file: "not a path ".repeat(200) }), at(repo, "audit"), /no file/);
 	refuses(aDraft({ plan_path: outside, recommended_executor: "executing-plans" }), at(repo, "plan"), /in this worktree/);
 });
-test("a review and an audit change nothing", (t) => {
-	const repo = makeRepo(t);
-	write(repo, { "before.txt": "left by the install" });
-	for (const kind of ["review", "audit"] as const) {
-		const place = at(repo, kind);
-		refuses(aDraft({ status: "blocked" }), place);
-		write(repo, { "note.txt": "x" });
-		refuses(aDraft({ status: "blocked" }), place, /note\.txt/);
-		commit(repo, {});
-		refuses(aDraft({ status: "blocked" }), place, new RegExp(place.start.head), /different/);
-		git(repo, "reset", "-q", "--hard", place.start.head);
+for (const kind of ["review", "audit", "check"] as const)
+	test(`${kind}: what changed meanwhile holds the report until the step was told`, (t) => {
+		const repo = makeRepo(t);
+		commit(repo, { "b.txt": "b" });
 		write(repo, { "before.txt": "left by the install" });
-	}
+		const place = at(repo, kind);
+		const sent = aDraft({ status: "blocked", decisions: ["d"] });
+		refuses(sent, place);
+
+		write(repo, { "a.txt": "edited", "note.txt": "x" });
+		const { problems, told: changes } = checkReport(sent, place);
+		assert.deepEqual(changes, [" M a.txt", "?? note.txt"]);
+		assert.equal(problems.length, 1);
+		assert.match(problems[0], new RegExp(`^${kind}: it must change nothing[^]*\n M a\\.txt\n\\?\\? note\\.txt\n`));
+		assert.match(problems[0], /Take back only what you did yourself[^]*send the report again/);
+		assert.doesNotMatch(problems[0], /go back|undo what/i);
+		const told = { ...place, told: changes };
+		const taken = checkReport(sent, told);
+		// The owner's report lists the decisions of the steps, and not their notes.
+		assert.deepEqual([taken.problems, taken.report], [
+			[], { ...sent, decisions: ["d", "Changed in the worktree meanwhile, by the step's word not by it: M a.txt, ?? note.txt"] },
+		]);
+
+		const theirs = commit(repo, {}, "the owner's");
+		assert.deepEqual(checkReport(sent, told).told, [`commit ${theirs} the owner's`, "no longer: ?? before.txt"]);
+		refuses(sent, told, new RegExp(theirs)); // it was not told about this one
+		git(repo, "reset", "-q", "--hard", "HEAD~2");
+		refuses(sent, place, new RegExp(`${place.start.head}, where you started, is not in this branch any more`));
+	});
+test("in a repo with SHA-256 hashes a step that changed nothing is not asked about its start", (t) => {
+	const repo = makeTmp(t);
+	git(repo, "init", "-q", "-b", "main", "--object-format=sha256");
+	git(repo, "config", "user.name", "t");
+	git(repo, "config", "user.email", "t@t");
+	assert.equal(commit(repo, { "a.txt": "a\n" }).length, 64);
+	const sent = aDraft({ findings: [] });
+	assert.deepEqual(checkReport(sent, at(repo, "review")), { report: sent, problems: [], told: [] });
 });
-test("a check changes nothing, and says what it found", (t) => {
+test("a step that took back its own change is not asked again about the owner's", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review", { told: [" M a.txt", "?? note.txt"] });
+	const sent = aDraft({ findings: [] });
+	assert.deepEqual(checkReport(sent, place), { report: sent, problems: [], told: [] });
+	write(repo, { "a.txt": "edited by the owner" });
+	const { problems, told } = checkReport(sent, place);
+	assert.deepEqual([problems, told], [[], [" M a.txt"]]);
+});
+test("a commit that the step took back is asked about no more, but the report names it, until somebody brings it back", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review");
+	const sent = aDraft({ findings: [] });
+	const revert = (...args: string[]) => (git(repo, "revert", "--no-edit", ...args), git(repo, "rev-parse", "HEAD"));
+	const own = commit(repo, { "own.txt": "x" }, "own / mine");
+	const back = revert("--reference", own);
+	const first = checkReport(sent, place);
+	assert.match(first.problems.join("\n"), new RegExp(`\ncommit ${back} .*\ncommit ${own} own / mine\n`)); // the owner's can have been taken back, too
+	const only_own = [`commit ${own} own / mine`]; // told before it took the commit back
+	const line = (hash: string) => git(repo, "log", "-1", "--format=commit %H %s", hash);
+	const taken = (...lines: string[]) => `Committed in the worktree meanwhile and taken back: ${lines.join(", ")}`;
+	for (const told of [first.told, only_own]) {
+		const { report, problems } = checkReport(sent, { ...place, told });
+		// It can have been the owner's, and the revert can have more in it.
+		assert.deepEqual([problems, report], [[], { ...sent, decisions: [taken(line(back), line(own))] }]);
+	}
+
+	const again = revert(back);
+	refuses(sent, { ...place, told: only_own }, new RegExp(`:\\ncommit ${again} .*\\nSomebody else`));
+	const { problems, report } = checkReport(sent, { ...place, told: first.told });
+	assert.deepEqual([problems, report.decisions], [
+		[], [`Changed in the worktree meanwhile, by the step's word not by it: ${only_own}`, taken(line(again), line(back))],
+	]);
+});
+test("of many changes the step is told the folders, and each file on its own that is in none", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review");
+	const sent = aDraft({ findings: [] });
+	write(repo, Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`build/${i % 7}/${i}.js`, "x"])));
+	write(repo, { "a.txt": "edited", "src/one.ts": "1", "zz-own.txt": "the step's" });
+	write(repo, { "docs/x.md": "x" });
+	const { problems, told } = checkReport(sent, place);
+	assert.equal(problems.length, 1);
+	assert.match(problems[0], /:\n M a\.txt\n\?\? build\/ \(300 files\)\n\?\? docs\/x\.md\n\?\? src\/one\.ts\n\?\? zz-own\.txt\nSomebody else/);
+	const { report, problems: none } = checkReport(sent, { ...place, told });
+	assert.deepEqual([none, report.decisions], [[], [
+		"Changed in the worktree meanwhile, by the step's word not by it: M a.txt, ?? build/ (300 files), ?? docs/x.md, ?? src/one.ts, ?? zz-own.txt",
+	]]);
+	write(repo, { "build/more.js": "x" });
+	refuses(sent, { ...place, told }, /build\/ \(301 files\)/); // it was not told about this one
+
+	fs.rmSync(path.join(repo, "build"), { recursive: true });
+	write(repo, Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}.js`, "x"])));
+	const many = checkReport(sent, place);
+	assert.doesNotMatch(many.problems[0], /more/);
+	assert.match(checkReport(sent, { ...place, told: many.told }).report.decisions[0], /10\.js, .* and 24 more$/);
+});
+test("a check says what it found", (t) => {
 	const repo = makeRepo(t);
 	const place = at(repo, "check");
 	refuses(aDraft(), place, /findings.*\[\]/);
@@ -204,10 +285,6 @@ test("a check changes nothing, and says what it found", (t) => {
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };
 	const stopped = checkReport(aDraft({ status: "stop", stop, evidence: ["no.png", "a.txt"] }), place);
 	assert.deepEqual([stopped.problems, stopped.report.evidence], [[], [path.join(repo, "a.txt")]]);
-	write(repo, { "note.txt": "x" });
-	refuses(aDraft({ findings: [] }), place, /check: it must change nothing[\s\S]*note\.txt/);
-	commit(repo, {});
-	refuses(aDraft({ findings: [] }), place, new RegExp(`check: it must change nothing.*${place.start.head}`));
 });
 test("a field that this kind's schema lacks is not looked at", (t) => {
 	const repo = makeRepo(t);

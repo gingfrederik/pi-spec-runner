@@ -143,9 +143,16 @@ another one that looks at it again. Until one ends well, every report lists this
 
 - A plan's worktree is removed when the plan merges, with the ignored files in it. So commit what you change there,
   for example before a ruling. Other files that are not committed make the plan's checks red, because the checks
-  would see them and the merge would not bring them. The session that repairs this commits them or takes them out.
-  When the plan has had its one repair already, it does not merge, and they stay. In a repo without a check for its
-  plans it merges without them. Its worktree then stays with them, and the report names both.
+  would see them and the merge would not bring them. The session that repairs this commits them, or moves out what
+  it made itself. When the plan has had its one repair already, it does not merge, and they stay. In a repo without
+  a check for its plans it merges without them. Its worktree then stays with them, and the report names both.
+- While a command of the run works in one of its worktrees (the install command, a check, a merge), do not leave changes
+  there that are not committed: when the command ends, the run undoes all of them, because it cannot tell yours from the
+  command's. It copies each file first, into `verify/undone/` in the run directory, and the report names that folder. Only
+  a file that a failed merge of the run brought has no copy, because git has it: an edit of yours in that file is lost.
+  The same line in the report without a change of yours means that a command writes files which `.gitignore` does not name.
+- A merge that you begin in `.worktrees/<slug>` counts only when you have committed it. The run undoes one that is not
+  finished before it merges there itself, with a copy as above.
 - "Merge it" removes the integration branch and its worktree, with the ignored files in it, such as
   `node_modules`. They stay when they have other work that is not in your main branch.
 - The branches and worktrees of plans that are not merged stay, and so does the run directory. The report names them.

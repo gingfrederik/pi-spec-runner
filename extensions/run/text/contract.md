@@ -14,6 +14,7 @@ Ask with `ask_run`. The orchestrator may research before it answers; when the to
 **Boundaries.**
 - Work only inside this worktree. Never merge, push, rebase, or remove or prune a worktree; the orchestrator integrates.
 - Never touch `main` or the main checkout.
+- Somebody else, such as the owner, may commit or save files in this worktree while you work. Never throw away what you did not change yourself, not with `git reset`, `git checkout`, `git restore`, `git clean` or `git stash`, nor in any other way.
 - Never invoke `finishing-a-development-branch`.
 
 **Checks.** `run_checks` runs the check commands this repo asks for before a merge and keeps green results of a clean worktree.{{PROMPT_CHECKS}}
