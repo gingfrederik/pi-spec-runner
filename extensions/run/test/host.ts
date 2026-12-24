@@ -66,6 +66,9 @@ export class Host {
 	alwaysRed: Record<string, string[]> = {};
 	startFails: Record<number, { reason: string; leftover: boolean }> = {};
 	mergeFails: Record<number, string> = {};
+	/** What git says to each sync with the main branch in turn. None left: the main branch did not move. */
+	syncs: ({ moved: boolean } | { conflict: string } | { reason: string })[] = [];
+	mainFails: string | null = null;
 	opts: Required<Options>;
 
 	constructor(opts: Options) {
@@ -102,11 +105,12 @@ export class Host {
 		}
 	}
 
-	/** What a verify reports. key: `p1 merge`, `p1 start` or `end`. */
+	/** What a verify reports. key: `p1 merge`, `p1 start`, `end` or `main`. */
 	results(key: string): CheckResult[] {
 		const red = [...(this.red[key] ?? []), ...(this.alwaysRed[key] ?? [])];
 		delete this.red[key];
-		const checks = key === "end" ? this.opts.endChecks : this.opts.checks;
+		const { checks: forPlan, endChecks } = this.opts;
+		const checks = key === "main" ? [...new Set([...forPlan, ...endChecks])] : key === "end" ? endChecks : forPlan;
 		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
 	}
 
@@ -169,7 +173,10 @@ export class Host {
 			}
 			case "verify": {
 				if (work.plan === "end") return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts: this.opts.endPrompts });
-				if (!("stage" in work)) throw new Error("nothing is merged into the main branch here");
+				if (!("stage" in work)) {
+					const prompts = this.state.deliveries.at(-1)!.moved ? this.opts.prompts : [];
+					return this.send({ type: "checked", plan: "main", results: this.results("main"), prompts });
+				}
 				const { plan, stage } = work;
 				const prompts = stage === "merge" ? this.opts.prompts : [];
 				return this.send({ type: "checked", plan, results: this.results(`p${plan} ${stage}`), prompts });
@@ -180,6 +187,14 @@ export class Host {
 				if (this.mergeFails[plan]) return this.send({ type: "merge_failed", plan, reason: this.mergeFails[plan] });
 				return this.send({ type: "merged", plan, commit: `m${plan}`, leaked_plan_files: [] });
 			}
+			case "sync_main": {
+				const did = this.syncs.shift() ?? { moved: false };
+				if ("conflict" in did) return this.send({ type: "sync_conflict", reason: did.conflict });
+				return this.send("reason" in did ? { type: "refused", ...did } : { type: "synced", ...did });
+			}
+			case "merge_main":
+				if (this.mainFails) return this.send({ type: "refused", reason: this.mainFails });
+				return this.send({ type: "delivered", commit: `main${this.state.deliveries.length}`, stayed: [] });
 			case "write_report": return this.send({ type: "report_written" });
 		}
 	}
@@ -216,6 +231,12 @@ export class Host {
 	/** The owner's feedback, after the end. */
 	feedBack(scope = "make it blue", paths: string[] = []): string[] {
 		this.send({ type: "fed_back", scope, paths, choices: [] });
+		return this.go();
+	}
+
+	/** The owner's "merge it", after the end. */
+	integrate(): string[] {
+		this.send({ type: "ordered" });
 		return this.go();
 	}
 

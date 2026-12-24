@@ -6,7 +6,7 @@ import { commandsAt, promptDue, promptsAt, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
 import { addPlan, nextName, openAuditStop } from "./plans.ts";
 import type { Launch, Work } from "./protocol.ts";
-import type { Audit, RunState, StepKind } from "./state.ts";
+import type { Audit, CheckRun, RunState, Step, StepKind } from "./state.ts";
 
 export const MAX_GAP_PLANS = 2;
 
@@ -16,7 +16,7 @@ export function endWork(state: RunState): Work | null {
 	const last = state.audits.at(-1);
 	if (last && !last.closed) return roundWork(state, last);
 	const g = (last?.g ?? 0) + 1;
-	return { do: "launch", step: `audit${g}`, kind: "audit", plan: null, round: g };
+	return launchOutside(g, `audit${g}`, "audit");
 }
 
 /** Changes `s`: closes the round when it is over, and adds the gap plan. `apply` calls it after every event. */
@@ -32,24 +32,36 @@ export function closeRound(s: RunState): void {
 
 /** Something is under way, or the model has to judge what the round brought. */
 function waits(state: RunState): boolean {
-	const checks = state.audits.at(-1)?.checks;
-	return state.doing.length > 0 || openAuditStop(state) !== null || (!!checks && verdict(state, checks).undecided.length > 0);
+	return openAuditStop(state) !== null || isBusy(state, state.audits.at(-1)?.checks ?? null);
+}
+
+/** Something is under way, or a red check has to be compared with the baseline first. */
+export function isBusy(state: RunState, checks: CheckRun | null): boolean {
+	return state.doing.length > 0 || (checks !== null && verdict(state, checks).undecided.length > 0);
+}
+
+/** A step that belongs to no plan. round: the round's g, or the delivery's d. */
+export function launchOutside(round: number, step: string, kind: StepKind, check: string | null = null): Launch {
+	return { do: "launch", step, kind, plan: null, round, ...(check !== null && { check }) };
+}
+
+/** The step to launch again because its session did not open, or else the session for the next prompt check: `<name>-check<k>`. */
+export function sessionDue(name: string, round: number, { steps, checks }: { steps: Step[]; checks: CheckRun | null }): Launch | null {
+	const latest = steps.at(-1);
+	if (latest && !latest.report) return launchOutside(round, latest.name, latest.kind, latest.check);
+	const due = checks && promptDue(checks, steps);
+	return due === null ? null : launchOutside(round, `${name}-check${steps.filter((s) => s.kind === "check").length + 1}`, "check", due);
 }
 
 /** What is left to do in a round. Null: nothing. */
-function roundWork(state: RunState, { g, steps, gaps, incomplete, checks }: Audit): Work | null {
-	const launch = (step: string, kind: StepKind, check: string | null = null): Launch => ({
-		do: "launch", step, kind, plan: null, round: g, ...(check !== null && { check }),
-	});
-	const latest = steps.at(-1)!;
-	if (!latest.report) return launch(latest.name, latest.kind, latest.check); // its session did not open
-	if (!gaps && !incomplete) return launch(nextName(`audit${g}`, steps, "audit", g), "audit");
-	if (!checks) {
-		const asked = commandsAt(state.setup!, "end").length + promptsAt(state.setup!, "end").length;
-		return asked ? { do: "verify", plan: "end" } : null;
-	}
-	const due = promptDue(checks, steps);
-	return due === null ? null : launch(`end${g}-check${steps.filter((s) => s.kind === "check").length + 1}`, "check", due);
+function roundWork(state: RunState, round: Audit): Work | null {
+	const { g, steps, gaps, incomplete, checks } = round;
+	const session = sessionDue(`end${g}`, g, round);
+	if (session) return session;
+	if (!gaps && !incomplete) return launchOutside(g, nextName(`audit${g}`, steps, "audit", g), "audit");
+	if (checks) return null;
+	const asked = commandsAt(state.setup!, "end").length + promptsAt(state.setup!, "end").length;
+	return asked ? { do: "verify", plan: "end" } : null;
 }
 
 /** red: the end checks that are, by name. */

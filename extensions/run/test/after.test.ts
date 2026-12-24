@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { apply } from "../core/apply.ts";
-import { type Order, orderProblems } from "../core/after.ts";
+import { deliveryWork, type Order, orderProblems } from "../core/after.ts";
 import { outcome } from "../core/outcome.ts";
+import { stepOf } from "../core/plans.ts";
 import { reportText } from "../core/report.ts";
+import type { RunEvent } from "../core/protocol.ts";
 import type { RunState } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
@@ -354,6 +356,299 @@ test("the summary of a repeated execution is the last one's", () => {
 	assert.match(reportText(h.state, { head: null, diff_stat: null, report_dir: "/runs/demo" }), /\| 1 \| a \| running \| all of it \|/);
 });
 
+/** A complete run. */
+function ended(opts: Partial<Options> = {}): Host {
+	const h = started(opts);
+	h.finish();
+	return h;
+}
+/** The first plan has merged, and the second one stopped. */
+function haltedAfterOne(opts: Partial<Options> = {}): Host {
+	const h = started({ plans: [draft("a"), draft("b")], ...opts });
+	h.finish({ "p2-plan": stopAt("x") });
+	return h;
+}
+const lastDelivery = (h: Host) => h.state.deliveries.at(-1)!;
+const refusal = (h: Host) => {
+	const { result } = lastDelivery(h);
+	return result && "refused" in result ? result.refused : null;
+};
+const merging = ["verify main", "merge_main", "write_report"];
+
+test("merge it: sync, checks, merge, report", () => {
+	const h = ended({ endChecks: ["load"], prompts: ["look"] });
+	const { opening, ended: before, head, outage } = h.state;
+	assert.deepEqual(h.integrate(), ["sync_main", ...merging]);
+	const [delivery] = h.state.deliveries;
+	assert.deepEqual({ ...delivery, checks: null }, {
+		d: 1, moved: false, conflict: null, steps: [], checks: null, result: { commit: "main1", at: delivery.result && "at" in delivery.result && delivery.result.at, stayed: [] },
+	});
+	const { stage, results, prompts, after } = delivery.checks!;
+	assert.deepEqual([stage, results.map((x) => x.check), prompts, after], ["main", ["test", "load"], [], null]);
+	assert.deepEqual([h.state.opening, h.state.head, h.state.outage], [opening, head, outage]);
+	assert.deepEqual(h.state.resumed, [{ ended: before, at: h.state.resumed[0].at, by: "merge", text: "" }]);
+	assert.ok(h.state.ended! > before!);
+});
+
+test("merge it: a conflict with the main branch gets a session", () => {
+	const h = ended();
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }];
+	assert.deepEqual(h.integrate(), ["sync_main", "main1-sync"]);
+	assert.deepEqual(h.state.doing[0].work, { do: "launch", step: "main1-sync", kind: "sync", plan: null, round: 1 });
+	assert.deepEqual([lastDelivery(h).conflict, lastDelivery(h).moved, h.state.audits[0].steps.length], ["a.txt", null, 1]);
+	const found = stepOf(h.state, "main1-sync")!;
+	assert.deepEqual([found.plan, found.audit, found.delivery, found.step.name], [null, null, lastDelivery(h), "main1-sync"]);
+	assert.equal(stepOf(h.state, "audit1")!.delivery, null);
+	assert.deepEqual(h.report("main1-sync"), ["sync_main", ...merging]);
+	assert.equal(lastDelivery(h).checks!.after, "main1-sync");
+});
+
+test("merge it: the second conflict refuses it", () => {
+	const h = ended();
+	h.syncs = [{ conflict: "a.txt" }, { conflict: "b.txt" }];
+	h.integrate();
+	assert.deepEqual(h.report("main1-sync"), ["sync_main", "write_report"]);
+	assert.equal(refusal(h), "still a conflict after main1-sync: b.txt");
+});
+
+test("merge it: a result counts once, and only while its work is under way", () => {
+	const h = ended();
+	const conflict = { type: "sync_conflict", reason: "a.txt" } as const;
+	const refused = { type: "refused", reason: "x" } as const;
+	const late = (...events: Parameters<Host["send"]>[0][]) => {
+		const before = h.state;
+		for (const event of events) h.send(event);
+		assert.equal(h.state, before);
+	};
+	late(refused);
+	h.send({ type: "ordered" });
+	late(conflict, { type: "synced", moved: true }, refused, { type: "delivered", commit: "c", stayed: [] });
+	h.syncs = [{ conflict: "a.txt" }];
+	h.perform(h.decide()[0]);
+	late(conflict);
+	h.go();
+	late(conflict, { type: "synced", moved: true }, refused);
+	h.report("main1-sync");
+	late({ type: "delivered", commit: "c", stayed: [] }, refused);
+});
+
+for (const [when, x] of [["the first sync", { syncs: [{ reason: "no checkout" }] }], ["the merge", { mainFails: "no checkout" }]] as const)
+	test(`merge it: an error of ${when} refuses it`, () => {
+		const h = Object.assign(ended(), structuredClone(x));
+		assert.deepEqual(h.integrate(), when === "the merge" ? ["sync_main", "verify main", "merge_main", "write_report"] : ["sync_main", "write_report"]);
+		assert.equal(refusal(h), "no checkout");
+	});
+
+test("merge it: an error of the checks refuses it", () => {
+	const h = ended();
+	const work = h.work.bind(h);
+	h.work = (w) => (w.do === "verify" ? h.send({ type: "refused", reason: "git failed" }) : work(w));
+	assert.deepEqual([h.integrate(), refusal(h)], [["sync_main", "verify main", "write_report"], "git failed"]);
+});
+
+test("merge it: the prompt checks run again when the main branch had moved", () => {
+	const h = ended({ prompts: ["look", "call"] });
+	h.syncs = [{ moved: true }];
+	assert.deepEqual(h.integrate(), ["sync_main", "verify main", "main1-check1"]);
+	assert.deepEqual(h.state.doing[0].work, { do: "launch", step: "main1-check1", kind: "check", plan: null, round: 1, check: "look" });
+	assert.deepEqual(h.report("main1-check1", blockers(0, 1)), ["main1-check2"]);
+	assert.deepEqual(h.report("main1-check2"), ["merge_main", "write_report"]);
+	assert.deepEqual(lastDelivery(h).checks!.results.map((x) => [x.check, x.ok, x.step]), [
+		["test", true, undefined], ["look", true, "main1-check1"], ["call", true, "main1-check2"],
+	]);
+	assert.deepEqual([h.state.audits.length, h.state.audits[0].steps.length], [1, 1]);
+});
+
+test("merge it: a red check refuses it, and the owner can order it again", () => {
+	const h = ended({ prompts: ["look"], checks: ["test", "lint"] });
+	h.red.main = ["lint"];
+	h.syncs = [{ moved: true }, { conflict: "a.txt" }, { moved: true }];
+	assert.deepEqual([h.integrate(), refusal(h)], [["sync_main", "verify main", "write_report"], "red: lint"]);
+	const [first] = h.state.deliveries;
+	assert.deepEqual(h.integrate(), ["sync_main", "main2-sync"]);
+	assert.deepEqual(h.report("main2-sync"), ["sync_main", "verify main", "main2-check1"]);
+	assert.deepEqual(h.report("main2-check1"), ["merge_main", "write_report"]);
+	assert.deepEqual([h.state.deliveries[0], h.state.deliveries.length], [first, 2]);
+	assert.ok(lastDelivery(h).result && "commit" in lastDelivery(h).result!);
+	assert.deepEqual(h.state.resumed.map((x) => x.by), ["merge", "merge"]);
+});
+
+test("merge it: red prompt checks refuse it together", () => {
+	const h = ended({ prompts: ["look", "call"] });
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	assert.deepEqual(h.report("main1-check1", blockers(1)), ["main1-check2"]);
+	assert.deepEqual([h.report("main1-check2", blockers(1)), refusal(h)], [["write_report"], "red: look, call"]);
+});
+
+for (const report of [lost, { status: "blocked" as const }, { findings: undefined }])
+	test(`merge it: a check session that brings no result (${JSON.stringify(report)}) is repeated once, then it refuses it`, () => {
+		const h = ended({ prompts: ["look"] });
+		h.syncs = [{ moved: true }];
+		h.integrate();
+		assert.deepEqual(h.report("main1-check1", report), ["main1-check2"]);
+		assert.deepEqual([h.report("main1-check2", report), refusal(h)], [["write_report"], "did not finish: look"]);
+	});
+
+test("merge it: a check that did not finish does not hide a red one", () => {
+	const h = ended({ prompts: ["look", "call"] });
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main1-check1");
+	h.report("main1-check2", lost);
+	h.report("main1-check3", lost);
+	assert.equal(refusal(h), "did not finish: call");
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main2-check1", blockers(1));
+	h.report("main2-check2", lost);
+	h.report("main2-check3", lost);
+	assert.equal(refusal(h), "red: look; did not finish: call");
+});
+
+test("merge it: a sync session that is not done, or finds what must not merge, refuses it", () => {
+	const refusedBy = (report: Parameters<Host["report"]>[1]) => {
+		const h = ended();
+		h.syncs = [{ conflict: "a.txt" }];
+		h.integrate();
+		assert.deepEqual(h.report("main1-sync", report), ["write_report"]);
+		return refusal(h);
+	};
+	assert.equal(refusedBy({ status: "blocked", summary: "both changed it" }), "main1-sync blocked: both changed it");
+	assert.equal(refusedBy({ status: "failed", summary: "gone" }), "main1-sync failed: gone");
+	assert.equal(refusedBy(blockers(2, 1)), "main1-sync found: f0; f1");
+	const h = ended();
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	assert.deepEqual(h.report("main1-sync", blockers(0, 1)), ["sync_main", ...merging]);
+});
+
+test("merge it: a stop of its steps refuses it, and halts nothing", () => {
+	for (const in_spec of [true, false])
+		for (const [step, sync] of [["main1-sync", { conflict: "a.txt" }], ["main1-check1", { moved: true }]] as const) {
+			const h = ended({ prompts: ["look"] });
+			h.syncs = [sync];
+			h.integrate();
+			assert.deepEqual(h.report(step, stopAt("stop when slow", in_spec)), ["write_report"]);
+			assert.equal(refusal(h), `${step} stopped: stop when slow: seen`);
+			assert.deepEqual([h.state.halt, statuses(h), outcome(h.state).result], [null, ["merged"], "complete"]);
+		}
+});
+
+test("merge it: a session that did not open is opened again under its name", () => {
+	const h = ended({ prompts: ["look"] });
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }];
+	h.integrate();
+	const noWindow = (step: string) => {
+		h.send({ type: "launch_failed", step, reason: "no window" });
+		return h.go();
+	};
+	assert.deepEqual(noWindow("main1-sync"), ["main1-sync"]);
+	h.report("main1-sync");
+	assert.deepEqual(noWindow("main1-check1"), ["main1-check1"]);
+	assert.deepEqual(lastDelivery(h).steps.map((x) => [x.name, x.check]), [["main1-sync", null], ["main1-check1", "look"]]);
+});
+
+test("merge it: a sync session that opens twice in vain refuses it", () => {
+	const h = ended();
+	h.syncs = [{ conflict: "a.txt" }];
+	h.work = ((work) => (w) => (w.do === "launch" ? h.send({ type: "launch_failed", step: w.step, reason: "no window" }) : work(w)))(h.work.bind(h));
+	assert.deepEqual([h.integrate(), refusal(h)], [["sync_main", "main1-sync", "main1-sync", "write_report"], "main1-sync failed: no window"]);
+});
+
+test("merge it: its steps can ask, and are opened again", () => {
+	const h = haltedAfterOne();
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	h.send({ type: "asked", id: "q1", step: "main1-sync", text: "?" });
+	assert.deepEqual(h.go(), ["ask answer", "write_answer q1"]);
+	h.send({ type: "reopening", step: "main1-sync", counts: true, why: "gone" });
+	const { handle, reopened } = lastDelivery(h).steps[0];
+	assert.deepEqual([handle, reopened], [null, 1]);
+	h.send({ type: "launched", step: "main1-sync", handle: "@9" });
+	assert.equal(lastDelivery(h).steps[0].handle, "@9");
+	assert.deepEqual(h.report("main1-sync"), ["sync_main", ...merging]);
+});
+
+for (const halted of [false, true])
+	test(`merge it: red for the same reason as before the run does not refuse it, ${halted ? "also in a halted run" : "and a new reason does"}`, () => {
+		const h = (halted ? haltedAfterOne : ended)({ baselineRed: ["test"], prompts: ["look"] });
+		h.alwaysRed.main = ["test"];
+		h.syncs = [{ moved: true }];
+		let asked: unknown;
+		h.answer = (d) => {
+			if (d.kind === "compare") asked = [d, h.next()];
+			return h.answerDefault(d);
+		};
+		assert.deepEqual(h.integrate(), ["sync_main", "verify main", "ask compare pmain", "main1-check1"]);
+		assert.deepEqual(asked, [{ kind: "compare", plan: "main", run: 1, check: "test" }, []]);
+		if (halted) return assert.deepEqual(h.report("main1-check1"), ["merge_main", "write_report"]);
+		h.report("main1-check1", blockers(1));
+		h.answer = (d) => (d.kind === "compare" ? "none" : h.answerDefault(d));
+		assert.equal(h.integrate().at(-1), "write_report");
+		assert.equal(refusal(h), "red: test");
+		assert.equal(lastDelivery(h).checks!.compared[0].new_reason, true);
+	});
+
+test("merge it: a red check waits for the one that has to be compared, so that the reason names both", () => {
+	const h = ended({ checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.red.main = ["test", "lint"];
+	h.answer = (d) => (d.kind === "compare" ? { kind: "compare", new_reason: true, why: "w" } : h.answerDefault(d));
+	assert.deepEqual(h.integrate(), ["sync_main", "verify main", "ask compare pmain", "write_report"]);
+	assert.equal(refusal(h), "red: test, lint");
+});
+
+test("merge it: only green checks bring the merge", () => {
+	const h = ended();
+	h.integrate();
+	const [done] = h.state.deliveries;
+	const work = (ok: boolean) => {
+		const checks = { ...done.checks!, results: done.checks!.results.map((x) => ({ ...x, ok })) };
+		return deliveryWork({ ...h.state, deliveries: [{ ...done, checks, result: null }] });
+	};
+	assert.deepEqual([work(true), work(false)], [{ do: "merge_main" }, null]);
+});
+
+test("merge it: a halted run can be merged, and stays halted", () => {
+	const h = haltedAfterOne();
+	const { halt } = h.state;
+	assert.deepEqual(h.integrate(), ["sync_main", ...merging]);
+	assert.deepEqual([h.state.halt, statuses(h), outcome(h.state).result], [halt, ["merged", "blocked"], "halted"]);
+});
+
+test("merge it: after a refusal the halted run takes a ruling, and the other one feedback", () => {
+	const halted = haltedAfterOne();
+	halted.red.main = ["test"];
+	halted.integrate();
+	assert.deepEqual(halted.rule(), ["p2-plan-2"]);
+	const h = ended();
+	h.red.main = ["test"];
+	h.integrate();
+	assert.equal(h.feedBack("make test green").at(-1), "p2-plan");
+	assert.equal(merge(h, 2).at(-1), "audit2");
+	assert.deepEqual(h.report("audit2"), over);
+	assert.deepEqual(h.integrate(), ["sync_main", ...merging]);
+	assert.equal(lastDelivery(h).d, 2);
+});
+
+test("merge it: the outcome stays what it was", () => {
+	for (const make of [ended, haltedAfterOne])
+		for (const x of [{}, { mainFails: "in the way" }, { alwaysRed: { main: ["test"] } }]) {
+			const h = Object.assign(make({ baselineRed: ["load"], endChecks: ["load"] }), x);
+			const before = outcome(h.state);
+			h.integrate();
+			assert.ok(h.state.ended && lastDelivery(h).result);
+			assert.deepEqual(outcome(h.state), before);
+		}
+});
+
+test("merge it: an order ends an outage, and leaves the gap plans that were left", () => {
+	const h = ended();
+	h.state = { ...h.state, gap_plans_left: 1, outage: { since: h.now(), retry_at: h.now() } };
+	h.integrate();
+	assert.deepEqual([h.state.outage, h.state.gap_plans_left], [null, 1]);
+});
+
 const runs = {
 	running: started().state,
 	complete: (() => {
@@ -366,7 +661,30 @@ const runs = {
 		h.report("p1-plan", stopAt("x"));
 		return h.state;
 	})(),
+	haltedMerged: haltedAfterOne().state,
+	haltedDelivered: (() => {
+		const h = haltedAfterOne();
+		h.integrate();
+		return h.state;
+	})(),
+	merging: (() => {
+		const h = ended();
+		h.send({ type: "ordered" });
+		return h.state;
+	})(),
+	refused: (() => {
+		const h = ended();
+		h.mainFails = "in the way";
+		h.integrate();
+		return h.state;
+	})(),
+	delivered: (() => {
+		const h = ended();
+		h.integrate();
+		return h.state;
+	})(),
 } satisfies Record<string, RunState>;
+const MERGED = /^The run is merged into main already, as main1\./;
 const oneLane = { ...runs.complete, setup: { ...runs.complete.setup!, lane_env: [{}] } };
 const rule: Order = { do: "rule", ruling: "go on" };
 const feedback: Order = { do: "feedback", scope: "blue", paths: ["src/app"] };
@@ -382,18 +700,31 @@ const orders: [string, RunState, Order, RegExp | null][] = [
 	["feedback without paths", runs.complete, { ...feedback, paths: [] }, null],
 	["empty feedback", runs.complete, { ...feedback, scope: "" }, /scope is empty/],
 	["a pattern as a path, with two lanes", runs.complete, { ...feedback, paths: ["src", "app/*.ts"] }, /^The path "app\/\*\.ts" cannot be compared/],
+	["merge it: a merge", runs.complete, { do: "integrate" }, null],
+	["merge it: a merge of a halted run", runs.haltedMerged, { do: "integrate" }, null],
+	["merge it: a merge without a merged plan", runs.halted, { do: "integrate" }, /^No plan was merged/],
+	["merge it: a merge while one is under way", runs.merging, { do: "integrate" }, /^The run has not ended yet\.$/],
+	["merge it: a merge after one that was refused", runs.refused, { do: "integrate" }, null],
+	["merge it: feedback after a refusal", runs.refused, feedback, null],
+	["merge it: a merge after the merge", runs.delivered, { do: "integrate" }, MERGED],
+	["merge it: feedback after the merge", runs.delivered, feedback, MERGED],
+	["merge it: a ruling after the merge", runs.haltedDelivered, rule, MERGED],
 	["a pattern as a path, with one lane", oneLane, { ...feedback, paths: ["app/*.ts"] }, null],
 ];
+const eventOf = (order: Order): RunEvent => {
+	const at = "2026-02-01T00:00:00Z";
+	switch (order.do) {
+		case "rule": return { at, type: "ruled", ruling: order.ruling, choices: [] };
+		case "feedback": return { at, type: "fed_back", scope: order.scope, paths: order.paths, choices: [] };
+		case "integrate": return { at, type: "ordered" };
+	}
+};
 for (const [name, state, order, problem] of orders)
-	test(`an order at the wrong time: ${name} is ${problem ? "refused" : "taken"}`, () => {
+	test(`${name.startsWith("merge it") ? "" : "an order at the wrong time: "}${name} is ${problem ? "refused" : "taken"}`, () => {
 		const problems = orderProblems(state, order);
 		assert.equal(problems.length, problem ? 1 : 0);
 		if (problem) assert.match(problems[0], problem);
-		if (order.do === "integrate") return;
-		const at = "2026-02-01T00:00:00Z";
-		const event = order.do === "rule"
-			? { at, type: "ruled" as const, ruling: order.ruling, choices: [] }
-			: { at, type: "fed_back" as const, scope: order.scope, paths: order.paths, choices: [] };
+		const event = eventOf(order);
 		const next = apply(state, event);
 		assert.equal(next === state, problem !== null);
 		assert.equal(apply(next, event), next); // the same order twice

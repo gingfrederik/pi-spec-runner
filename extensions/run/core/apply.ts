@@ -1,5 +1,5 @@
 /** What an event means for the state. The only place that changes it. */
-import { feedBack, orderProblems, rule } from "./after.ts";
+import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
 import { blockWhenRed, isPrompt } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
@@ -9,14 +9,18 @@ import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
 import type { Audit, CheckRun, RunState, Step, Time } from "./state.ts";
 
+/** What the owner orders after the end. */
+const ORDERS: RunEvent["type"][] = ["ruled", "fed_back", "ordered"];
+
 /** Returns `state` itself when the event changes nothing, for example because it came twice. */
 export function apply(state: RunState, event: RunEvent): RunState {
-	if (state.ended && event.type !== "ruled" && event.type !== "fed_back") return state;
+	if (state.ended && !ORDERS.includes(event.type)) return state;
 	const s = structuredClone(state);
 	// As JSON, because the state keeps parts of the event: it must not share them, nor hold an `undefined`.
 	if (!change(s, JSON.parse(JSON.stringify(event)))) return state;
 	endPlansOfHalt(s);
 	closeRound(s);
+	refuseWhenRed(s);
 	if (s.decision && !isDue(s, s.decision.decision)) {
 		s.decision = null;
 		// Nobody tries to reach the model any more. After a fallback the outage still counts for the next decision.
@@ -71,6 +75,10 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (work.plan === "end") {
 				const round = s.audits.at(-1)!;
 				round.checks = checked("end", round.steps);
+			}
+			if (work.plan === "main") {
+				const delivery = openDelivery(s)!;
+				delivery.checks = checked("main", delivery.steps);
 			}
 			return true;
 		}
@@ -198,6 +206,31 @@ function change(s: RunState, e: RunEvent): boolean {
 			feedBack(s, e.scope, e.paths, e.at);
 			return true;
 
+		case "ordered":
+			if (orderProblems(s, { do: "integrate" }).length) return false;
+			deliver(s, e.at);
+			return true;
+
+		case "synced":
+			if (!finished(s, "sync_main")) return false;
+			openDelivery(s)!.moved = e.moved;
+			return true;
+
+		case "sync_conflict":
+			if (!finished(s, "sync_main")) return false;
+			takeConflict(openDelivery(s)!, e.reason);
+			return true;
+
+		case "delivered":
+			if (!finished(s, "merge_main")) return false;
+			openDelivery(s)!.result = { commit: e.commit, at: e.at, stayed: e.stayed };
+			return true;
+
+		case "refused":
+			if (!["sync_main", "verify main", "merge_main"].some((key) => finished(s, key))) return false;
+			refuse(openDelivery(s)!, e.reason);
+			return true;
+
 		case "reopening": {
 			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
 			if (!step) return false;
@@ -230,7 +263,7 @@ function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch,
 	const old = stepOf(s, name)?.step;
 	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null, ruling: null };
 	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
-	const { steps } = plan === null ? auditOf(s, round ?? 1) : planOf(s, plan);
+	const { steps } = plan === null ? (openDelivery(s) ?? auditOf(s, round ?? 1)) : planOf(s, plan);
 	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh });
 }
 

@@ -1,4 +1,5 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
+import { deliveryWork, openDelivery } from "./after.ts";
 import { hasRedfix, lastRun, promptDue, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
@@ -20,6 +21,11 @@ export function decide(state: RunState, facts: Facts): Action[] {
 }
 
 function nextWorks(state: RunState, facts: Facts): Work[] {
+	// The run is over, or halted: the owner ordered this all the same.
+	if (openDelivery(state)) {
+		const work = deliveryWork(state);
+		return work ? [work] : [];
+	}
 	if (runOver(state)) return state.opening && !isDoing(state, "write_report") ? [{ do: "write_report" }] : [];
 	if (!state.setup || state.halt) return [];
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];

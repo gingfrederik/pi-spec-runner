@@ -1,4 +1,5 @@
 /** The checks of a run, and whether they let a plan go on. A command that was red before the run does not count against it. */
+import { openDelivery } from "./after.ts";
 import { block, planOf } from "./plans.ts";
 import type { At, CheckDraft } from "./protocol.ts";
 import type { Check, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step } from "./state.ts";
@@ -26,7 +27,7 @@ export function lastRun(plan: Plan): CheckRun | null {
 /** The last one. */
 export function runAt(s: RunState, at: At): CheckRun | null {
 	if (typeof at === "number") return lastRun(planOf(s, at));
-	return at === "end" ? (s.audits.at(-1)?.checks ?? null) : null;
+	return (at === "end" ? s.audits.at(-1) : openDelivery(s))?.checks ?? null;
 }
 
 const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
@@ -61,15 +62,21 @@ export function hasRedfix(plan: Plan): boolean {
 }
 
 /**
- * Changes `s`: blocks a plan whose last checks are red when no redfix can follow. While only prompt
- * checks are red, the ones that are left run first, so that the reason names all that is red.
+ * What is red. [] too while it is too early to say: something is left to compare, or only prompt checks
+ * are red and others are left. Those run first, so that the reason names all that is red.
  */
+export function redNow(state: RunState, run: CheckRun, steps: Step[]): string[] {
+	const { failing, undecided } = verdict(state, run);
+	const command = run.results.some((r) => !r.step && failing.includes(r.check));
+	return !undecided.length && (command || promptDue(run, steps) === null) ? failing : [];
+}
+
+/** Changes `s`: blocks a plan whose last checks are red when no redfix can follow. */
 export function blockWhenRed(s: RunState, plan: Plan): void {
 	const run = lastRun(plan);
 	if (!run) return;
-	const { failing, undecided, missing } = verdict(s, run);
-	if (!failing.length || undecided.length) return;
-	if (missing.length && run.results.every((r) => r.step || !failing.includes(r.check))) return;
-	if (run.stage === "start") block(s, plan, "checks", `red before its first step: ${failing.join(", ")}`);
-	else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${failing.join(", ")}`);
+	const red = redNow(s, run, plan.steps);
+	if (!red.length) return;
+	if (run.stage === "start") block(s, plan, "checks", `red before its first step: ${red.join(", ")}`);
+	else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${red.join(", ")}`);
 }

@@ -12,7 +12,8 @@
  *
  * After the report the owner can order that the run goes on. A ruling on what halted it stays with the
  * step that stopped, which is done again under a new name, and reopens the plans that the halt had
- * ended. Feedback becomes a plan of its own.
+ * ended. Feedback becomes a plan of its own. An order to merge becomes a delivery, with steps and checks
+ * of its own: it changes no plan and no audit, so the outcome stays.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
 import type { Decision, Work } from "./protocol.ts";
@@ -77,7 +78,7 @@ export type StepReport = {
 export type Step = {
 	name: string;
 	kind: StepKind;
-	round: number | null; // of a review, a fix or an audit; of a check: its number in the plan, or at the end the round's g
+	round: number | null; // of a review, a fix or an audit; of a check: its number in the plan, or at the end the round's g; of a delivery's step: its d
 	check: string | null; // Check.name, for kind check
 	session_id: string;
 	handle: string | null; // its tmux window or Rex tab; null until it is open
@@ -146,6 +147,15 @@ export type Audit = {
 	incomplete: boolean; // the audit did not finish, also not when repeated
 	checked_stops: string[]; // its steps whose stop was no stop point
 };
+/** One order to merge the finished run into the main branch. */
+export type Delivery = {
+	d: number;
+	moved: boolean | null; // the main branch had commits that this run lacked; null: not synced yet
+	conflict: string | null; // git could not sync by itself
+	steps: Step[]; // main<d>-sync, main<d>-check<k>; plan null
+	checks: CheckRun | null;
+	result: { commit: string; at: Time; stayed: string[] } | { refused: string } | null; // stayed: worktrees and branches, and why
+};
 export type Question = {
 	id: string;
 	step: string;
@@ -190,11 +200,12 @@ export type RunState = RunInfo & {
 	version: 2;
 	setup: Setup | null;
 	baseline: { results: CheckResult[]; at: Time } | null;
-	head: string; // the integration branch after the last merge
+	head: string; // the integration branch after the last plan merged
 	plans: Plan[];
 	integrating: number | null; // the plan that holds the steps from sync to merge
 	audits: Audit[];
-	gap_plans_left: number; // since the start, or since the owner's last order
+	deliveries: Delivery[]; // the last one counts
+	gap_plans_left: number; // since the start, or since the owner's last ruling or feedback
 	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
 	decision: OpenDecision | null; // the one the model was asked for
 	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
@@ -204,7 +215,7 @@ export type RunState = RunInfo & {
 	halt: Halt | null;
 	opening: { text: string | null; labels?: Record<string, string> } | null; // the report's first lines; text null: the model wrote none
 	ended: Time | null;
-	resumed: { ended: Time; at: Time; by: "ruling" | "feedback" | "merge"; text: string }[]; // what the owner ordered after a report
+	resumed: { ended: Time; at: Time; by: "ruling" | "feedback" | "merge"; text: string }[]; // what the owner ordered after a report; text: "" for a merge
 };
 
 export function newRun(info: RunInfo): RunState {
@@ -217,6 +228,7 @@ export function newRun(info: RunInfo): RunState {
 		plans: [],
 		integrating: null,
 		audits: [],
+		deliveries: [],
 		gap_plans_left: MAX_GAP_PLANS,
 		doing: [],
 		decision: null,

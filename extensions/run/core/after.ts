@@ -1,11 +1,17 @@
 /**
  * What the owner orders after the report. The same run goes on, by a ruling on what halted it or by
  * feedback, and ends in a new report. From here on `decide` finds the next work as always.
+ *
+ * Or the run is merged into the main branch: a delivery. It syncs, checks what came out of that, and
+ * merges, or it is refused with a reason. Nothing is repaired here: the owner reads why, and can give
+ * feedback and order the merge again.
  */
 import { pathProblems } from "./answers.ts";
-import { MAX_GAP_PLANS } from "./end.ts";
+import { promptDue, redNow, verdict } from "./checks.ts";
+import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { addPlan, haltAt, inTail, skipDependents } from "./plans.ts";
-import type { Plan, RunState, Time } from "./state.ts";
+import type { Work } from "./protocol.ts";
+import type { Delivery, Plan, RunState, Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
 
 export type Order = { do: "rule"; ruling: string } | { do: "feedback"; scope: string; paths: string[] } | { do: "integrate" };
@@ -13,6 +19,8 @@ export type Order = { do: "rule"; ruling: string } | { do: "feedback"; scope: st
 /** What stands in the way of the order, one string each; [] when it can be taken. */
 export function orderProblems(state: RunState, order: Order): string[] {
 	if (!state.ended) return ["The run has not ended yet."];
+	const last = state.deliveries.at(-1)?.result;
+	if (last && "commit" in last) return [`The run is merged into ${state.main_branch} already, as ${last.commit}. Anything more needs a new run.`];
 	switch (order.do) {
 		case "rule":
 			return [
@@ -26,7 +34,7 @@ export function orderProblems(state: RunState, order: Order): string[] {
 				...pathProblems(state, order.paths),
 			];
 		case "integrate":
-			return [];
+			return state.head === state.base_commit ? ["No plan was merged, so there is nothing to merge."] : [];
 	}
 }
 
@@ -34,6 +42,7 @@ export function orderProblems(state: RunState, order: Order): string[] {
 export function rule(s: RunState, ruling: string, at: Time): void {
 	const halt = s.halt!;
 	resume(s, "ruling", ruling, at);
+	anew(s);
 	s.halt = null;
 	s.notes.push(`The owner ruled on ${halt.words ? `the stop point “${halt.words}”` : "the halt"}: ${ruling}`);
 	for (const plan of s.plans.filter((p) => p.why?.by === "stop")) {
@@ -67,13 +76,66 @@ function goesOn({ why, steps }: Plan): boolean {
 /** Changes `s`: what the owner wants to be different becomes a plan. Reviews and audits hold the work against the notes too. */
 export function feedBack(s: RunState, scope: string, paths: string[], at: Time): void {
 	resume(s, "feedback", scope, at);
+	anew(s);
 	s.notes.push(scope);
 	const k = s.plans.filter((p) => p.kind === "feedback").length + 1;
 	addPlan(s, "feedback", { slug: `feedback-${k}`, scope, paths });
 }
 
 /** Changes `s`. The model has just passed the order on, so it can be reached. */
-function resume(s: RunState, by: "ruling" | "feedback", text: string, at: Time): void {
+function resume(s: RunState, by: RunState["resumed"][number]["by"], text: string, at: Time): void {
 	s.resumed.push({ ended: s.ended!, at, by, text });
-	Object.assign(s, { ended: null, opening: null, outage: null, gap_plans_left: MAX_GAP_PLANS });
+	Object.assign(s, { ended: null, outage: null });
+}
+
+/** Changes `s`: there is work on the plans again. */
+function anew(s: RunState): void {
+	Object.assign(s, { opening: null, gap_plans_left: MAX_GAP_PLANS });
+}
+
+/** Changes `s`: the owner wants the run merged into the main branch. The report keeps its opening lines. */
+export function deliver(s: RunState, at: Time): void {
+	resume(s, "merge", "", at);
+	s.deliveries.push({ d: s.deliveries.length + 1, moved: null, conflict: null, steps: [], checks: null, result: null });
+}
+
+/** The last one, while it has no result. */
+export function openDelivery(state: RunState): Delivery | null {
+	const last = state.deliveries.at(-1);
+	return last && !last.result ? last : null;
+}
+
+/** The next work of the open delivery. */
+export function deliveryWork(state: RunState): Work | null {
+	const delivery = openDelivery(state);
+	if (!delivery || isBusy(state, delivery.checks)) return null;
+	const { d, moved, conflict, steps, checks } = delivery;
+	const session = sessionDue(`main${d}`, d, delivery);
+	if (session) return session;
+	if (moved === null) return conflict !== null && !steps.length ? launchOutside(d, `main${d}-sync`, "sync") : { do: "sync_main" };
+	if (!checks) return { do: "verify", plan: "main" };
+	return verdict(state, checks).green ? { do: "merge_main" } : null;
+}
+
+/** Changes `delivery`: git could not sync by itself. After its session that is the end. */
+export function takeConflict(delivery: Delivery, reason: string): void {
+	const { steps } = delivery;
+	if (steps.length) refuse(delivery, `still a conflict after ${steps.at(-1)!.name}: ${reason}`);
+	else delivery.conflict = reason;
+}
+
+/** Changes `delivery`: the main branch stays as it is. */
+export function refuse(delivery: Delivery, reason: string): void {
+	delivery.result = { refused: reason };
+}
+
+/** Changes `s`: refuses the delivery when its checks are not green. `apply` calls it after every event. */
+export function refuseWhenRed(s: RunState): void {
+	const delivery = openDelivery(s);
+	if (!delivery?.checks || s.doing.length) return;
+	const { checks, steps } = delivery;
+	const red = redNow(s, checks, steps);
+	const lost = promptDue(checks, steps) === null ? verdict(s, checks).missing : [];
+	const why = [...(red.length ? [`red: ${red.join(", ")}`] : []), ...(lost.length ? [`did not finish: ${lost.join(", ")}`] : [])];
+	if (why.length) refuse(delivery, why.join("; "));
 }

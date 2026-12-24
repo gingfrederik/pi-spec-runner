@@ -1,19 +1,21 @@
 /** What a step's report means. */
+import { refuse } from "./after.ts";
 import { blockWhenRed, lastRun } from "./checks.ts";
-import { block, stepOf, stopRun } from "./plans.ts";
-import type { Audit, CheckRun, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
+import { block, stepOf, stopOf, stopRun } from "./plans.ts";
+import type { Audit, CheckRun, Delivery, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
 export function takeReport(s: RunState, name: string, report: StepReport, at: Time): void {
 	const found = stepOf(s, name);
 	if (!found) return;
-	const { step, plan, audit } = found;
+	const { step, plan, audit, delivery } = found;
 	step.report = report;
 	step.ended = at;
+	if (delivery) return takeDeliveryStep(delivery, step, report);
 	if (plan) file(plan, name, report.findings ?? []); // also those of a step that could not finish
 	if (report.status === "stop" && report.stop?.in_spec) return stopRun(s, plan, report.stop, at);
 	if (report.status === "stop") return; // its plan or round waits for a `stop_check`
-	if (audit) return step.kind === "check" ? takeEndCheck(audit, step, report) : takeAudit(audit, report);
+	if (audit) return step.kind === "check" ? takeCheckOutside(audit, step, report) : takeAudit(audit, report);
 	if (!plan) return;
 	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
 	switch (step.kind) {
@@ -72,9 +74,20 @@ function takeCheck(s: RunState, plan: Plan, step: Step, findings: Filed[], not_c
 	blockWhenRed(s, plan);
 }
 
-/** Changes `audit`. Without a result the check's session did not finish, and `promptDue` repeats it once. Its findings stay in its report. */
-function takeEndCheck(audit: Audit, step: Step, { status, findings, not_checked }: StepReport): void {
-	if (status === "done" && findings) addResult(audit.checks!, step, findings, not_checked);
+/** Changes `place`. Without a result the check's session did not finish, and `promptDue` repeats it once. Its findings stay in its report. */
+function takeCheckOutside(place: Audit | Delivery, step: Step, { status, findings, not_checked }: StepReport): void {
+	if (status === "done" && findings) addResult(place.checks!, step, findings, not_checked);
+}
+
+/** Changes `delivery`. Any stop refuses it, and halts nothing: the run is over, and the owner reads why. */
+function takeDeliveryStep(delivery: Delivery, step: Step, report: StepReport): void {
+	const { name, kind } = step;
+	const stop = stopOf(step);
+	if (stop) return refuse(delivery, `${name} stopped: ${stop.evidence}`);
+	if (kind === "check") return takeCheckOutside(delivery, step, report);
+	if (report.status !== "done") return refuse(delivery, `${name} ${report.status}: ${report.summary}`);
+	const blocking = (report.findings ?? []).filter((f) => f.blocking).map((f) => f.text);
+	if (blocking.length) refuse(delivery, `${name} found: ${blocking.join("; ")}`);
 }
 
 /** An audit that did not finish is repeated once; after that it is incomplete. One whose stop got a ruling is no try. An end check's session changes nothing here. */

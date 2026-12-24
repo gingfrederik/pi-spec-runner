@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { orderProblems } from "../core/after.ts";
 import { auditsDone, lastResults, outcome, plansDone } from "../core/outcome.ts";
+import { verdict } from "../core/checks.ts";
 import { inTail } from "../core/plans.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
@@ -181,7 +183,7 @@ test("before the end the outcome is never complete", () => {
 const random = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
 
 test("200 random runs all end, also after what the owner orders, keep every limit, merge no plan twice, and call only clean runs complete", () => {
-	const taken = { ruled: 0, fed_back: 0 };
+	const taken = { ruled: 0, fed_back: 0, merged: 0, refused: 0 };
 	for (let seed = 1; seed <= 200; seed++) {
 		const r = random(seed);
 		const p = (chance: number) => r() < chance;
@@ -225,9 +227,9 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 		};
 		const gapPlans = () => h.state.plans.filter((x) => x.kind === "gap").length;
 		const holds = (gapsBefore: number, orders: number) => {
-			const merges = h.log.filter((x) => x.startsWith("merge"));
+			const merges = h.log.filter((x) => x.startsWith("merge p"));
 			assert.equal(new Set(merges).size, merges.length, `seed ${seed}`);
-			const names = [...h.state.plans, ...h.state.audits].flatMap((x) => x.steps.map((s) => s.name));
+			const names = [...h.state.plans, ...h.state.audits, ...h.state.deliveries].flatMap((x) => x.steps.map((s) => s.name));
 			assert.equal(new Set(names).size, names.length, `seed ${seed}`);
 			assert.deepEqual([h.state.doing, h.state.integrating, h.log.filter((x) => /review4/.test(x))], [[], null, []], `seed ${seed}`);
 			if (!orders) assert.deepEqual(h.log.filter((x) => /check5|audit4/.test(x)), [], `seed ${seed}`);
@@ -250,6 +252,20 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			drive();
 			holds(gapsBefore, orders);
 		}
+		for (let refused = 0; !orderProblems(h.state, { do: "integrate" }).length && refused < 3; refused++) {
+			const [before, orders] = [outcome(h.state), h.state.resumed.length];
+			h.syncs = Array.from({ length: 2 }, () => (p(0.3) ? { conflict: "a.txt" } : p(0.05) ? { reason: "git" } : { moved: p(0.5) }));
+			h.mainFails = p(0.1) ? "in the way" : null;
+			h.integrate();
+			drive();
+			holds(gapPlans(), orders + 1);
+			assert.deepEqual(outcome(h.state), before, `seed ${seed}`);
+			assert.ok(h.state.deliveries.every((x) => x.result), `seed ${seed}`);
+			const merged = h.state.deliveries.filter((x) => "commit" in x.result!);
+			assert.ok(merged.length < 2 && merged.every((x) => x === h.state.deliveries.at(-1)), `seed ${seed}`);
+			if (merged.length) assert.ok(verdict(h.state, merged[0].checks!).green, `seed ${seed}`);
+			taken[merged.length ? "merged" : "refused"]++;
+		}
 	}
-	assert.ok(taken.ruled > 30 && taken.fed_back > 100, JSON.stringify(taken));
+	assert.ok(taken.ruled > 30 && taken.fed_back > 100 && taken.merged > 80 && taken.refused > 80, JSON.stringify(taken));
 });

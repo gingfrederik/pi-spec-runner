@@ -1,6 +1,6 @@
 /** Look-ups in the state, and changes to one plan. Functions that take `s` change it. */
 import type { PlanChange, PlanDraft, Work } from "./protocol.ts";
-import type { Audit, Finding, Halt, Plan, RunState, Step, StepKind, Time } from "./state.ts";
+import type { Audit, Delivery, Finding, Halt, Plan, RunState, Step, StepKind, Time } from "./state.ts";
 
 export function newPlan(n: number, kind: Plan["kind"], { slug, scope, depends_on, paths, stop_point }: PlanDraft): Plan {
 	return {
@@ -100,7 +100,7 @@ export function stopRun(s: RunState, plan: Plan | null, { words, evidence }: { w
 type OpenStop = { step: string; words: string | null; evidence: string };
 
 /** A stop that does not say which stop point it met has no words: its summary is all there is. One with a ruling is settled. */
-function stopOf(step: Step | undefined): OpenStop | null {
+export function stopOf(step: Step | undefined): OpenStop | null {
 	if (!step || step.ruling !== null || step.report?.status !== "stop") return null;
 	const { name, report } = step;
 	return { step: name, words: report.stop?.words ?? null, evidence: report.stop?.evidence ?? report.summary };
@@ -133,15 +133,19 @@ export function endPlansOfHalt(s: RunState): void {
 	}
 }
 
-/** A step by its name, with the plan or the audit it belongs to. */
-export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | null; audit: Audit | null } | null {
+/** A step by its name, with the plan, the audit or the delivery it belongs to. */
+export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | null; audit: Audit | null; delivery: Delivery | null } | null {
 	for (const plan of s.plans) {
 		const step = plan.steps.find((x) => x.name === name);
-		if (step) return { step, plan, audit: null };
+		if (step) return { step, plan, audit: null, delivery: null };
 	}
 	for (const audit of s.audits) {
 		const step = audit.steps.find((x) => x.name === name);
-		if (step) return { step, plan: null, audit };
+		if (step) return { step, plan: null, audit, delivery: null };
+	}
+	for (const delivery of s.deliveries) {
+		const step = delivery.steps.find((x) => x.name === name);
+		if (step) return { step, plan: null, audit: null, delivery };
 	}
 	return null;
 }
