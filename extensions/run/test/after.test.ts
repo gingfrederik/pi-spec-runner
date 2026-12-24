@@ -297,6 +297,43 @@ test("a run that could not start tries again after a ruling", () => {
 	assert.deepEqual(h.state.plans.map((p) => [p.status, p.why]), [["running", null], ["pending", null], ["pending", null]]);
 });
 
+const LEFT = { reason: "it has 3 commits", leftover: true };
+
+test("a ruling starts every plan again whose branch had commits, not only the one that halted the run", () => {
+	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })] });
+	while (!h.next()[0].startsWith("start p")) h.perform(h.decide()[0]);
+	// Git is at work for both lanes at once.
+	for (const plan of [1, 2]) h.send({ type: "intended", work: { do: "start_plan", plan, lane: plan - 1 }, session_id: null });
+	for (const plan of [1, 2]) h.send({ type: "start_failed", plan, ...LEFT });
+	h.go();
+	assert.deepEqual([statuses(h), h.state.halt!.plan], [["blocked", "blocked"], 1]);
+	assert.deepEqual(h.rule("I moved the branches").filter((did) => did.startsWith("start")), ["start p1 lane 0", "start p2 lane 1"]);
+});
+
+test("a ruling on a stop also starts the plan again whose branch had commits, and what waited for it", () => {
+	const plans = [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"], depends_on: [2] }), draft("d", { depends_on: [3] })];
+	const h = started({ lanes: 2, plans });
+	const perform = h.perform.bind(h);
+	h.perform = (action) => {
+		if (action.do !== "start_plan" || action.plan !== 3) return perform(action);
+		h.perform = perform;
+		h.send({ type: "intended", work: action, session_id: null });
+		h.report("p1-plan", stopAt("stop when slow")); // the first halt, while git is at work for the other lane
+		h.send({ type: "start_failed", plan: 3, ...LEFT });
+	};
+	merge(h, 2);
+	assert.deepEqual([statuses(h), h.state.halt!.words], [["blocked", "merged", "blocked", "skipped"], "stop when slow"]);
+
+	h.startFails[3] = LEFT;
+	h.rule("slow is fine");
+	assert.deepEqual([h.state.halt?.why, h.state.halt?.plan, h.plan(1).status], ["leftover_branch", 3, "running"]); // now the owner hears of it
+	h.startFails = {};
+	h.report("p1-plan-2");
+	assert.ok(h.state.ended);
+	h.rule("I moved the branch");
+	assert.deepEqual(statuses(h), ["running", "merged", "running", "pending"]);
+});
+
 test("feedback is a plan with reviews, checks, a new audit and a new report", () => {
 	const h = merged({ prompts: ["look"], lanes: 2, plans: [draft("a", { paths: ["a"] })] });
 	reports(h, "p1-check1", "audit1");

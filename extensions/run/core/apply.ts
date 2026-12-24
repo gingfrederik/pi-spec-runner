@@ -57,7 +57,10 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "start_failed":
 			if (!finished(s, `start_plan ${e.plan}`)) return false;
 			block(s, planOf(s, e.plan), "start", e.reason);
-			if (e.leftover) haltAt(s, { why: "leftover_branch", plan: e.plan, words: null, evidence: e.reason, at: e.at });
+			if (e.leftover) {
+				planOf(s, e.plan).why!.leftover = true; // the halt can be another one already
+				haltAt(s, { why: "leftover_branch", plan: e.plan, words: null, evidence: e.reason, at: e.at });
+			}
 			return true;
 
 		case "checked": {

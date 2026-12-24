@@ -58,9 +58,8 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 	}
 	if (halt.why === "stop_point" && halt.plan === null) lastEndStep(s).ruling = ruling;
 
-	const start_again = halt.why === "leftover_branch" ? halt.plan : null;
 	for (const plan of s.plans) {
-		if (plan.status === "skipped" || plan.n === start_again) Object.assign(plan, { status: "pending", why: null });
+		if (plan.status === "skipped" || plan.why?.leftover) Object.assign(plan, { status: "pending", why: null });
 		else if (goesOn(plan)) Object.assign(plan, { status: "running", why: null });
 	}
 	for (const plan of s.plans.filter((p) => p.status === "blocked" && p.why?.by !== "stop")) skipDependents(s, plan);
