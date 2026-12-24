@@ -67,6 +67,8 @@ test("every kind of step is launched with a filled contract and prompt, in its w
 			assert.doesNotMatch(text, /intercom|\.spec-runner\/|run-dir/, step);
 		}
 		assert.ok(launch.contract.startsWith(`You are step \`${step}\` of an automated spec-runner run. ${textOf(h, step).role}\n`), step);
+		// Pi takes the skill's name up to the first space, also over the end of a line.
+		if (launch.prompt.startsWith("/skill:")) assert.match(launch.prompt, /^\/skill:[a-z-]+ /, step);
 		const audit = step === "audit1";
 		assert.deepEqual(
 			[launch.step, launch.session_id, launch.cwd, launch.lane],
@@ -200,8 +202,7 @@ test("the fixer of a red check gets each failing command with its log, fenced", 
 	assert.equal(
 		prompt,
 		[
-			"/skill:systematic-debugging",
-			`Verification fails: test\nLog: ${path.join(tmp, "test.log")}\n\`\`\`\`\n${tail}\n\`\`\`\``,
+			`/skill:systematic-debugging Verification fails: test\nLog: ${path.join(tmp, "test.log")}\n\`\`\`\`\n${tail}\n\`\`\`\``,
 			`Verification fails: lint\nLog: ${path.join(tmp, "lint.log")}\n\`\`\`\nlint says no\n\`\`\``,
 		].join("\n"),
 	);

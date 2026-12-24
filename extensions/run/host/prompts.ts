@@ -145,7 +145,7 @@ function redfixText(run: RunState, plan: Plan): StepText {
 	});
 	return {
 		role: `Fixer for plan \`${plan.n}\` after a red verification. Make the listed command pass without weakening tests.`,
-		prompt: ["/skill:systematic-debugging", ...blocks].join("\n"),
+		prompt: `/skill:systematic-debugging ${blocks.join("\n")}`,
 	};
 }
 
