@@ -108,6 +108,53 @@ test("a red prompt check gets one redfix and one more run", () => {
 	assert.deepEqual(h.plan(1).unresolved_blocking, []);
 });
 
+test("a plan at another commit than its checks saw is checked again, also with the prompt checks that had passed", () => {
+	const h = toReview({ prompts: ["look", "call"] });
+	h.report("p1-review1");
+	h.facts.stale = [2, "end"]; // not this one
+	assert.deepEqual(h.report("p1-check1"), ["p1-check2"]);
+	const checked = h.plan(1).check_runs.length;
+	h.facts.stale = [1];
+	const send = h.send.bind(h);
+	h.send = (event) => {
+		send(event);
+		if (event.type === "checked") h.facts.stale = [];
+	};
+	assert.deepEqual(h.report("p1-check2"), ["verify p1 merge", "p1-check3"]);
+	assert.deepEqual([h.plan(1).check_runs.length, h.plan(1).check_runs.at(-1)!.after], [checked + 1, "p1-check2"]);
+	assert.deepEqual(h.report("p1-check3"), ["p1-check4"]);
+	assert.equal(h.report("p1-check4")[0], "merge p1");
+	assert.deepEqual(checkSteps(h).map(([, , check]) => check), ["look", "call", "look", "call"]);
+});
+
+test("a red check brings the redfix, also when the plan got a commit since: the checks run after it anyway", () => {
+	const h = toReview();
+	h.red["p1 merge"] = ["test"];
+	h.facts.stale = [1];
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-redfix"]);
+});
+
+test("a check that brings a commit each time does not run for ever: git refuses the merge, and that blocks the plan", () => {
+	const h = toReview();
+	h.facts.stale = [1];
+	const work = h.work.bind(h);
+	h.work = (w) => (w.do === "merge" ? h.send({ type: "merge_failed", plan: w.plan, reason: "moved", stale: true }) : work(w));
+	assert.deepEqual(h.report("p1-review1").slice(0, 4), ["verify p1 merge", "verify p1 merge", "verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.plan(1).why, { by: "merge", reason: "moved" });
+});
+
+test("a commit that comes right before the merge brings the checks again, and the plan stays", () => {
+	const h = toReview();
+	const work = h.work.bind(h);
+	h.work = (w) => {
+		if (w.do !== "merge" || h.facts.stale.length) return work(w);
+		h.facts.stale = [1];
+		h.send({ type: "merge_failed", plan: w.plan, reason: "moved", stale: true });
+	};
+	assert.deepEqual(h.report("p1-review1").slice(0, 3), ["verify p1 merge", "merge p1", "verify p1 merge"]);
+	assert.equal(h.plan(1).status, "merged");
+});
+
 test("a green check confirms only its own blocking findings", () => {
 	const h = toReview({ prompts: ["look", "call"] });
 	h.report("p1-review1");

@@ -1,6 +1,6 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
 import { deliveryWork, openDelivery } from "./after.ts";
-import { beginsRed, hasRedfix, lastRun, promptDue, verdict } from "./checks.ts";
+import { beginsRed, hasRedfix, lastRun, mayCheckAgain, promptDue, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
@@ -32,7 +32,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	if (!state.setup || state.halt) return [];
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
 	if (plansDone(state)) {
-		const work = endWork(state);
+		const work = endWork(state, facts);
 		return work ? [work] : [];
 	}
 
@@ -78,9 +78,12 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	// A check that is done again is still due below, under its next number.
 	if (ruling !== null && kind !== "check") return launch(kind, round);
 	const last = plan.steps.findLast((s) => s.kind !== "check")!; // a check changes nothing
-	if (run.after === last.name) {
+	const since = plan.steps.slice(plan.steps.findIndex((s) => s.name === run.after) + 1);
+	if (since.every((s) => s.kind === "check")) {
 		if (checks.undecided.length) return null;
 		const due = promptDue(run, plan.steps);
+		// The owner can have committed there, for example before a ruling. A redfix is followed by the checks anyway.
+		if ((due !== null || checks.green) && facts.stale.includes(n) && mayCheckAgain(plan)) return verify;
 		if (due !== null) return launch("check", plan.steps.filter((s) => s.kind === "check").length + 1, due);
 		if (checks.green) return facts.behind.includes(n) && maySync(state, plan) ? launch("sync") : { do: "merge", plan: n };
 		return checks.failing.length && !hasRedfix(plan) ? launch("redfix") : null;

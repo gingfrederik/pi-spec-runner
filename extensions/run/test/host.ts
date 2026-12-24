@@ -65,7 +65,7 @@ function nameOf(action: Action): string {
 export class Host {
 	state: RunState;
 	/** `now` is always taken from the clock. */
-	facts: Facts = { now: "", other_run_active: false, behind: [], turn_quiet_min: null, owner_present: false };
+	facts: Facts = { now: "", other_run_active: false, behind: [], stale: [], turn_quiet_min: null, owner_present: false };
 	t = Date.parse("2026-01-01T00:00:00Z");
 	log: string[] = [];
 	answer: (d: Decision) => Answer | "none" = (d) => this.answerDefault(d);

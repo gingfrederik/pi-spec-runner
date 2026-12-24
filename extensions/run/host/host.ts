@@ -19,7 +19,7 @@ import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
-import { behind, branchRef, git, lacks, takePlan } from "../io/git.ts";
+import { behind, branchRef, git, lacks, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
@@ -213,7 +213,7 @@ export class RunHost {
 		const other_run_active = this.couldRunTwo() && (await this.otherRunActive());
 		this.lookAtTurn();
 		if (!this.flush()) return; // events can have come meanwhile
-		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state) };
+		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state), stale: stale(this.state) };
 		const action = decide(this.state, facts).find((a) => this.can(a)); // one, because it changes what is next
 		const before = this.state;
 		if (action) this.act(action);

@@ -5,16 +5,16 @@
 import { commandsAt, promptDue, promptsAt, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
 import { addPlan, nextName, openAuditStop } from "./plans.ts";
-import type { Launch, Work } from "./protocol.ts";
+import type { Facts, Launch, Work } from "./protocol.ts";
 import type { Audit, CheckRun, RunState, Step, StepKind } from "./state.ts";
 
 export const MAX_GAP_PLANS = 2;
 
 /** The next work once every plan has ended. */
-export function endWork(state: RunState): Work | null {
+export function endWork(state: RunState, { stale }: Pick<Facts, "stale">): Work | null {
 	if (waits(state)) return null;
 	const last = state.audits.at(-1);
-	if (last && !last.closed) return roundWork(state, last);
+	if (last && !last.closed) return stale.includes("end") && ruledSince(last) ? { do: "verify", plan: "end" } : roundWork(state, last);
 	const g = (last?.g ?? 0) + 1;
 	return launchOutside(g, `audit${g}`, "audit");
 }
@@ -28,6 +28,12 @@ export function closeRound(s: RunState): void {
 	if ((!round.gaps?.length && !red.length) || !s.gap_plans_left) return;
 	s.gap_plans_left--;
 	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });
+}
+
+/** The owner ruled on the stop of an end check, and can have committed in the integration worktree before that. Once for each ruling. */
+function ruledSince({ steps, checks }: Audit): boolean {
+	const latest = steps.at(-1);
+	return checks !== null && !!latest?.ruling && checks.after !== latest.name;
 }
 
 /** Something is under way, or the model has to judge what the round brought. */

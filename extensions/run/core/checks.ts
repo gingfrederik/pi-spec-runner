@@ -26,6 +26,15 @@ export function lastRun(plan: Plan): CheckRun | null {
 	return plan.check_runs.at(-1) ?? null;
 }
 
+/** Of the checks of a plan after one and the same step. */
+const MAX_RUNS = 3;
+
+/** Whether the checks run again when the plan got a commit since. A command that commits brings one each time: then the merge is refused. */
+export function mayCheckAgain(plan: Plan): boolean {
+	const last = lastRun(plan)!;
+	return plan.check_runs.filter((run) => run.stage === last.stage && run.after === last.after).length < MAX_RUNS;
+}
+
 /** The last one. */
 export function runAt(s: RunState, at: At): CheckRun | null {
 	if (typeof at === "number") return lastRun(planOf(s, at));

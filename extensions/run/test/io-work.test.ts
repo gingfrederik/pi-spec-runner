@@ -10,7 +10,7 @@ import { lastRun, verdict } from "../core/checks.ts";
 import { newPlan } from "../core/plans.ts";
 import type { Check, PromptCheck, Setup } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
-import { openIntegration } from "../io/git.ts";
+import { openIntegration, stale } from "../io/git.ts";
 import { doWork, isWarm, type RepoWork, type WorkContext, type WorkEvent } from "../io/work.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
@@ -180,6 +180,47 @@ test("a plan's checks name the prompt checks that its changes touch", async (t) 
 	assert.deepEqual(named(await go({ do: "verify", plan: 1, stage: "merge" })), [[], ["look", "call"]]);
 	await go(merge);
 	assert.deepEqual(named(await doWork({ do: "verify", plan: "end" }, at)), [[], ["tour"]]);
+});
+
+test("only the commit that a plan's checks saw is merged", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	const verify: RepoWork = { do: "verify", plan: 1, stage: "merge" };
+	await go(start);
+	assert.equal("commit" in (await go({ ...verify, stage: "start" })), false);
+	const seen = commit(plan().worktree!, { "b.txt": "b" });
+	const checked = await go(verify);
+	assert.deepEqual([plan().check_runs.at(-1)!.commit, stale(at.run)], ["commit" in checked && checked.commit, []]);
+	assert.equal(plan().check_runs.at(-1)!.commit, seen);
+	commit(plan().worktree!, { "late.txt": "" });
+	assert.deepEqual(stale(at.run), [1]);
+	const demo = git(repo, "rev-parse", "demo");
+	assert.deepEqual(await go(merge), {
+		type: "merge_failed", plan: 1, reason: `demo-1-core is no longer at the commit that the checks saw (${seen})`, stale: true,
+	});
+	assert.deepEqual([plan().status, git(repo, "rev-parse", "demo")], ["running", demo]);
+	await go(verify);
+	assert.deepEqual(stale(at.run), []);
+	const before = structuredClone(at.run);
+	assert.equal((await go(merge)).type, "merged");
+	assert.deepEqual(stale(at.run), []);
+	at.run = before; // a host that died before it saved the merge
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("the end of the run is stale when the integration branch got a commit after its checks", async (t) => {
+	const { repo, at, go } = setUp(t);
+	at.run.audits = [{
+		g: 1, commit: at.run.head, steps: [], file: null, gaps: [], checks: null, closed: false, gap_plan: null, incomplete: false, checked_stops: [],
+	}];
+	assert.deepEqual(stale(at.run), []);
+	const checked = await doWork({ do: "verify", plan: "end" }, at);
+	assert.ok(checked.type === "checked");
+	at.run.audits[0].checks = { stage: "end", results: [], prompts: [], compared: [], after: null, commit: checked.commit };
+	assert.deepEqual([checked.commit, stale(at.run)], [git(repo, "rev-parse", "demo"), []]);
+	commit(at.run.integration_worktree, { "b.txt": "b" });
+	assert.deepEqual(stale(at.run), ["end"]);
+	at.run.audits[0].closed = true;
+	assert.deepEqual(stale(at.run), []);
 });
 
 test("the checks at the end leave out what only the main branch's commits touch", async (t) => {

@@ -6,6 +6,9 @@ import {
 	branchExists, ensureWorktree, listWorktrees, managedDir, removeWorktree, runGit, WORKTREES_DIR,
 } from "../../worktree/git.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
+import { lastRun } from "../core/checks.ts";
+import { planOf } from "../core/plans.ts";
+import type { At } from "../core/protocol.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
@@ -177,6 +180,27 @@ export function tipOf(cwd: string, branch: string): string {
 /** The branch has the commit. */
 export const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
 
+/**
+ * Why the plan's branch is not what its last checks saw; null when it is, or when nothing is known. What the
+ * integration branch has already is past that: its merge is only repeated.
+ */
+function unchecked(run: RunState, plan: PlanId): string | null {
+	const { main_checkout, slug } = run;
+	const branch = branchOf(slug, plan);
+	if (!branchExists(main_checkout, branch) || isIn(main_checkout, branchRef(branch), branchRef(slug))) return null;
+	const checked = lastRun(planOf(run, plan.n))?.commit;
+	return !checked || tipOf(main_checkout, branch) === checked ? null : `${branch} is no longer at the commit that the checks saw (${checked})`;
+}
+
+/** Where the last checks did not see what is there now. Nothing is said of a place where work is under way. */
+export function stale(run: RunState): At[] {
+	const busy = (n: number) => run.doing.some(({ work }) => "plan" in work && work.plan === n);
+	const plans = run.plans.filter((p) => p.status === "running" && p.branch && !busy(p.n) && unchecked(run, p) !== null).map((p) => p.n);
+	const round = run.audits.at(-1);
+	const checked = round && !round.closed && branchExists(run.main_checkout, run.slug) && round.checks?.commit;
+	return checked && tipOf(run.main_checkout, run.slug) !== checked ? [...plans, "end"] : plans;
+}
+
 /** Moves the planner's file into the run's folder and returns its new path. A committed one stays, too. */
 export function takePlan(dir: RunDir, n: number, file: string): string {
 	const kept = dir.plan(n);
@@ -252,8 +276,13 @@ export function lostWork({ main_checkout, slug, head }: RunState): string | null
 /**
  * Merges a plan's branch into the integration branch. Safe to repeat: a merge that is there already
  * gives the same result, also when the branch is gone. `reason`: it did not merge, and nothing is left of the try.
+ * `stale`: nothing was tried, because the branch is not what the checks saw.
  */
-export async function mergePlan(run: RunState, plan: PlanId, at: { dir: RunDir; signal?: AbortSignal }): Promise<Merged | { reason: string }> {
+export async function mergePlan(
+	run: RunState,
+	plan: PlanId,
+	at: { dir: RunDir; signal?: AbortSignal },
+): Promise<Merged | { reason: string; stale?: true }> {
 	const [here, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
 	const problem = (await readyToMerge(run, at.dir)) ?? lostWork(run);
 	if (problem) return { reason: problem };
@@ -267,6 +296,8 @@ export async function mergePlan(run: RunState, plan: PlanId, at: { dir: RunDir; 
 		return message.join("\n").includes(subject);
 	};
 	if (branchExists(run.main_checkout, branch)) {
+		const changed = unchecked(run, plan);
+		if (changed) return { reason: changed, stale: true };
 		const reason = await mergeHere(run, { commit: branchRef(branch), name: branch, subject }, at);
 		if (reason) return { reason };
 	} else if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };

@@ -1,6 +1,6 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
-import { blockWhenRed, isPrompt } from "./checks.ts";
+import { blockWhenRed, isPrompt, mayCheckAgain } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { block, changePlans, didNotOpen, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
@@ -68,7 +68,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!work || !finished(s, workKey(work))) return false;
 			const { results, prompts } = e;
 			const checked = (stage: CheckRun["stage"], steps: Step[]): CheckRun => ({
-				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null,
+				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null, ...(e.commit !== undefined && { commit: e.commit }),
 			});
 			if ("stage" in work) {
 				const plan = planOf(s, work.plan);
@@ -81,7 +81,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			}
 			if (work.plan === "main") {
 				const delivery = openDelivery(s)!;
-				delivery.checks = { ...checked("main", delivery.steps), ...(e.commit !== undefined && { commit: e.commit }) };
+				delivery.checks = checked("main", delivery.steps);
 			}
 			return true;
 		}
@@ -126,6 +126,7 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "merge_failed":
 			if (!finished(s, `merge ${e.plan}`)) return false;
+			if (e.stale && mayCheckAgain(planOf(s, e.plan))) return true; // the checks come first
 			block(s, planOf(s, e.plan), "merge", e.reason);
 			return true;
 

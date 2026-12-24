@@ -291,6 +291,80 @@ test("a prompt check that fails once and then passes", async (t) => {
 	assert.match(fs.readFileSync(file, "utf8"), /## F1\n[\s\S]*filed by: p1-check1\n\nf0\n/);
 });
 
+/** What the owner commits in the worktree of the step's plan, or at the end of the run in the integration worktree. */
+const ownerCommits = ({ run }: Sim, step: string, files: Record<string, string>) =>
+	void commit(stepOf(run, step)!.plan?.worktree ?? run.integration_worktree, files, "the owner's");
+
+test("the owner commits before the ruling on a check's stop: the commands judge that commit too", async (t) => {
+	const { run, repo, sim } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck(), look(["plan"])],
+		play: (step, _, sim) => {
+			if (step === "p1-redfix") leave(sim, step, { "health.txt": "good\n" });
+			if (step !== "p1-check1") return {};
+			ownerCommits(sim, step, { "health.txt": "bad\n" });
+			return stopAt(STOP);
+		},
+		then: [{ do: "rule", ruling: "Go on." }],
+	});
+	assert.deepEqual(sim.opened.slice(3), ["p1-check1", "p1-check2", "p1-redfix", "p1-check3", "audit1"]);
+	assert.deepEqual(stages(run, 1).slice(1), [["merge", "p1-review1", true], ["merge", "p1-check1", false], ["merge", "p1-redfix", true]]);
+	assert.deepEqual([outcome(run).result, git(repo, "show", "demo:health.txt")], ["complete", "good"]);
+});
+
+/** Which check each session did that saw this file. */
+function whoSaw(file: string) {
+	const saw: string[] = [];
+	const note = (sim: Sim, step: string) => {
+		const { step: { check }, plan } = stepOf(sim.run, step)!;
+		if (check && fs.existsSync(path.join(plan?.worktree ?? sim.run.integration_worktree, file))) saw.push(check);
+	};
+	return { saw, note };
+}
+const asked = (name: string, at: ("plan" | "end")[]) => ({ ...look(at), name, prompt: `/skill:${name}` });
+
+for (const [where, at, stops] of [["a plan", "plan", "p1-check2"], ["the end of the run", "end", "end1-check2"]] as const)
+	test(`the owner commits before the ruling on a check's stop: every prompt check of ${where} sees that commit`, async (t) => {
+		const { saw, note } = whoSaw("owner.txt");
+		const { run, sim } = await simulate(t, {
+			plans: [draft("a")],
+			checks: [asked("security", [at]), asked("style", [at])],
+			play: (step, _, sim) => {
+				note(sim, step);
+				if (step !== stops) return {};
+				ownerCommits(sim, step, { "owner.txt": "" });
+				return stopAt(STOP);
+			},
+			then: [{ do: "rule", ruling: "Go on." }],
+		});
+		assert.deepEqual([saw, outcome(run).result], [["security", "style"], "complete"]);
+		assert.equal(sim.opened.filter((step) => /-check/.test(step)).length, 4);
+	});
+
+test("the other lane halts the run while a check works, and the owner commits there: the checks judge that commit", async (t) => {
+	const { saw, note } = whoSaw("owner.txt");
+	const { run } = await simulate(t, {
+		lanes: 2,
+		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })],
+		checks: [asked("security", ["plan"]), asked("style", ["plan"])],
+		play: async (step, _, sim) => {
+			note(sim, step);
+			if (step === "p2-execute") {
+				await until(() => isOpen(sim, "p1-check1"), "a check in the other lane", LONG_MS);
+				return stopAt(STOP);
+			}
+			if (step === "p1-check1") {
+				await until(() => sim.run.halt !== null, "the halt", LONG_MS);
+				ownerCommits(sim, step, { "owner.txt": "" });
+			}
+			return {};
+		},
+		then: [{ do: "rule", ruling: "Go on." }],
+	});
+	assert.deepEqual(saw.slice(0, 2), ["security", "style"]);
+	assert.deepEqual([outcome(run).result, statuses(run)], ["complete", ["merged", "merged"]]);
+});
+
 test("a red end check brings a gap plan", async (t) => {
 	const { run, sim, dir } = await simulate(t, {
 		plans: [draft("a")],

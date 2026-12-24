@@ -84,7 +84,8 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 				const files = notCommitted(run);
 				if (files) return failed(work, files, at);
 			}
-			const commit = to_main && git(worktree, "rev-parse", "HEAD"); // before the checks: whatever comes meanwhile is not checked
+			const start = "stage" in work && work.stage === "start";
+			const commit = start ? undefined : git(worktree, "rev-parse", "HEAD"); // before the checks: whatever comes meanwhile is not checked
 			// Before the first step the diff is empty, so checks with paths stay out.
 			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
 			const due = touched(prompts, worktree, base).map(({ name }) => name);
@@ -93,7 +94,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		case "merge": {
 			const plan = planOf(run, work.plan);
 			const merged = await mergePlan(run, plan, at);
-			if ("reason" in merged) return failed(work, merged.reason, at);
+			if ("reason" in merged) return merged.stale ? { type: "merge_failed", plan: plan.n, ...merged } : failed(work, merged.reason, at);
 			// The plan is merged: nothing below can change that.
 			const stayed = removePlan(run, plan);
 			if (merged.changed.some(changesInstall)) {

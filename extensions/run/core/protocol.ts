@@ -9,6 +9,7 @@ export type Facts = {
 	now: Time;
 	other_run_active: boolean;
 	behind: number[]; // running plans whose branch lacks the integration branch's head
+	stale: At[]; // running plans, and the end of the run, that are no longer at the commit that their last checks saw
 	turn_quiet_min: number | null; // minutes without an event in the running decision turn
 	owner_present: boolean; // the owner is typing or talking to the orchestrator
 };
@@ -79,13 +80,13 @@ export type RunEvent = { at: Time } & (
 	| { type: "plan_started"; plan: number; branch: string; worktree: string }
 	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
 	// results: of every command that applies, a reused green one too; none of a check whose paths the diff does not touch.
-	// prompts: the prompt checks that apply. commit: before the merge into the main branch, what was checked
+	// prompts: the prompt checks that apply. commit: what was checked; not said at the start of a plan, nor when nothing could be checked
 	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[]; commit?: string }
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }
 	| { type: "merged"; plan: number; commit: string; leaked_plan_files: string[]; stayed: string | null }
-	| { type: "merge_failed"; plan: number; reason: string }
+	| { type: "merge_failed"; plan: number; reason: string; stale?: true } // stale: nothing was tried, because the plan is no longer what its checks saw
 	| { type: "asked"; id: string; step: string; text: string }
 	| { type: "answer_written"; question: string }
 	| { type: "asked_model"; decision: Decision }
