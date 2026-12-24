@@ -3,11 +3,11 @@ import { hasRedfix, lastRun, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { foundBy, isDoing, isTail, openAuditStop } from "./plans.ts";
+import { isDoing, isTail, lastReview, openAuditStop, openFindings } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Plan, RunState, StepKind } from "./state.ts";
 
-export const MAX_ROUNDS = 3;
+const MAX_ROUNDS = 3;
 
 export function decide(state: RunState, facts: Facts): Action[] {
 	if (state.ended) return [];
@@ -74,6 +74,11 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		if (checks.green) return { do: "merge", plan: n };
 		return checks.undecided.length || hasRedfix(plan) ? null : launch("redfix");
 	}
+	/** After a fix or a redfix: a blocking finding brings the next review round, while one is left. */
+	const nextRound = (blocking: boolean): Work => {
+		const round = lastReview(plan)?.round ?? 0;
+		return blocking && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
+	};
 	switch (last.kind) {
 		case "plan":
 			return launch("execute");
@@ -82,13 +87,10 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		case "sync":
 			return launch("review", 1);
 		case "review":
-			return foundBy(plan, last.name).length ? launch("fix", last.round) : verify;
-		case "fix": {
-			const round = last.round ?? 1;
-			const blocking = foundBy(plan, `p${n}-review${round}`).some((f) => f.blocking);
-			return blocking && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
-		}
-		default:
-			return verify;
+			return openFindings(plan).length ? launch("fix", last.round) : verify;
+		case "fix":
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || f.answer.by === last.name)));
+		default: // a redfix
+			return nextRound(openFindings(plan).some((f) => f.blocking));
 	}
 }

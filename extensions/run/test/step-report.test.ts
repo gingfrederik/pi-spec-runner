@@ -15,7 +15,7 @@ function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
 	assert.equal(problems.length, patterns.length, problems.join("\n"));
 	patterns.forEach((p, i) => assert.match(problems[i], p));
 }
-const finding = (id: string, blocking = false): Finding => ({ id, by: "p1-review1", text: "x", category: "correctness", blocking, answer: null });
+const finding = (id: string, blocking = false): Finding => ({ id, by: "p1-review1", text: "x", category: "correctness", blocking, answer: null, rechecked: null });
 
 test("a done report holds what the engine takes from its kind", (t) => {
 	const repo = makeRepo(t);

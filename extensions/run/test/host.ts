@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
+import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
 
@@ -168,10 +169,21 @@ export class Host {
 			...(step.endsWith("-plan") ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
 			...(step.includes("-review") ? { findings: [] } : {}),
 			...(step.startsWith("audit") ? { audit_file: `/a/${step}.md`, gaps: [] } : {}),
+			...this.aboutLedger(step),
 			...x,
 		};
 		this.send({ type: "reported", step, report: JSON.parse(JSON.stringify(report)) });
 		return this.go();
+	}
+
+	/** A fix or a redfix fixes what is open, and a review accepts what was answered. */
+	private aboutLedger(step: string): Partial<StepReport> {
+		const found = stepOf(this.state, step);
+		if (!found?.plan) return {};
+		const { kind } = found.step;
+		if (kind === "fix" || kind === "redfix")
+			return { answers: openFindings(found.plan).map(({ id }) => ({ id, result: "fixed", detail: "abc" })) };
+		return kind === "review" ? { rechecked: toRecheck(found.plan).map(({ id }) => ({ id, holds: true, why: "" })) } : {};
 	}
 
 	running(): string[] {

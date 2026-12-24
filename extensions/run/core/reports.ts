@@ -1,8 +1,7 @@
 /** What a step's report means. */
-import { MAX_ROUNDS } from "./decide.ts";
 import { MAX_AUDITS } from "./outcome.ts";
-import { block, foundBy, newPlan, stepOf, stopRun } from "./plans.ts";
-import type { Audit, Plan, RunState, StepReport, Time } from "./state.ts";
+import { block, newPlan, stepOf, stopRun } from "./plans.ts";
+import type { Audit, Filed, Plan, RunState, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
 export function takeReport(s: RunState, name: string, report: StepReport, at: Time): void {
@@ -11,6 +10,7 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	const { step, plan, audit } = found;
 	step.report = report;
 	step.ended = at;
+	if (plan) file(plan, name, report.findings ?? []); // also those of a step that could not finish
 	if (report.status === "stop" && report.stop?.in_spec) return stopRun(s, plan, report.stop, at);
 	if (report.status === "stop") return; // its plan or audit waits for a `stop_check`
 	if (audit) return takeAudit(s, audit, report);
@@ -21,20 +21,34 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 			return takePlan(s, plan, name, report);
 		case "review":
 			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
-			for (const { text, category, blocking } of report.findings)
-				plan.findings.push({ id: `F${plan.findings.length + 1}`, by: name, text, category, blocking, answer: null });
-			return;
+			return takeRechecks(plan, name, report.rechecked ?? []);
 		case "fix":
-			for (const { id, result, detail } of report.answers ?? []) {
-				const finding = plan.findings.find((f) => f.id === id);
-				if (finding) finding.answer = { result, detail };
-			}
-			// No round checks the last fix, so its word that a finding does not hold is not taken.
-			if (step.round === MAX_ROUNDS)
-				plan.unresolved_blocking = foundBy(plan, `p${plan.n}-review${MAX_ROUNDS}`)
-					.filter((f) => f.blocking && f.answer?.result !== "fixed")
-					.map((f) => f.id);
-			return;
+		case "redfix":
+			return takeAnswers(plan, name, report.answers ?? []);
+	}
+}
+
+/** Changes `plan`: adds to its ledger. The ids go on counting. */
+function file(plan: Plan, by: string, findings: Filed[]): void {
+	for (const { text, category, blocking } of findings)
+		plan.findings.push({ id: `F${plan.findings.length + 1}`, by, text, category, blocking, answer: null, rechecked: null });
+}
+
+/** Changes `plan`. A new answer is one that no review has looked at. */
+function takeAnswers(plan: Plan, by: string, answers: NonNullable<StepReport["answers"]>): void {
+	for (const { id, result, detail } of answers) {
+		const finding = plan.findings.find((f) => f.id === id);
+		if (finding) Object.assign(finding, { answer: { result, detail, by }, rechecked: null });
+	}
+}
+
+/** Changes `plan`. An answer that does not hold leaves the finding open again. */
+function takeRechecks(plan: Plan, by: string, rechecked: NonNullable<StepReport["rechecked"]>): void {
+	for (const { id, holds, why } of rechecked) {
+		const finding = plan.findings.find((f) => f.id === id);
+		if (!finding) continue;
+		finding.rechecked = { by, holds, why };
+		if (!holds) finding.answer = null;
 	}
 }
 

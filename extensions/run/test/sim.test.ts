@@ -214,7 +214,9 @@ test("a blocking finding in every round", async (t) => {
 		play: (step) => {
 			const round = /^p1-(review|fix)(\d+)$/.exec(step);
 			if (!round) return {};
-			return round[1] === "review" ? blockers(1) : { answers: [{ id: `F${round[2]}`, result: "rejected", detail: "it is fine" }] };
+			if (round[1] === "fix") return { answers: [{ id: `F${round[2]}`, result: "rejected", detail: "it is fine" }] };
+			const before = Number(round[2]) - 1; // its one finding, whose rejection this round accepts
+			return { ...blockers(1), rechecked: before ? [{ id: `F${before}`, holds: true, why: "" }] : [] };
 		},
 	});
 	assert.deepEqual(sim.opened, [

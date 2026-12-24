@@ -65,7 +65,7 @@ test("findings without a blocking one get a fix and no second round", () => {
 	assert.deepEqual(did, ["p1-fix1"]);
 	assert.deepEqual(h.plan(1).findings.map((f) => [f.id, f.by, f.blocking, f.answer]), [["F1", "p1-review1", false, null], ["F2", "p1-review1", false, null]]);
 	assert.deepEqual(h.report("p1-fix1", fixed("F1", "F2")).slice(0, 2), ["verify p1 merge", "merge p1"]);
-	assert.deepEqual(h.plan(1).findings[1].answer, { result: "fixed", detail: "abc" });
+	assert.deepEqual(h.plan(1).findings[1].answer, { result: "fixed", detail: "abc", by: "p1-fix1" });
 });
 
 test("a blocking finding brings the next round, also when it was fixed; ids go on counting", () => {

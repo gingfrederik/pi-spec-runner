@@ -149,6 +149,25 @@ export function foundBy(plan: Plan, step: string): Finding[] {
 	return plan.findings.filter((f) => f.by === step);
 }
 
+export function openFindings(plan: Plan): Finding[] {
+	return plan.findings.filter((f) => !f.answer);
+}
+
+/** Fixed or rejected, and no review has looked at that answer yet. */
+export function toRecheck(plan: Plan): Finding[] {
+	return plan.findings.filter((f) => f.answer && f.answer.result !== "deferred" && !f.rechecked);
+}
+
+/** The ids of the blocking findings that are not fixed, and whose answer no recheck accepts. */
+export function unresolvedBlocking(plan: Plan): string[] {
+	return plan.findings.filter((f) => f.blocking && f.answer?.result !== "fixed" && !f.rechecked?.holds).map((f) => f.id);
+}
+
+/** The last one that is done. Its `round` says how many review rounds have run. */
+export function lastReview(plan: Plan): Step | null {
+	return plan.steps.findLast((s) => s.kind === "review" && s.report?.status === "done") ?? null;
+}
+
 /** The steps that changed what the executor had built: its own summary knows nothing of them. */
 export function changedBy(plan: Plan): Step[] {
 	return plan.steps.filter((s) => ["sync", "fix", "redfix"].includes(s.kind) && s.report?.status === "done");

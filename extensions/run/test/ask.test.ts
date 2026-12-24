@@ -195,6 +195,7 @@ test("the revision is asked with the merged plan's reports and open findings, an
 	});
 	h.state = { ...h.state, plans: h.state.plans.map((p) => (p.n === 2 ? { ...p, carried_over: ["the old flag"] } : p)) };
 	h.report("p1-review2");
+	h.report("p1-fix2", { answers: [] }); // F3 stays open
 	const text = textFor(asked, "revise", [
 		"Answer with `run_plans`.", "plan 1 `a`", "`m1`",
 		"- `/runs/demo/steps/p1-plan/report.json`", "- `/runs/demo/steps/p1-execute/report.json`",

@@ -19,7 +19,7 @@ test("open items come in the order plans, audit, gaps, findings, checks", () => 
 	for (const n of [1, 4, 5]) h.alwaysRed[`p${n} merge`] = ["lint"];
 	const gaps = { gaps: ["x"] };
 	h.finish({
-		"p1-review1": blockers(1), "p1-review2": blockers(1), "p1-review3": blockers(1),
+		"p1-review1": blockers(1), "p1-review2": blockers(1), "p1-review3": blockers(1), "p1-fix3": { answers: [] },
 		"p2-plan": { status: "blocked", summary: "no token" }, audit1: gaps, audit2: gaps, audit3: gaps,
 	});
 	assert.deepEqual(of(h), [

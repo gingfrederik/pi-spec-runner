@@ -1,9 +1,10 @@
 /**
  * The state of a run: `run.json`, version 2. Plain JSON, changed only by `apply`.
  *
- * Four additions come later and need no change to these fields:
- * - A recheck in review rounds 2 and 3 reads `Finding.id`, `by` and `answer`.
- * - Any step can file a finding: `Finding.by` can name every step, not only a review.
+ * Each plan has one ledger of findings. Any of its steps can file one, a fix or a redfix answers it,
+ * and a later review rechecks the answer.
+ *
+ * Two additions come later and need no change to these fields:
  * - A check can be a skill: `Check` becomes a union with a `prompt` kind. Results refer to a check
  *   by its name only.
  * - After the report, a ruling on a stop reopens the plans whose `why.by` is `stop` or `halt`, and
@@ -39,6 +40,7 @@ export type Setup = {
 };
 
 export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "audit";
+export type Filed = { text: string; category: string; blocking: boolean };
 export type StepReport = {
 	step: string;
 	status: "done" | "blocked" | "failed" | "stop";
@@ -51,8 +53,10 @@ export type StepReport = {
 	plan_path?: string; // plan
 	recommended_executor?: Executor; // plan
 	recommended_executor_reason?: string; // plan
-	findings?: { text: string; category: string; blocking: boolean }[]; // review; [] when it found nothing
-	answers?: ({ id: string } & FindingAnswer)[]; // fix; id: Finding.id
+	findings?: Filed[]; // every kind but an audit; a review says [] when it found nothing
+	answers?: ({ id: string } & FindingAnswer)[]; // fix, redfix; id: Finding.id
+	rechecked?: { id: string; holds: boolean; why: string }[]; // a review from round 2 on
+	head?: string; // a review: the commit it reviewed. Code adds it
 	audit_file?: string; // audit
 	gaps?: string[]; // audit
 };
@@ -79,7 +83,8 @@ export type Finding = {
 	text: string;
 	category: string;
 	blocking: boolean;
-	answer: FindingAnswer | null;
+	answer: (FindingAnswer & { by: string }) | null; // null: open. by: the step
+	rechecked: { by: string; holds: boolean; why: string } | null; // of its last answer; holds false: it is open again
 };
 export type CheckRun = {
 	stage: "start" | "merge"; // before the plan's first step, or before its merge
@@ -105,7 +110,7 @@ export type Plan = {
 	executor: Executor | null;
 	steps: Step[];
 	findings: Finding[];
-	unresolved_blocking: string[]; // ids: blocking and not fixed after the last fix
+	unresolved_blocking: string[]; // ids, set at the merge: blocking, not fixed, and no recheck accepts the answer
 	check_runs: CheckRun[];
 	merged: { commit: string; at: Time; leaked_plan_files: string[] } | null;
 	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none

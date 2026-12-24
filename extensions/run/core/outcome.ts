@@ -27,7 +27,7 @@ export function runOver(state: RunState): boolean {
 }
 
 export function outcome(state: RunState): Outcome {
-	const items = [...openPlans(state), ...openAudit(state), ...openFindings(state), ...redChecks(state)];
+	const items = [...openPlans(state), ...openAudit(state), ...unresolvedFindings(state), ...redChecks(state)];
 	if (state.halt) return { result: "halted", items };
 	return { result: items.length ? "complete with open items" : "complete", items };
 }
@@ -48,7 +48,7 @@ function openAudit({ audits, halt, head }: RunState): OpenItem[] {
 	return last.commit === head ? items : [item("audit", "no audit of the final commit"), ...items];
 }
 
-function openFindings({ plans }: RunState): OpenItem[] {
+function unresolvedFindings({ plans }: RunState): OpenItem[] {
 	return plans
 		.filter((p) => p.status === "merged")
 		.flatMap((p) => p.findings.filter((f) => p.unresolved_blocking.includes(f.id)).map((f) => ({ kind: "finding", plan: p.n, text: f.text })));

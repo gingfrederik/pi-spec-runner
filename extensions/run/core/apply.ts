@@ -1,7 +1,7 @@
 /** What an event means for the state. The only place that changes it. */
 import { blockWhenRed } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
-import { block, changePlans, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, workKey } from "./plans.ts";
+import { block, changePlans, endPlansOfHalt, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey } from "./plans.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -94,6 +94,7 @@ function change(s: RunState, e: RunEvent): boolean {
 				status: "merged",
 				merged: { commit: e.commit, at: e.at, leaked_plan_files: e.leaked_plan_files },
 				revision: s.plans.some((p) => p.status === "pending") ? "due" : "none",
+				unresolved_blocking: unresolvedBlocking(planOf(s, e.plan)),
 			});
 			s.head = e.commit;
 			s.integrating = null;

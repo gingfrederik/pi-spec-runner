@@ -12,7 +12,7 @@ import { aDraft, makeStep, type T, write } from "./repo.ts";
 
 const report = (x: Partial<Draft> = {}): Say => [["report_step", aDraft(x)]];
 const bash = (command: string): [string, Record<string, unknown>] => ["bash", { command }];
-const F1: Finding = { id: "F1", by: "p1-review1", text: "x", category: "correctness", blocking: true, answer: null };
+const F1: Finding = { id: "F1", by: "p1-review1", text: "x", category: "correctness", blocking: true, answer: null, rechecked: null };
 
 test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) => {
 	const it = (name: string, fn: (t: T) => Promise<void>) => void t.test(name, fn);
