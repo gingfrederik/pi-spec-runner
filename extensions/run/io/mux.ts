@@ -27,6 +27,11 @@ export function currentMux(env: NodeJS.ProcessEnv = process.env): Mux {
 	return env.REX_BLOCK && !env.TMUX ? "rex" : "tmux";
 }
 
+/** For `-t`. "=" matches the whole name, not its start. Without the colon tmux reads `v1.2` as a session and a pane. */
+export function tmuxTarget(session: string): string {
+	return `=${session}:`;
+}
+
 function kindOf(handle: string): Mux {
 	if (handle.startsWith("@")) return "tmux";
 	if (handle.startsWith("block:")) return "rex";
@@ -60,8 +65,7 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 	const openNow: Multiplexer["open"] = async (mux, session, step, cwd, file) => {
 		let handle: string | undefined;
 		if (mux === "tmux") {
-			// "=" matches the whole name, not its start. Without the colon tmux reads `v1.2` as a session and a pane.
-			const target = `=${session}:`;
+			const target = tmuxTarget(session);
 			const print = ["-d", "-P", "-F", "#{window_id}"];
 			const what = ["-c", cwd, shellQuote(file)]; // tmux gives its last argument to a shell
 			const exists = (await call("tmux", "has-session", "-t", target)).code === 0;

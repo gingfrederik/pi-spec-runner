@@ -12,7 +12,7 @@ import { loadState, readJson, runDir, runRoot, writeJson } from "../io/dir.ts";
 import { openIntegration } from "../io/git.ts";
 import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
-import { commit, git, makeRepo, makeTmp, SPEC, type T, write } from "./repo.ts";
+import { commit, git, makeRepo, makeTmp, ownTmux, SPEC, type T, write } from "./repo.ts";
 
 const NAME = "docs/2026-01-01-my-feature-design.md";
 
@@ -107,6 +107,18 @@ test("a run is prepared and its tab opened", async (t) => {
 	assert.match(launch, /^export PI_CODING_AGENT_DIR='\/x y'$/m);
 	assert.ok(launch.includes(`export SPEC_RUNNER_ROLE='{"role":"orchestrator","run":"${s.dir.root}"}'`), launch);
 	assert.match(launch, /'--no-approve' '-e' '\/some\/extension\.ts'/);
+});
+
+test("the command to watch a run reaches a session with a dot in its name", { skip: spawnSync("tmux", ["-V"]).status !== 0 && "no tmux" }, async (t) => {
+	const s = setUp(t);
+	write(s.main, { "docs/v1.2-port.md": SPEC });
+	const text = await startRun({ ...s.hand, spec: "docs/v1.2-port.md" }, s.caller);
+	const target = /`tmux attach -t '?([^'`]*)'?`/.exec(text)![1];
+	const own = ownTmux(t);
+	const tmux = (...args: string[]) => spawnSync("tmux", [...own, ...args]).stdout.toString().trim();
+	tmux("new-session", "-d", "-s", "v1.2-port", "sleep 60");
+	// Without a terminal nothing can attach; this command reads its target in the same way.
+	assert.equal(tmux("list-panes", "-t", target, "-F", "#{session_name}"), "v1.2-port");
 });
 
 test("a second call shows the run or opens it again", async (t) => {
@@ -356,7 +368,7 @@ test("what was handed over is in the text", async (t) => {
 	s.hand.notes = ["use SQLite", "no new\ndependency"];
 	assert.equal(await startRun(s.hand, s.caller), [
 		"Run `my-feature` has started.",
-		"Watch it: `tmux attach -t my-feature`",
+		"Watch it: `tmux attach -t '=my-feature:'`",
 		`Run directory: ${s.dir.root}`,
 		"",
 		"Handed over:",

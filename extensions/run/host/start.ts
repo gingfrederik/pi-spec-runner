@@ -8,7 +8,7 @@ import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, saveStat
 import { mainBranch, openIntegration } from "../io/git.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { holds, isAlive, type Owner } from "../io/lease.ts";
-import type { Multiplexer, Mux } from "../io/mux.ts";
+import { type Multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
 import { openOrchestrator } from "../io/orchestrator.ts";
 import { roleEnv } from "../role.ts";
 import { orchestratorText } from "./ask.ts";
@@ -203,7 +203,7 @@ async function showRun(run: RunState, spec: string, hand: HandOver, dir: RunDir,
 }
 
 function whereIs({ mux, slug }: RunState, dir: RunDir): string[] {
-	const tab = mux === "tmux" ? `\`tmux attach -t ${slug}\`` : `Rex session \`${slug}\`, tab \`orchestrator\``;
+	const tab = mux === "tmux" ? `\`tmux attach -t '${tmuxTarget(slug)}'\`` : `Rex session \`${slug}\`, tab \`orchestrator\``;
 	return [`Watch it: ${tab}`, `Run directory: ${dir.root}`];
 }
 
