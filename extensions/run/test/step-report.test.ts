@@ -148,6 +148,12 @@ test("a planner's plan may stay uncommitted, and nothing else", (t) => {
 	write(repo, { "left.txt": "x" });
 	refuses(plan, at(repo, "plan"), /not clean[\s\S]*left\.txt$/);
 });
+test("a planner that does not name its plan is asked for it, and not to commit or remove it", (t) => {
+	const repo = makeRepo(t);
+	write(repo, { "docs/superpowers/plans/a.md": "x" });
+	const { problems } = checkReport(aDraft({ recommended_executor: "executing-plans" }), at(repo, "plan"));
+	assert.deepEqual(problems, ["plan_path: name the plan file you wrote."]);
+});
 test("named files exist, and a plan is in the worktree", (t) => {
 	const repo = makeRepo(t);
 	const outside = path.join(makeTmp(t), "p.md");
