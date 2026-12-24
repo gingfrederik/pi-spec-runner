@@ -153,7 +153,7 @@ export type Audit = {
 /** One order to merge the finished run into the main branch. */
 export type Delivery = {
 	d: number;
-	moved: boolean | null; // the main branch had commits that this run lacked; null: not synced yet
+	moved: boolean | null; // the main branch had commits that this run lacked; null: not synced yet, or not since its session
 	conflict: string | null; // git could not sync by itself
 	steps: Step[]; // main<d>-sync, main<d>-check<k>; plan null
 	checks: CheckRun | null;

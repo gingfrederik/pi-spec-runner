@@ -1,5 +1,5 @@
 /** What a step's report means. */
-import { refuse } from "./after.ts";
+import { badSync, refuse } from "./after.ts";
 import { blockWhenRed, lastRun } from "./checks.ts";
 import { block, stepOf, stopOf, stopRun } from "./plans.ts";
 import type { Audit, CheckRun, Delivery, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
@@ -81,13 +81,15 @@ function takeCheckOutside(place: Audit | Delivery, step: Step, { status, finding
 
 /** Changes `delivery`. Any stop refuses it, and halts nothing: the run is over, and the owner reads why. */
 function takeDeliveryStep(delivery: Delivery, step: Step, report: StepReport): void {
-	const { name, kind } = step;
+	if (step.kind === "sync") {
+		const bad = badSync(step);
+		if (bad !== null) return refuse(delivery, bad);
+		delivery.moved = null; // git looks again: the main branch can have moved meanwhile, and what the session merged can need an install
+		return;
+	}
 	const stop = stopOf(step);
-	if (stop) return refuse(delivery, `${name} stopped: ${stop.evidence}`);
-	if (kind === "check") return takeCheckOutside(delivery, step, report);
-	if (report.status !== "done") return refuse(delivery, `${name} ${report.status}: ${report.summary}`);
-	const blocking = (report.findings ?? []).filter((f) => f.blocking).map((f) => f.text);
-	if (blocking.length) refuse(delivery, `${name} found: ${blocking.join("; ")}`);
+	if (stop) return refuse(delivery, `${step.name} stopped: ${stop.evidence}`);
+	takeCheckOutside(delivery, step, report);
 }
 
 /** An audit that did not finish is repeated once; after that it is incomplete. One whose stop got a ruling is no try. An end check's session changes nothing here. */

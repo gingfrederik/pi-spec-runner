@@ -615,6 +615,20 @@ test("the merger of the main branch gets that branch and git's conflict", () => 
 	assert.doesNotMatch(prompt + contract, /undefined|null|plan file/);
 });
 
+test("the merger after one that did not end well is told how that ended, and to look at the merge as it is", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	h.syncs = [{ conflict: "conflicts in a.txt" }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", { findings: [{ text: "the owner's\nexport is lost", category: "correctness", blocking: true }] });
+	h.integrate();
+	const { prompt } = launchOf(h, "main2-sync");
+	assert.ok(prompt.startsWith("Merge `main` into this branch with `git merge main`; never rebase.\nAn earlier session did this merge"), prompt);
+	assert.ok(prompt.includes("and it did not end well: main1-sync found: the owner's export is lost\n"), prompt);
+	assert.ok(prompt.includes("can be in this branch already, committed or not"), prompt);
+	assert.ok(prompt.endsWith("Then make `run_checks` green."), prompt);
+	assert.doesNotMatch(prompt, /undefined|null|by itself/);
+});
+
 test("the checker of a merge into the main branch judges the diff to that branch", () => {
 	const h = after(["p1-plan", "p1-execute", "p1-review1", "p1-check1", "audit1"], started(new Host({ plans: [draft("a")], prompts: ["look"] })));
 	h.syncs = [{ moved: true }];

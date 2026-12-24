@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
+import { openSync } from "../core/after.ts";
 import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
@@ -41,7 +42,7 @@ function usualText(run: RunState, dir: RunDir, work: Launch, lacks: Plan[]): Ste
 	if (work.kind === "audit") return auditText(run, dir, work);
 	if (work.kind === "check") return checkText(run, dir, work);
 	const { delivery } = stepOf(run, work.step)!;
-	if (delivery) return mainSyncText(run, delivery); // its only other kind of step
+	if (delivery) return mainSyncText(run, delivery, openSync(run)); // its only other kind of step
 	const plan = planOf(run, work.plan!);
 	switch (work.kind) {
 		case "plan": return planText(run, dir, plan);
@@ -166,11 +167,17 @@ function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
 	};
 }
 
-/** Git could not merge the main branch into the integration branch by itself. */
-function mainSyncText({ main_branch }: RunState, { conflict }: Delivery): StepText {
+/** Git could not merge the main branch into the integration branch by itself, or a session that did it before did not end well: `before`. */
+function mainSyncText({ main_branch }: RunState, { conflict }: Delivery, before: string | null): StepText {
+	const by_git = conflict === null ? "" : ` Git could not do it by itself: ${oneLine(conflict)}`;
+	const again = before === null
+		? ""
+		: `\nAn earlier session did this merge, and it did not end well: ${oneLine(before)}\nWhat it did can be in this branch already, ` +
+			"committed or not, and something can have repaired it since. So look at both sides and at the merge as it is now, and set right " +
+			"what is still wrong. Report it as a blocking finding only when you cannot.";
 	return {
 		role: `Merger for the merge into \`${main_branch}\`. ${MERGER} ${LIST_FILES}`,
-		prompt: `${mergeOrder(main_branch)} Git could not do it by itself: ${oneLine(conflict!)}\nNothing that \`${main_branch}\` has may be lost. ${RESOLVE}`,
+		prompt: `${mergeOrder(main_branch)}${by_git}${again}\nNothing that \`${main_branch}\` has may be lost. ${RESOLVE}`,
 	};
 }
 

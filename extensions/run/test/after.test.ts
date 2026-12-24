@@ -523,6 +523,32 @@ test("merge it: a sync session that is not done, or finds what must not merge, r
 	assert.deepEqual(h.report("main1-sync", blockers(0, 1)), ["sync_main", ...merging]);
 });
 
+for (const [how, report, said] of [
+	["found what must not merge", blockers(1), "main1-sync found: f0"],
+	["failed", { status: "failed", summary: "gone" }, "main1-sync failed: gone"],
+	["stopped", stopAt("stop when slow"), "main1-sync stopped: stop when slow: seen"],
+] as const)
+	test(`merge it: after a sync session that ${how}, the next order has another one look at that merge, also when git has nothing left to do`, () => {
+		const h = ended();
+		h.syncs = [{ conflict: "a.txt" }];
+		h.integrate();
+		h.report("main1-sync", report);
+		assert.equal(refusal(h), said);
+		h.feedBack(); // whether that has repaired it nobody knows
+		h.finish();
+		h.syncs = [{ moved: true }];
+		assert.deepEqual(h.integrate(), ["sync_main", "main2-sync"]);
+		assert.deepEqual(h.report("main2-sync", blockers(1)), ["write_report"]);
+		assert.equal(refusal(h), "main2-sync found: f0");
+
+		h.syncs = [{ moved: true }, { moved: true }];
+		h.red.main = ["test"];
+		h.integrate();
+		assert.deepEqual(h.report("main3-sync", blockers(0, 1)), ["sync_main", "verify main", "write_report"]);
+		assert.equal(refusal(h), "red: test");
+		assert.deepEqual(h.integrate(), ["sync_main", ...merging]); // the last session ended well
+	});
+
 test("merge it: a stop of its steps refuses it, and halts nothing", () => {
 	for (const in_spec of [true, false])
 		for (const [step, sync] of [["main1-sync", { conflict: "a.txt" }], ["main1-check1", { moved: true }]] as const) {

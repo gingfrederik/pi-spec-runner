@@ -1,9 +1,10 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
+import { badSync } from "./after.ts";
 import { isPrompt } from "./checks.ts";
 import { fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
 import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
-import type { Check, CheckResult, Choice, Delivery, Finding, Plan, RunState, Step, Time } from "./state.ts";
+import type { Check, CheckResult, Choice, Delivery, Filed, Finding, Plan, RunState, Step, Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
 export const LABELS = [
@@ -346,8 +347,8 @@ function findingLines(run: RunState, say: Say): string[] {
 		plan.findings.filter(open).map((f) => line(`${planName(plan, say)}, ${f.id}`, f, f.by, ` — ${answerOf(f, say)}`)),
 	);
 	// Two sessions of a check that did not finish can have found the same.
-	const found = (where: string, steps: Step[]) => {
-		const all = steps.flatMap(({ name, report }) => (report?.findings ?? []).map((f) => ({ ...f, by: name })));
+	const found = (where: string, steps: Step[], open: (f: Filed) => boolean = () => true) => {
+		const all = steps.flatMap(({ name, report }) => (report?.findings ?? []).filter(open).map((f) => ({ ...f, by: name })));
 		const same = (f: (typeof all)[number]) => all.filter((x) => x.blocking === f.blocking && oneLine(x.text) === oneLine(f.text));
 		return all.filter((f) => same(f)[0] === f).map((f) => line(where, f, [...new Set(same(f).map(({ by }) => by))].join(", ")));
 	};
@@ -356,7 +357,10 @@ function findingLines(run: RunState, say: Say): string[] {
 		if ((at !== "end" && at !== "main") || !sessions.length) return [];
 		return found(`${say("Check")} \`${name}\`, ${at === "end" ? say("at the end") : lastMergeOf(run, name, say)}`, sessions);
 	});
-	const synced = run.deliveries.flatMap((d) => d.steps.filter((s) => s.kind === "sync").flatMap((step) => found(mergeOf(run, d, say), [step])));
+	// What must not merge refused that merge, and the next session that ended well has settled it.
+	const syncs = run.deliveries.flatMap((d) => d.steps.filter((s) => s.kind === "sync" && s.report).map((step) => ({ d, step })));
+	const settled = syncs.findLastIndex(({ step }) => badSync(step) === null);
+	const synced = syncs.flatMap(({ d, step }, i) => found(mergeOf(run, d, say), [step], (f) => i > settled || !f.blocking));
 	return [...filed, ...checked, ...synced];
 }
 

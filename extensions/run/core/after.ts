@@ -9,9 +9,9 @@
 import { pathProblems } from "./answers.ts";
 import { promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
-import { addPlan, haltAt, inTail, lastEndStep, skipDependents } from "./plans.ts";
+import { addPlan, haltAt, inTail, lastEndStep, skipDependents, stopOf } from "./plans.ts";
 import type { Work } from "./protocol.ts";
-import type { Delivery, Plan, RunState, Time } from "./state.ts";
+import type { Delivery, Plan, RunState, Step, Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
 
 export type Order = { do: "rule"; ruling: string } | { do: "feedback"; scope: string; paths: string[] } | { do: "integrate" };
@@ -105,6 +105,26 @@ export function openDelivery(state: RunState): Delivery | null {
 	return last && !last.result ? last : null;
 }
 
+/** How a session that merged the main branch ended, when that was not well. Null: it is done, and found nothing that must not merge. */
+export function badSync(step: Step): string | null {
+	const { name, report } = step;
+	const stop = stopOf(step);
+	if (stop) return `${name} stopped: ${stop.evidence}`;
+	const { status, summary, findings = [] } = report!;
+	if (status !== "done") return `${name} ${status}: ${summary}`;
+	const blocking = findings.filter((f) => f.blocking).map((f) => f.text);
+	return blocking.length ? `${name} found: ${blocking.join("; ")}` : null;
+}
+
+/**
+ * The same for the last such session of the run. Its merge can be in the integration branch: then git has nothing left to do,
+ * and no check needs to see what is wrong with it. So the next order has a session look at it, whatever was done since.
+ */
+export function openSync({ deliveries }: RunState): string | null {
+	const last = deliveries.flatMap((d) => d.steps).findLast((s) => s.kind === "sync" && s.report);
+	return last ? badSync(last) : null;
+}
+
 /** The next work of the open delivery. */
 export function deliveryWork(state: RunState): Work | null {
 	const delivery = openDelivery(state);
@@ -112,7 +132,10 @@ export function deliveryWork(state: RunState): Work | null {
 	const { d, moved, conflict, steps, checks } = delivery;
 	const session = sessionDue(`main${d}`, d, delivery);
 	if (session) return session;
-	if (moved === null) return conflict !== null && !steps.length ? launchOutside(d, `main${d}-sync`, "sync") : { do: "sync_main" };
+	// Git goes first: it also ends what an earlier session left unfinished.
+	const needs_session = conflict !== null || (moved !== null && openSync(state) !== null);
+	if (needs_session && !steps.length) return launchOutside(d, `main${d}-sync`, "sync");
+	if (moved === null) return { do: "sync_main" };
 	if (!checks) return { do: "verify", plan: "main" };
 	return verdict(state, checks).green ? { do: "merge_main" } : null;
 }

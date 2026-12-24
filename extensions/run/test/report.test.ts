@@ -592,6 +592,22 @@ test("what a merge that was refused before had found says so once more was order
 	]);
 });
 
+test("what a sync session found that must not merge is settled by the next one that ends well", () => {
+	const h = endedPrompts({});
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", blockers(1, 1));
+	const found = () => section(report(h), "Findings not fixed").trim().split("\n").slice(2);
+	assert.deepEqual(found(), [
+		"- at the merge into `main` (blocking, filed by main1-sync): f0",
+		"- at the merge into `main` (not blocking, filed by main1-sync): f1",
+	]);
+	h.integrate();
+	h.report("main2-sync");
+	assert.ok("commit" in h.state.deliveries[1].result!);
+	assert.deepEqual(found(), ["- at an earlier, refused merge into `main` (not blocking, filed by main1-sync): f1"]);
+});
+
 test("what stayed of a merged plan is said until the clean-up after the merge into the main branch, which tries again", () => {
 	const there = "the branch of plan 1 is still there: locked";
 	for (const stayed of [[there], []]) {
