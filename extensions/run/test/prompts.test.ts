@@ -4,11 +4,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { planOf } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
-import type { CheckResult, Plan } from "../core/state.ts";
-import { findingsFile, findingsText, stepLaunch, stepText } from "../host/prompts.ts";
+import type { CheckResult } from "../core/state.ts";
+import { findingsFile, findingsText, type FromGit, stepLaunch, stepText } from "../host/prompts.ts";
 import { runDir } from "../io/dir.ts";
 import { roleEnv } from "../role.ts";
-import { blockers, draft, Host } from "./host.ts";
+import { blockers, draft, Host, stopAt } from "./host.ts";
 import { makeTmp, write } from "./repo.ts";
 
 const dir = runDir("/runs/demo");
@@ -20,8 +20,8 @@ function workOf(h: Host, step: string): Launch {
 	return work;
 }
 
-const launchOf = (h: Host, step: string, lacks?: Plan[]) => stepLaunch(h.state, dir, workOf(h, step), { first: true, why: "", lacks });
-const textOf = (h: Host, step: string, lacks?: Plan[]) => stepText(h.state, dir, workOf(h, step), lacks);
+const launchOf = (h: Host, step: string, x?: FromGit) => stepLaunch(h.state, dir, workOf(h, step), { first: true, why: "", ...x });
+const textOf = (h: Host, step: string, x?: FromGit) => stepText(h.state, dir, workOf(h, step), x);
 
 function started(h = new Host({ plans: [draft("a")] })): Host {
 	h.go();
@@ -77,6 +77,21 @@ test("every kind of step is launched with a filled contract and prompt, in its w
 	}
 });
 
+test("a step's contract names the checks that the run does in sessions of their own", () => {
+	const h = started(new Host({ plans: [draft("a")], prompts: ["look"], endPrompts: ["call"] }));
+	const { contract } = launchOf(h, "p1-plan");
+	const line = "of a clean worktree. The run itself does these other checks, each in a session of its own, so they are nobody else's work: look (AGENTS.md), call (AGENTS.md).\n";
+	assert.ok(contract.includes(line), contract);
+	assert.ok(launchOf(started(), "p1-plan").contract.includes("of a clean worktree.\n"));
+});
+
+test("the contract of a session that does a check does not call that check the work of others", () => {
+	const both = after(["p1-plan", "p1-execute", "p1-review1"], started(new Host({ plans: [draft("a")], prompts: ["look"], endPrompts: ["call"] })));
+	assert.ok(launchOf(both, "p1-check1").contract.includes("so they are nobody else's work: call (AGENTS.md).\n"));
+	const one = after(["p1-plan", "p1-execute", "p1-review1"], started(new Host({ plans: [draft("a")], prompts: ["look"] })));
+	assert.ok(launchOf(one, "p1-check1").contract.includes("of a clean worktree.\n"));
+});
+
 test("every step's contract holds the rules of a step, and stays short", () => {
 	const { contract } = launchOf(started(), "p1-plan");
 	const rules = [
@@ -84,14 +99,15 @@ test("every step's contract holds the rules of a step, and stays short", () => {
 		"status `stop`", "`blocked`", "`manual_checks`",
 	];
 	for (const rule of rules) assert.ok(contract.includes(rule), rule);
-	const whose =
-		"The scope, what is carried over, the plan and the orchestrator's answers are the run's own words: never report them as a decision of the " +
-		"owner or a rule of the spec.";
-	assert.ok(contract.includes(whose), contract);
+	assert.doesNotMatch(contract, /own words/);
 	const left =
 		"`manual_checks` is what is left for the owner after the whole run, also a review that the spec keeps for the owner. What the run does " +
-		"itself is never in it: its own reviews, its merges, the other plans, the check of a stop point.";
+		"itself is never in it: its own reviews, all these checks, its merges, the other plans, the check of a stop point.";
 	assert.ok(contract.includes(left), contract);
+	const findings =
+		"**Findings.** Something broken, or much worse than before, that you see and do not fix goes into `findings` where `report_step` has " +
+		"that field. `blocking`: a correctness problem, or a failed requirement of the spec or the plan. A blocking one holds the merge.";
+	assert.ok(contract.includes(findings), contract);
 	assert.ok(contract.trimEnd().split("\n").length <= 30, contract);
 });
 
@@ -120,6 +136,23 @@ test("the planner of a gap plan is sent to the audit's file", () => {
 	);
 });
 
+test("the planner is told of the checks that are red before its plan begins, with their logs", (t) => {
+	const log = path.join(makeTmp(t), "test.log");
+	write(path.dirname(log), { "test.log": "1 of 9 fails\n" });
+	const h = new Host({ plans: [draft("a")], checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.finish();
+	const results = h.results.bind(h);
+	h.red["p2 start"] = ["test", "lint"]; // the second one was red before the run, too, for the same reason
+	h.results = (key) => results(key).map((r) => ({ ...r, log }));
+	h.feedBack("Make it blue.");
+	const { prompt } = launchOf(h, "p2-plan");
+	const told =
+		"Red already, before this plan begins, and it cannot merge like that. So plan their repair too, without weakening tests:\n" +
+		`Verification fails: test\nLog: ${log}\n\`\`\`\n1 of 9 fails\n\`\`\``;
+	assert.ok(prompt.endsWith(`this wins.\n${told}`), prompt);
+	assert.ok(!launchOf(started(), "p1-plan").prompt.includes("Red already"));
+});
+
 test("the executor gets the plan file and the skill its planner recommended", () => {
 	const h = started();
 	h.report("p1-plan", { recommended_executor: "subagent-driven-development" });
@@ -137,53 +170,210 @@ test("the merger is told of exactly the plans its branch lacks", () => {
 	after(["p2-plan", "p2-execute", "p2-review1", "p3-plan"], h);
 	h.facts.behind = [3];
 	h.report("p3-execute");
-	const { prompt } = launchOf(h, "p3-sync", [h.plan(1)]);
+	const { prompt } = launchOf(h, "p3-sync", { lacks: [h.plan(1)] });
 	assert.ok(prompt.startsWith("Merge `demo` into this branch with `git merge demo`; never rebase."), prompt);
 	assert.ok(prompt.includes("these plans merged:\n- plan 1 `a`: added the parser\nResolve each conflict"), prompt);
 	assert.doesNotMatch(prompt, /plan 2/);
 	assert.ok(prompt.endsWith("Then make `run_checks` green."), prompt);
 	assert.match(textOf(h, "p3-sync").role, /do not copy it in\. List the conflicted files under `notes`\./);
 	// The integration branch can also move by a commit that is no plan's.
-	assert.doesNotMatch(launchOf(h, "p3-sync", []).prompt, /these plans merged/);
+	assert.doesNotMatch(launchOf(h, "p3-sync", { lacks: [] }).prompt, /these plans merged/);
 });
 
-test("a later review round lists what was found before and what was answered", () => {
+test("the merger is told what a repeated execution did, not the one that stopped", () => {
+	const h = after(["p1-plan"], started(new Host({ plans: [draft("a"), draft("b")] })));
+	h.report("p1-execute", { ...stopAt("x"), summary: "half of it" });
+	h.rule();
+	h.report("p1-execute-2", { summary: "all of it" });
+	after(["p1-review1", "p2-plan"], h);
+	h.facts.behind = [2];
+	h.report("p2-execute");
+	assert.match(launchOf(h, "p2-sync", { lacks: [h.plan(1)] }).prompt, /- plan 1 `a`: all of it\n/);
+});
+
+const ON_FILE = "These are on file: do not report one again under `findings`, also not one that you reject or defer.";
+const LISTED = "The findings listed in the prompt are on file: do not report one again under `findings`, also not one that does not hold.";
+const answer = (id: string, result: "fixed" | "rejected" | "deferred", detail: string) => ({ id, result, detail });
+
+test("round 2 confirms the answered findings and reviews only what is new", () => {
 	const h = after(["p1-plan", "p1-execute"]);
-	assert.doesNotMatch(launchOf(h, "p1-review1").prompt, /Earlier rounds/);
 	assert.equal(launchOf(h, "p1-review1").prompt, "/skill:code-review high");
-	h.report("p1-review1", blockers(1, 3));
+	const first = textOf(h, "p1-review1").role;
+	assert.match(first, /The review scope is `git diff @\{upstream\}\.\.\.HEAD`/);
+	assert.doesNotMatch(first, /rechecked|To confirm|on file/);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1, 3) });
 	h.report("p1-fix1", {
-		answers: [
-			{ id: "F1", result: "fixed", detail: "abc1234" },
-			{ id: "F2", result: "rejected", detail: "it is\nintended" },
-			{ id: "F3", result: "deferred", detail: "cosmetic" },
-		],
+		commits: ["def5678"],
+		answers: [answer("F1", "fixed", "def5678"), answer("F2", "rejected", "it is\nintended"), answer("F3", "deferred", "cosmetic")],
 	});
 	assert.equal(
 		launchOf(h, "p1-review2").prompt,
 		[
-			"/skill:code-review high",
-			"Earlier rounds:",
-			"F1 — f0 — fixed: abc1234",
-			"F2 — f1 — rejected: it is intended",
-			"F3 — f2 — deferred: cosmetic",
-			"F4 — f3 — not answered",
+			"/skill:code-review high abc1234..HEAD",
+			"To confirm:",
+			"- F1 (blocking) — f0 — fixed: def5678",
+			"- F2 (not blocking) — f1 — rejected: it is intended",
+			"Known, not to be reported again:",
+			"- F3 (not blocking) — f2 — deferred: cosmetic",
+			"- F4 (not blocking) — f3 — not answered",
 		].join("\n"),
 	);
 	const { role } = textOf(h, "p1-review2");
-	assert.ok(role.startsWith("Reviewer, round `2`, for plan `1`."), role);
-	assert.match(role, /The review scope is `git diff @\{upstream\}\.\.\.HEAD`/);
+	assert.ok(role.startsWith("Reviewer, round `2`, for plan `1`. Look for new problems only in `git diff abc1234..HEAD`."), role);
+	assert.doesNotMatch(role, /upstream/);
+	assert.ok(role.includes("in the code as it is now"), role);
+	assert.ok(role.includes("under `rechecked` with its `id`, `holds` and `why`"), role);
+	assert.ok(role.includes("`holds` is true when it is fixed, or when the reason of its rejection is right."), role);
+	assert.equal(role.split(LISTED).length, 2, role); // once
+	assert.ok(role.includes("Report every new finding with `report_step`."), role);
 	assert.ok(role.includes("spec at `/runs/demo/spec.md` or of the plan `/plans/p1-plan.md`"), role);
 });
 
-test("the fixer reads the review's findings, each with its id, category and whether it blocks", () => {
+test("round 1 is told what earlier steps have filed", () => {
+	const h = after(["p1-plan"]);
+	h.report("p1-execute", blockers(1));
+	assert.equal(
+		launchOf(h, "p1-review1").prompt,
+		"/skill:code-review high\nKnown, not to be reported again:\n- F1 (blocking) — f0 — not answered",
+	);
+	assert.ok(textOf(h, "p1-review1").role.includes(LISTED));
+});
+
+test("a round that lists only known findings is told that they are on file", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(0, 1) });
+	h.report("p1-fix1", { commits: ["def5678"], answers: [answer("F1", "deferred", "cosmetic")], ...blockers(1) });
+	assert.equal(
+		launchOf(h, "p1-review2").prompt,
+		[
+			"/skill:code-review high abc1234..HEAD",
+			"Known, not to be reported again:",
+			"- F1 (not blocking) — f0 — deferred: cosmetic",
+			"- F2 (blocking) — f0 — not answered",
+		].join("\n"),
+	);
+	const { role } = textOf(h, "p1-review2");
+	assert.ok(role.includes(LISTED), role);
+	assert.doesNotMatch(role, /rechecked/);
+});
+
+test("a round after a late sync looks at the whole branch: since the last round it also got commits that are not the plan's", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.facts.behind = [1];
+	h.report("p1-review1", { head: "abc1234" });
+	h.facts.behind = [];
+	h.report("p1-sync"); // names no commit
+	assert.equal(launchOf(h, "p1-review2").prompt, "/skill:code-review high");
+	assert.ok(textOf(h, "p1-review2").role.includes("The review scope is `git diff @{upstream}...HEAD`."));
+	h.report("p1-review2", { head: "def5678", ...blockers(1) });
+	h.report("p1-fix2", { commits: ["abc9999"] });
+	assert.ok(launchOf(h, "p1-review3").prompt.startsWith("/skill:code-review high def5678..HEAD\n"));
+});
+
+test("a round after which nothing was committed only confirms", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1, 1) });
+	h.report("p1-fix1", { answers: [answer("F1", "rejected", "no"), answer("F2", "rejected", "no")] });
+	assert.equal(
+		launchOf(h, "p1-review2", { head: "abc1234" }).prompt,
+		[
+			"Nothing has changed since the last round. Only confirm these findings.",
+			"To confirm:",
+			"- F1 (blocking) — f0 — rejected: no",
+			"- F2 (not blocking) — f1 — rejected: no",
+		].join("\n"),
+	);
+	const { role } = textOf(h, "p1-review2", { head: "abc1234" });
+	assert.ok(role.includes("Nothing has changed since the last round: do not look for new problems."), role);
+	assert.doesNotMatch(role, /git diff/);
+});
+
+test("a round with nothing new and nothing to confirm says so", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1", { head: "abc1234" });
+	h.report("p1-redfix", blockers(1));
+	assert.equal(
+		launchOf(h, "p1-review2", { head: "abc1234" }).prompt,
+		[
+			"Nothing has changed since the last round, and there is nothing to confirm: report `findings: []`.",
+			"Known, not to be reported again:",
+			"- F1 (blocking) — f0 — not answered",
+		].join("\n"),
+	);
+});
+
+test("commits that no report names are new: git tells it, not the steps", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1", { head: "abc1234" });
+	h.report("p1-redfix", blockers(1)); // and its repair is not under `commits`
+	const { prompt, contract } = launchOf(h, "p1-review2", { head: "def5678" });
+	assert.equal(prompt, "/skill:code-review high abc1234..HEAD\nKnown, not to be reported again:\n- F1 (blocking) — f0 — not answered");
+	assert.ok(contract.includes("Look for new problems only in `git diff abc1234..HEAD`."), contract);
+});
+
+test("a commit from before the last round is not new, and what a recheck accepted is not confirmed again", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(1, 1) });
+	h.report("p1-fix1", { commits: ["def5678"], answers: [answer("F1", "fixed", "def5678"), answer("F2", "rejected", "no")] });
+	h.report("p1-review2", { head: "def5678", ...blockers(1) });
+	h.report("p1-fix2", { answers: [answer("F3", "rejected", "never")] });
+	// F1 is confirmed as fixed, so it is not listed at all.
+	assert.equal(
+		launchOf(h, "p1-review3", { head: "def5678" }).prompt,
+		[
+			"Nothing has changed since the last round. Only confirm these findings.",
+			"To confirm:",
+			"- F3 (blocking) — f0 — rejected: never",
+			"Known, not to be reported again:",
+			"- F2 (not blocking) — f1 — rejected: no",
+		].join("\n"),
+	);
+});
+
+test("the fixer reads the open findings, each with its id, category, whether it blocks and who filed it", () => {
+	const h = after(["p1-plan"]);
+	h.report("p1-execute", blockers(1));
+	h.report("p1-review1", blockers(0, 1));
+	assert.equal(findingsFile(dir, "p1-fix1"), path.join("/runs/demo/steps/p1-fix1/findings.md"));
+	assert.equal(launchOf(h, "p1-fix1").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-fix1")}`);
+	const { role } = textOf(h, "p1-fix1");
+	assert.ok(role.includes("Answer every finding under `answers` by its `id`"), role);
+	assert.ok(role.includes(ON_FILE), role);
+	assert.equal(
+		findingsText(h.plan(1)),
+		"# Open findings of plan 1\n\n" +
+			"## F1\ncategory: correctness\nblocking: true\nfiled by: p1-execute\n\nf0\n\n" +
+			"## F2\ncategory: correctness\nblocking: false\nfiled by: p1-review1\n\nf0\n",
+	);
+});
+
+test("a reopened finding says why", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.report("p1-review1", blockers(1, 1));
-	assert.equal(findingsFile(dir, "p1-review1"), path.join("/runs/demo/steps/p1-review1/findings.md"));
-	assert.equal(launchOf(h, "p1-fix1").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-review1")}`);
-	const text = findingsText(h.plan(1), "p1-review1");
-	assert.match(text, /## F1\ncategory: correctness\nblocking: true\n\nf0\n/);
-	assert.match(text, /## F2\ncategory: correctness\nblocking: false\n\nf1\n/);
+	h.report("p1-fix1");
+	h.report("p1-review2", { rechecked: [{ id: "F1", holds: false, why: "it still\nfails" }, { id: "F2", holds: true, why: "" }] });
+	assert.equal(launchOf(h, "p1-fix2").prompt, `/skill:receiving-code-review ${findingsFile(dir, "p1-fix2")}`);
+	assert.equal(
+		findingsText(h.plan(1)),
+		"# Open findings of plan 1\n\n## F1\ncategory: correctness\nblocking: true\nfiled by: p1-review1\n" +
+			"not accepted by p1-review2: it still fails\n\nf0\n",
+	);
+});
+
+test("a redfix is told of findings only when one is open", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1", blockers(0, 1));
+	h.report("p1-fix1", blockers(0, 1));
+	const { role, prompt } = textOf(h, "p1-redfix");
+	assert.ok(role.includes(`\`${findingsFile(dir, "p1-redfix")}\` lists the open findings.`), role);
+	assert.ok(role.includes("Answer every finding under `answers` by its `id`"), role);
+	assert.ok(role.includes(ON_FILE), role);
+	assert.match(prompt, /^\/skill:systematic-debugging Verification fails: test\n/);
+	const plain = textOf(atRedfix(), "p1-redfix");
+	assert.doesNotMatch(plain.role + plain.prompt, /finding|answers/);
 });
 
 test("the fixer of a red check gets each failing command with its log, fenced", (t) => {
@@ -207,13 +397,102 @@ test("the fixer of a red check gets each failing command with its log, fenced", 
 	);
 });
 
+test("a redfix for a prompt check that could not be done gets the check's name and the log", (t) => {
+	const log = path.join(makeTmp(t), "error.log");
+	write(path.dirname(log), { "error.log": "the checks could not be done: no lane\n" });
+	const h = new Host({ plans: [draft("a")], checks: [], prompts: ["look"] });
+	const work = h.work.bind(h);
+	h.work = (w) => {
+		if (w.do !== "verify" || !("stage" in w) || w.stage === "start") return work(w);
+		const result = { check: "look", ok: false, timed_out: false, log, limit_min: null };
+		h.send({ type: "checked", plan: w.plan, results: [result], prompts: ["look"] });
+	};
+	after(["p1-plan", "p1-execute", "p1-review1"], started(h));
+	assert.equal(
+		launchOf(h, "p1-redfix").prompt,
+		`/skill:systematic-debugging Verification fails: look\nLog: ${log}\n\`\`\`\nthe checks could not be done: no lane\n\`\`\``,
+	);
+});
+
+/** A run whose plan is at its check `look`, which the repo wants before the merge or at the end. */
+const atCheck = (where: "prompts" | "endPrompts") =>
+	after(["p1-plan", "p1-execute", "p1-review1", ...(where === "endPrompts" ? ["audit1"] : [])], started(new Host({ plans: [draft("a")], checks: [], [where]: ["look"] })));
+
+/** The same run with another text for its check. */
+function asking(h: Host, prompt: string): Host {
+	const setup = h.state.setup!;
+	h.state = { ...h.state, setup: { ...setup, checks: setup.checks.map((check) => ({ ...check, prompt })) } };
+	return h;
+}
+
+const AS_ASKED = "The prompt is a check that the repo asks for: do what it says and nothing more.";
+
+test("a check's prompt is the repo's own", () => {
+	const h = atCheck("prompts");
+	const launch = launchOf(h, "p1-check1");
+	assert.deepEqual([launch.prompt, launch.cwd, launch.lane], ["/skill:look", h.plan(1).worktree, h.plan(1).lane]);
+	const { role } = textOf(h, "p1-check1");
+	assert.ok(role.startsWith("Checker for plan `1`. You wrote none of this code: edit nothing. The change is `git diff @{upstream}...HEAD`."), role);
+	assert.ok(role.includes(AS_ASKED), role);
+	assert.ok(
+		role.includes("`blocking` is true when by the check's own words the work must not merge like this, or for a correctness problem or a failed requirement."),
+		role,
+	);
+	const unchecked = "What the prompt asks for and you cannot check goes into `not_checked`, and nothing else does. It is no reason to report `failed`.";
+	assert.ok(role.includes(unchecked), role);
+	assert.ok(role.includes("under `findings`, [] for nothing"), role);
+	assert.ok(role.includes(`in \`${dir.step("p1-check1").evidence}\` and name them under \`evidence\``), role);
+	assert.ok(launch.contract.includes(role), launch.contract);
+
+	const end = atCheck("endPrompts");
+	const last = launchOf(end, "end1-check1");
+	assert.deepEqual([last.prompt, last.cwd, last.lane], ["/skill:look", end.state.integration_worktree, 0]);
+	const ending = textOf(end, "end1-check1").role;
+	// The integration branch has no upstream. After a refused merge it can have the owner's commits: they are not this run's change.
+	assert.ok(ending.startsWith("Checker for the finished run. You wrote none of this code: edit nothing. The change is `git diff main...HEAD`."), ending);
+	assert.ok(ending.includes(dir.step("end1-check1").evidence), ending);
+});
+
+test("a check's prompt reaches Pi as the repo wrote it, and its skill is expanded", () => {
+	const sent = (prompt: string) => launchOf(asking(atCheck("prompts"), prompt), "p1-check1").prompt;
+	// Pi takes the skill's name up to a space or the end, not up to a new line or a tab.
+	assert.equal(sent("/skill:look\nmore words"), "/skill:look more words");
+	assert.equal(sent("/skill:look\t\n\nmore\nwords"), "/skill:look more\nwords");
+	assert.equal(sent("/skill:look the app\nand more"), "/skill:look the app\nand more");
+	assert.equal(sent("Open the app.\nThen /skill:look."), "Open the app.\nThen /skill:look.");
+	// The prompt is an argument of pi: with one of these first it would be read as an option or a file.
+	assert.equal(sent("- open the app"), " - open the app");
+	assert.equal(sent("@docs/check.md says how"), " @docs/check.md says how");
+});
+
+test("a redfix gets red commands and the findings of red checks", () => {
+	const h = started(new Host({ plans: [draft("a")], prompts: ["look"] }));
+	h.red["p1 merge"] = ["test"];
+	after(["p1-plan", "p1-execute", "p1-review1"], h);
+	h.report("p1-check1", blockers(1));
+	const { role } = textOf(h, "p1-redfix");
+	const file = findingsFile(dir, "p1-redfix");
+	assert.equal(
+		launchOf(h, "p1-redfix").prompt,
+		`/skill:systematic-debugging Verification fails: test\nLog: p1 merge.log\n\`\`\`\n\n\`\`\`\nVerification fails: look\nWhat it found: ${file}`,
+	);
+	assert.ok(role.startsWith("Fixer for plan `1` after a red verification. Make every listed check pass without weakening tests."), role);
+	assert.ok(role.includes("`run_checks` cannot run a check that is a prompt: the run does it again after you."), role);
+	assert.ok(role.includes(`\`${file}\` lists the open findings.`), role);
+	const plain = textOf(atRedfix(), "p1-redfix").role;
+	assert.ok(plain.endsWith("Make every listed check pass without weakening tests."), plain);
+});
+
 test("the auditor is told to leave out the blocked and skipped plans, when there are some", () => {
 	const h = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c")] }));
 	h.report("p1-plan", { status: "blocked" });
 	after(["p3-plan", "p3-execute", "p3-review1"], h);
 	const { prompt } = launchOf(h, "audit1");
 	assert.ok(prompt.startsWith("Audit the spec `/runs/demo/spec.md` against `git diff main...HEAD` on this branch"), prompt);
-	assert.ok(prompt.includes("Leave out requirements of these blocked or skipped plans: plan 1 `a`, plan 2 `b`. "), prompt);
+	const left_out =
+		"Leave out what belongs to these blocked or skipped plans, in the spec and in the notes: plan 1 `a`, plan 2 `b`. None of it is a " +
+		"gap: do not list it under `gaps`, not even as out of scope. Do audit what these later plans had to do";
+	assert.ok(prompt.includes(left_out), prompt);
 	assert.ok(prompt.endsWith("Write `/runs/demo/steps/audit1/audit.md`."), prompt);
 	assert.ok(prompt.includes("`manual_checks`"), prompt);
 	assert.equal(
@@ -221,8 +500,149 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 		"Auditor, round `1`. Read only. Report each gap in one line under `gaps`, and the file as `audit_file`. Its file lies outside " +
 			"the worktree: write it there, and nothing in the worktree.",
 	);
+	assert.ok(prompt.includes("\n- plan 3 `c`: c\nWrite "), prompt);
+	const alone = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] }));
+	alone.report("p1-plan", { status: "blocked" });
+	assert.doesNotMatch(launchOf(alone, "audit1").prompt, /later plans/);
 	const merged = after(["p1-plan", "p1-execute", "p1-review1"]);
-	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out/);
+	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out|later plans/);
+	merged.finish();
+	merged.feedBack();
+	after(["p2-plan", "p2-execute", "p2-review1"], merged);
+	assert.doesNotMatch(launchOf(merged, "audit2").prompt, /Leave out|later plans/); // nothing is left out
+});
+
+test("the auditor is told to audit what a later plan took over from a blocked one", () => {
+	const h = started(new Host({ plans: [draft("a"), draft("b")] }));
+	h.report("p1-plan", { status: "blocked" });
+	after(["p2-plan", "p2-execute", "p2-review1"], h);
+	h.finish();
+	h.feedBack("do the work of plan 1,\nwithout the token");
+	after(["p3-plan", "p3-execute", "p3-review1"], h);
+	const { prompt } = launchOf(h, "audit2");
+	assert.ok(prompt.includes("in the spec and in the notes: plan 1 `a`. None of it is a gap"), prompt);
+	const taken =
+		"not even as out of scope. Do audit what these later plans had to do, also where it is work of a plan that you leave out. What is " +
+		"missing of it is a gap. Where two of them differ, the later one counts:\n- plan 2 `b`: b\n" +
+		"- plan 3 `feedback-1`: do the work of plan 1, without the token\nWrite `/runs/demo/steps/audit2/audit.md`.";
+	assert.ok(prompt.endsWith(taken), prompt);
+});
+
+test("the auditor is told to audit what a plan of the split took over from a blocked one before it started", () => {
+	const h = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c"), draft("d", { depends_on: [3] })] }));
+	h.report("p1-plan", { status: "blocked" });
+	h.send({ type: "noted", notes: [], changes: [{ n: 4, carry: ["the tests of plan 1"], scope: "the work of plan 1" }], choices: [] });
+	after(["p3-plan", "p3-execute", "p3-review1", "p4-plan", "p4-execute", "p4-review1"], h);
+	const { prompt } = launchOf(h, "audit1");
+	assert.ok(prompt.includes("\n- plan 3 `c`: c\n- plan 4 `d`: the work of plan 1; carried over from earlier plans: the tests of plan 1\nWrite "), prompt);
+});
+
+test("the auditor is told that the owner's notes win, when there are some", () => {
+	const audit = (h: Host) => launchOf(after(["p1-plan", "p1-execute", "p1-review1"], h), "audit1");
+	const text = "The owner's notes in your contract win over the spec. Audit them too.";
+	assert.ok(!audit(started()).prompt.includes(text));
+	const h = started();
+	h.send({ type: "noted", notes: ["Use blue."], changes: [], choices: [] });
+	assert.ok(audit(h).prompt.includes(text));
+});
+
+/** What a step is told after its usual prompt when the owner ruled on the step before it. */
+const ruled = (step: string, saw: string) => `\n\n${ruling(step, saw)}`;
+const ruling = (step: string, saw: string) => `The step before you, \`${step}\`, stopped: ${saw}\nThe owner ruled on that: up to 300 dollars\nis fine\nGo on from what is already done.`;
+const RULING = "up to 300 dollars\nis fine";
+
+test("the step after one with a ruling gets the stop and the ruling, and the ones after it do not", () => {
+	const h = after(["p1-plan"]);
+	h.report("p1-execute", stopAt("the price is over 200 dollars"));
+	h.rule(RULING);
+	const saw = "“the price is over 200 dollars”. the price is over 200 dollars: seen";
+	assert.equal(launchOf(h, "p1-execute-2").prompt, `/skill:executing-plans /plans/p1-plan.md${ruled("p1-execute", saw)}`);
+	h.report("p1-execute-2");
+	assert.equal(launchOf(h, "p1-review1").prompt, "/skill:code-review high");
+});
+
+test("a review, a check and an audit that are done again get the ruling too", () => {
+	const review = after(["p1-plan", "p1-execute"]);
+	review.report("p1-review1", stopAt("the price"));
+	review.rule(RULING);
+	assert.ok(launchOf(review, "p1-review1-2").prompt.endsWith(ruled("p1-review1", "“the price”. the price: seen")));
+
+	for (const [asked, sent] of [
+		["/skill:look", "/skill:look "], // Pi takes the skill's name up to a space: no line break may follow it
+		["/skill:look\n", "/skill:look "],
+		["/skill:look\nthe app", "/skill:look the app\n\n"],
+		["Open the app.", "Open the app.\n\n"],
+		["- open the app", " - open the app\n\n"],
+	]) {
+		const check = asking(atCheck("prompts"), asked);
+		check.report("p1-check1", stopAt("the price"));
+		check.rule(RULING);
+		assert.equal(launchOf(check, "p1-check2").prompt, `${sent}${ruling("p1-check1", "“the price”. the price: seen")}`);
+	}
+
+	const audit = after(["p1-plan", "p1-execute", "p1-review1"]);
+	audit.report("audit1", stopAt("the price"));
+	audit.rule(RULING);
+	assert.ok(launchOf(audit, "audit1-2").prompt.endsWith(ruled("audit1", "“the price”. the price: seen")));
+});
+
+test("a stop without words is told by its summary", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.answer = (d) => (d.kind === "stop_check" ? { kind: "stop_check", met: true, evidence: "it is" } : h.answerDefault(d));
+	started(h).report("p1-plan", { status: "stop", summary: "too expensive" });
+	h.rule(RULING);
+	assert.ok(launchOf(h, "p1-plan-2").prompt.endsWith(ruled("p1-plan", "too expensive")), launchOf(h, "p1-plan-2").prompt);
+});
+
+test("the planner of feedback is told that the owner asked for it, and that it wins", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	const told = "The owner asked for this after the report. Where the spec says otherwise, this wins.";
+	h.feedBack("Make it blue.");
+	assert.equal(launchOf(h, "p2-plan").prompt, `/skill:writing-plans /runs/demo/spec.md\nScope of this plan: Make it blue.\n${told}`);
+	assert.ok(!launchOf(started(), "p1-plan").prompt.includes(told));
+});
+
+test("the merger of the main branch gets that branch and git's conflict", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	h.syncs = [{ conflict: "main does not merge into demo: conflicts in a.txt" }];
+	h.integrate();
+	const { prompt, contract, cwd } = launchOf(h, "main1-sync");
+	assert.equal(cwd, h.state.integration_worktree);
+	assert.ok(prompt.startsWith("Merge `main` into this branch with `git merge main`; never rebase."), prompt);
+	assert.ok(prompt.includes("main does not merge into demo: conflicts in a.txt"), prompt);
+	assert.ok(prompt.includes("Nothing that `main` has may be lost."), prompt);
+	assert.ok(prompt.endsWith("Then make `run_checks` green."), prompt);
+	assert.ok(contract.includes("Merger for the merge into `main`. Never weaken or delete a test"), contract);
+	assert.doesNotMatch(prompt + contract, /undefined|null|plan file/);
+});
+
+test("the merger after one that did not end well is told how that ended, and to look at the merge as it is", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	h.syncs = [{ conflict: "conflicts in a.txt" }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", { findings: [{ text: "the owner's\nexport is lost", category: "correctness", blocking: true }] });
+	h.integrate();
+	const { prompt } = launchOf(h, "main2-sync");
+	assert.ok(prompt.startsWith("Merge `main` into this branch with `git merge main`; never rebase.\nAn earlier session did this merge"), prompt);
+	assert.ok(prompt.includes("and it did not end well: main1-sync found: the owner's export is lost\n"), prompt);
+	assert.ok(prompt.includes("can be in this branch already, committed or not"), prompt);
+	assert.ok(prompt.endsWith("Then make `run_checks` green."), prompt);
+	assert.doesNotMatch(prompt, /undefined|null|by itself/);
+});
+
+test("the checker of a merge into the main branch judges the diff to that branch", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "p1-check1", "audit1"], started(new Host({ plans: [draft("a")], prompts: ["look"] })));
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	const { role, prompt } = textOf(h, "main1-check1");
+	assert.equal(prompt, "/skill:look");
+	assert.ok(role.startsWith("Checker for the merge into `main`. You wrote none of this code: edit nothing. The change is `git diff main...HEAD`."), role);
+});
+
+test("a stop point that the owner has ruled on does not stop a step again", () => {
+	const { contract } = launchOf(started(), "p1-plan");
+	const stops = contract.split("\n").find((line) => line.startsWith("**Stop points.**"))!;
+	assert.ok(stops.includes("One that the owner has ruled on, in the notes below, does not stop you again."), stops);
 });
 
 test("a session that is opened again is told why, and to go on", () => {

@@ -1,14 +1,17 @@
 /** The orchestrator's tools and events in Pi, and `start_run`. What they do is in the files next to this one. */
 import fs from "node:fs";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { Order } from "../core/after.ts";
 import type { Answer } from "../core/protocol.ts";
+import type { Choice } from "../core/state.ts";
 import { loadState, readJson, type RunDir, runDir } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
 import { holds, type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
 import { textResult } from "../step/tools.ts";
-import { statusText } from "./ask.ts";
+import { orderedText, statusText } from "./ask.ts";
 import { RunHost } from "./host.ts";
 import { isOutage } from "./outage.ts";
 import { startRun } from "./start.ts";
@@ -104,6 +107,8 @@ function drive(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, stuck: () =
 		show: (text) => say(text, false),
 		draft: () => ctx.ui.getEditorText(),
 		stuck,
+		// A skill's command is named `skill:<name>`.
+		skills: () => pi.getCommands().filter((c) => c.source === "skill").map((c) => c.name.slice("skill:".length)),
 	});
 	addTools(pi, host);
 	follow(pi, host);
@@ -125,9 +130,11 @@ export function giveUp(e: unknown): never {
 function follow(pi: ExtensionAPI, host: RunHost): void {
 	let error: string | null = null; // of the last response
 	let typed = false; // the owner has sent something that is to start a turn
+	let opening = false; // a turn has begun, and the message that began it has not come yet
 
 	pi.on("agent_start", () => {
 		error = null;
+		opening = true;
 		host.turnStarted();
 	});
 	pi.on("message_update", () => host.turnEvent());
@@ -150,13 +157,15 @@ function follow(pi: ExtensionAPI, host: RunHost): void {
 
 	// What the owner sends while Pi is idle counts only when its message comes: another extension can take it, or it fails.
 	pi.on("input", ({ source, streamingBehavior }) => {
-		typed = source === "interactive" && !streamingBehavior;
-		if (source === "interactive" && streamingBehavior) host.ownerSpoke();
+		if (!streamingBehavior) typed = source === "interactive";
+		else if (source === "interactive") host.ownerSpoke();
 	});
+	// The first one of a turn began it; the later ones were queued. Pi can put an update of its system prompt before it.
 	pi.on("message_start", ({ message }) => {
-		if (message.role !== "user" || !typed) return;
+		if (!opening || (message.role !== "user" && message.role !== "custom")) return;
+		opening = false;
+		if (typed && message.role === "user") host.ownerSpoke();
 		typed = false;
-		host.ownerSpoke();
 	});
 }
 
@@ -177,12 +186,20 @@ const checks = Type.Array(
 	Type.Object({
 		name: Type.String(),
 		source: Type.String({ description: "The file that asks for this check." }),
-		command: Type.String({ description: "Runs in the root of a worktree. Exit code 0 is green." }),
+		command: Type.Optional(Type.String({ description: "Runs in the root of a worktree. Exit code 0 is green." })),
+		prompt: Type.Optional(
+			Type.String({ description: "What a session of its own is told, for example `/skill:<name>`. Give this or `command`." }),
+		),
+		at: Type.Optional(
+			Type.Array(StringEnum(["plan", "end"]), {
+				description: "`plan`: before every merge, the default. `end`: once on the finished integration branch.",
+			}),
+		),
 		paths: Type.Optional(list("Run it only when the diff touches one of these. Leave it out when it always runs.")),
 		fresh: Type.Optional(Type.Boolean({ description: "true when the repo says that a result must not be reused. Default: false." })),
 		timeout_min: Type.Optional(Type.Number({ description: "Minutes. Default: 60." })),
 	}),
-	{ description: "Every check that the repo asks for before a merge. [] when it asks for none." },
+	{ description: "Every check that the repo asks for, before a merge or at the end. [] when it asks for none." },
 );
 const plans = Type.Array(
 	Type.Object({
@@ -221,6 +238,12 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		return { ...textResult("Applied. End your turn."), terminate: true };
 	};
 
+	const take = (order: Order, choices?: Choice[]) => {
+		const before = host.state;
+		failOn(host.order(order, choices));
+		return textResult(orderedText(before, order));
+	};
+
 	pi.registerTool({
 		name: "run_setup",
 		label: "Settle the setup",
@@ -235,8 +258,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		}),
 		...ALL,
 		async execute(_id, { choices, checks, ...rest }) {
-			const filled = checks.map((check) => ({ paths: [], fresh: false, timeout_min: 60, ...check }));
-			return decide({ kind: "setup", setup: { ...rest, checks: filled }, choices });
+			return decide({ kind: "setup", setup: { ...rest, checks }, choices });
 		},
 	});
 	pi.registerTool({
@@ -303,10 +325,28 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_finish",
 		label: "Finish the run",
-		description: "Answer the decision `finish`: the first lines of the report.",
+		description: "Answer the decision `finish`: the first lines of the report, and what is left to the owner.",
 		parameters: Type.Object({
 			opening: Type.String({ description: "At most 5 lines: what was built, and what to look at first." }),
 			labels: Type.Optional(env("From each English word of the report to its translation. Required unless the report is in English.")),
+			owner_tasks: Type.Optional(
+				Type.Array(
+					Type.Object({
+						text: Type.String({ description: "What the owner has to do, in one short line." }),
+						from: Type.Array(Type.Number(), { description: "The numbers of the items that it stands for." }),
+					}),
+					{ description: "What only the owner can do, each thing once. Required when the message numbers items." },
+				),
+			),
+			no_tasks: Type.Optional(
+				Type.Array(
+					Type.Object({
+						item: Type.Number({ description: "The item's number." }),
+						why: Type.String({ description: "Why the owner has nothing to do." }),
+					}),
+					{ description: "The items that are no work for the owner. Every number is in one of the two lists, once." },
+				),
+			),
 		}),
 		...ALL,
 		async execute(_id, answer) {
@@ -326,6 +366,43 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		async execute(_id, note) {
 			failOn(host.note(note));
 			return textResult("Recorded.");
+		},
+	});
+	pi.registerTool({
+		name: "run_rule",
+		label: "Go on after a ruling",
+		description: "After the report: pass on what the owner decided about the stop that halted the run. The run goes on.",
+		parameters: Type.Object({
+			ruling: Type.String({ description: "The owner's decision, so that someone who did not read the message understands it." }),
+			choices,
+		}),
+		...ALL,
+		async execute(_id, { ruling, choices }) {
+			return take({ do: "rule", ruling }, choices);
+		},
+	});
+	pi.registerTool({
+		name: "run_feedback",
+		label: "Take the owner's feedback",
+		description: "After the report: make a plan of what the owner wants to be different. The run goes on with it.",
+		parameters: Type.Object({
+			scope: Type.String({ description: "What the plan has to change, with everything its planner has to know." }),
+			paths: list("The files and directories it will write, relative to the repo's root. [] when the run has one lane."),
+			choices,
+		}),
+		...ALL,
+		async execute(_id, { scope, paths, choices }) {
+			return take({ do: "feedback", scope, paths }, choices);
+		},
+	});
+	pi.registerTool({
+		name: "run_integrate",
+		label: "Merge the run",
+		description: "After the report: merge the run into the main branch, because the owner ordered it.",
+		parameters: Type.Object({}),
+		...ALL,
+		async execute() {
+			return take({ do: "integrate" });
 		},
 	});
 	pi.registerTool({

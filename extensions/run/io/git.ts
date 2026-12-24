@@ -1,4 +1,4 @@
-/** The branches and worktrees of a run, and the merge of a plan. */
+/** The branches and worktrees of a run, and what merges into its integration branch. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,6 +6,9 @@ import {
 	branchExists, ensureWorktree, listWorktrees, managedDir, removeWorktree, runGit, WORKTREES_DIR,
 } from "../../worktree/git.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
+import { lastRun } from "../core/checks.ts";
+import { finalCommit, planOf } from "../core/plans.ts";
+import type { At } from "../core/protocol.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
@@ -16,10 +19,10 @@ type PlanId = Pick<Plan, "n" | "slug">;
 /** A tag can have a branch's name, and git takes the tag. */
 export const branchRef = (branch: string) => `refs/heads/${branch}`;
 
-const git = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).trim();
+export const git = (cwd: string, ...args: string[]) => runGit(["-C", cwd, ...args]).trim();
 
 /** The git directory that all worktrees share. */
-const commonDir = (cwd: string) => git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
+export const commonDir = (cwd: string) => git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
 
 /** For commands that answer with their exit code. */
 function gitSays(cwd: string, ...args: string[]): boolean {
@@ -78,7 +81,7 @@ function gitDirOf(worktree: string): string | null {
 }
 
 /** What `look` says, or nothing when it cannot look. */
-function orNothing(look: () => string[]): string[] {
+export function orNothing(look: () => string[]): string[] {
 	try {
 		return look();
 	} catch {
@@ -87,6 +90,12 @@ function orNothing(look: () => string[]): string[] {
 }
 
 const MAX_NAMED = 10;
+
+/** The files as one text; of many the first ones. */
+export function named(files: string[]): string {
+	const more = files.length > MAX_NAMED ? ` and ${files.length - MAX_NAMED} more` : "";
+	return `${files.slice(0, MAX_NAMED).join(", ")}${more}`;
+}
 
 /**
  * What a git that was killed can leave behind, which then stops the next try: one sentence for each,
@@ -99,7 +108,7 @@ export function leftByGit({ main_checkout, integration_worktree }: RunInfo, bran
 	/** git died before it wrote this, and now it cannot even list the worktrees. */
 	const isHalfRecorded = () => fs.statSync(path.join(record(), "commondir"), { throwIfNoEntry: false })?.size === 0;
 	const locks = () => {
-		const indexes = [integration_worktree, worktree].flatMap((at) => gitDirOf(at) ?? []).map((own) => path.join(own, "index.lock"));
+		const indexes = [...new Set([integration_worktree, worktree])].flatMap((at) => gitDirOf(at) ?? []).map((own) => path.join(own, "index.lock"));
 		const files = [...indexes, path.join(commonDir(main_checkout), "refs/heads", `${branch}.lock`)];
 		return files.filter((file) => fs.existsSync(file)).map((file) => remove(file, "is a lock of git"));
 	};
@@ -112,9 +121,7 @@ export function leftByGit({ main_checkout, integration_worktree }: RunInfo, bran
 	const staged = () => {
 		if (!gitDirOf(integration_worktree)) return []; // git would answer for the checkout around it
 		const files = git(integration_worktree, "diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean);
-		const more = files.length > MAX_NAMED ? ` and ${files.length - MAX_NAMED} more` : "";
-		const names = `${files.slice(0, MAX_NAMED).join(", ")}${more}`;
-		return files.length ? [`${integration_worktree} has staged files (${names}): commit or unstage them`] : [];
+		return files.length ? [`${integration_worktree} has staged files (${named(files)}): commit or unstage them`] : [];
 	};
 	return [locks, halfRecord, folder, staged].flatMap(orNothing);
 }
@@ -164,8 +171,49 @@ export function lacks(run: RunState, plan: Plan): Plan[] {
 	return run.plans.filter((p) => p.merged && !has(p.merged.commit));
 }
 
+/** The commit that a branch is at. */
+export function tipOf(cwd: string, branch: string): string {
+	if (!branchExists(cwd, branch)) throw new Error(`there is no branch ${branch}`);
+	return git(cwd, "rev-parse", branchRef(branch));
+}
+
 /** The branch has the commit. */
-const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
+export const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
+
+/**
+ * Why the plan's worktree is not what its last checks saw; null when it is, or when nothing is known. What the
+ * integration branch has already is past that: its merge is only repeated.
+ */
+function unchecked(run: RunState, plan: PlanId): string | null {
+	const { main_checkout, slug } = run;
+	const branch = branchOf(slug, plan);
+	if (!branchExists(main_checkout, branch) || isIn(main_checkout, branchRef(branch), branchRef(slug))) return null;
+	const known = planOf(run, plan.n);
+	const { commit, not_done, results = [], prompts = [] } = lastRun(known) ?? {};
+	if (not_done !== undefined) return `the last checks of ${branch} could not be done: ${not_done}`;
+	if (!commit) return null;
+	if (tipOf(main_checkout, branch) !== commit) return `${branch} is no longer at the commit that the checks saw (${commit})`;
+	if (!results.length && !prompts.length) return null; // no check that a file could have made green. `removePlan` keeps them
+	return known.worktree && gitDirOf(known.worktree) ? notCommitted(known.worktree, "the worktree") : null; // gone: git would answer for the checkout around it
+}
+
+/** The commit that someone put on the integration branch since the run last looked at it. Null: none, or git cannot tell. */
+export function movedTip(run: RunState): string | null {
+	const [tip = null] = orNothing(() => [tipOf(run.main_checkout, run.slug)]);
+	return tip === finalCommit(run) ? null : tip;
+}
+
+/** Where the last checks did not see what is there now. Nothing is said of a place where work is under way, or that git cannot read: its merge fails, and says why. */
+export function stale(run: RunState): At[] {
+	const busy = (n: number) => run.doing.some(({ work }) => "plan" in work && work.plan === n);
+	const isStale = (p: Plan) => orNothing(() => [unchecked(run, p) ?? ""])[0];
+	const plans = run.plans.filter((p) => p.status === "running" && p.branch && !busy(p.n) && isStale(p)).map((p) => p.n);
+	const round = run.audits.at(-1);
+	const commit = round && !round.closed && round.checks?.commit;
+	const { integration_worktree: here, slug } = run;
+	const endIsStale = () => commit && (tipOf(here, slug) !== commit || notCommitted(here, "the integration worktree") !== null);
+	return orNothing(() => (endIsStale() ? ["end"] : [])).length ? [...plans, "end"] : plans;
+}
 
 /** Moves the planner's file into the run's folder and returns its new path. A committed one stays, too. */
 export function takePlan(dir: RunDir, n: number, file: string): string {
@@ -177,71 +225,156 @@ export function takePlan(dir: RunDir, n: number, file: string): string {
 	return kept;
 }
 
+/** The file that says that a git is at work in a checkout, or was killed there. */
+export function lockOf(at: string): string | null {
+	const lock = git(at, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+	return fs.existsSync(lock) ? lock : null;
+}
+
+const MERGE_LIMIT_MIN = 10; // a hook or a signing program can wait for someone
+
+/** Ends what a crash or a session left unfinished in the integration worktree. Returns what stands in the way of a merge there. */
+export async function readyToMerge({ integration_worktree: at, slug }: RunInfo, dir: RunDir): Promise<string | null> {
+	if (!gitDirOf(at)) return `the integration worktree ${at} is gone`; // git would answer for the checkout around it
+	await endLeftovers(dir.verify, at, true); // a merge that outlived its host, or the install after one
+	const on = git(at, "branch", "--show-current");
+	if (on !== slug) return `the integration worktree ${at} is on ${on || "no branch"}, not on ${slug}`;
+	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
+	return null;
+}
+
+/**
+ * Merges `commit` into the integration branch, unless it is there already. To be called after
+ * `readyToMerge`. Returns why it did not merge; then nothing is left of the try.
+ */
+export async function mergeHere(
+	{ integration_worktree: at, slug }: RunInfo,
+	{ commit, name, subject }: { commit: string; name: string; subject: string },
+	{ dir, signal }: { dir: RunDir; signal?: AbortSignal },
+): Promise<string | null> {
+	if (isIn(at, commit, "HEAD")) return null;
+	// Someone else's lock: git would not merge, and undoing what it did then would remove the lock.
+	if (lockOf(at)) return `${name} does not merge into ${slug}: the index of ${at} is locked`;
+	const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
+	// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
+	const command = ["git", "merge", "--no-ff", "--no-autostash", commit, "-m", subject].map(shellQuote).join(" ");
+	const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
+	// `git merge --abort` would not do: while the pre-merge-commit hook runs, git has staged the merge and knows of none.
+	const put_back = treeOf(at) !== null || (!staged && "staged");
+	const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, signal }).then(
+		({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
+		(e: Error) => e.message,
+	);
+	if (isIn(at, commit, "HEAD")) return null;
+	signal?.throwIfAborted();
+	return `${name} does not merge into ${slug}: ${said}`;
+}
+
+/** The files that differ between two commits. */
+export function changedFiles(cwd: string, from: string, to: string): string[] {
+	// -z: git quotes names that are not ASCII otherwise.
+	return git(cwd, "diff", "--name-only", "--no-renames", "-z", from, to).split("\0").filter(Boolean);
+}
+
 /** Where superpowers writes plans. They are not meant to be committed. */
 export const PLAN_FILES = "docs/superpowers/plans/";
 /** changed: the files the merge brought in. */
 export type Merged = { commit: string; changed: string[]; leaked_plan_files: string[] };
 
-const MERGE_LIMIT_MIN = 10; // a hook or a signing program can wait for someone
+/** Somebody moved the integration branch back. What is left would pass for the run, and only the reflog still has the rest. */
+export function lostWork({ main_checkout, slug, head }: RunState): string | null {
+	const lost = branchExists(main_checkout, slug) && !isIn(main_checkout, head, branchRef(slug));
+	return lost ? `${slug} no longer has the run's merged work (${head})` : null;
+}
 
 /**
  * Merges a plan's branch into the integration branch. Safe to repeat: a merge that is there already
  * gives the same result, also when the branch is gone. `reason`: it did not merge, and nothing is left of the try.
+ * `stale`: nothing was tried, because the plan's worktree is not what the checks saw.
  */
 export async function mergePlan(
-	run: RunInfo,
+	run: RunState,
 	plan: PlanId,
-	{ dir, signal }: { dir: RunDir; signal?: AbortSignal },
-): Promise<Merged | { reason: string }> {
-	const [at, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
-	await endLeftovers(dir.verify, at, true); // a merge that outlived its host, or the install after one
-	const on = git(at, "branch", "--show-current");
-	if (on !== run.slug) return { reason: `the integration worktree ${at} is on ${on || "no branch"}, not on ${run.slug}` };
-	if (gitSays(at, "rev-parse", "-q", "--verify", "MERGE_HEAD")) git(at, "merge", "--abort");
+	at: { dir: RunDir; signal?: AbortSignal },
+): Promise<Merged | { reason: string; stale?: true }> {
+	const [here, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
+	const problem = (await readyToMerge(run, at.dir)) ?? lostWork(run);
+	if (problem) return { reason: problem };
 
 	/** HEAD is this plan's merge. A hook of the repo can edit the message, so the branch tells, while it is there. */
 	const isMerged = () => {
-		const [parents, ...message] = git(at, "log", "-1", "--no-show-signature", "--format=%P%n%B").split("\n");
+		const [parents, ...message] = git(here, "log", "-1", "--no-show-signature", "--format=%P%n%B").split("\n");
 		const second = parents.split(" ")[1];
 		if (!second) return false;
-		if (branchExists(run.main_checkout, branch)) return second === git(at, "rev-parse", branchRef(branch));
+		if (branchExists(run.main_checkout, branch)) return second === git(here, "rev-parse", branchRef(branch));
 		return message.join("\n").includes(subject);
 	};
-	if (!branchExists(run.main_checkout, branch)) {
-		if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
-	} else if (!isIn(at, branchRef(branch), "HEAD")) {
-		// Someone else's lock: git would not merge, and undoing what it did then would remove the lock.
-		const lock = git(at, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
-		if (fs.existsSync(lock)) return { reason: `${branch} does not merge into ${run.slug}: the index of ${at} is locked` };
-		const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
-		// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
-		const command = ["git", "merge", "--no-ff", "--no-autostash", branchRef(branch), "-m", subject].map(shellQuote).join(" ");
-		const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
-		// `git merge --abort` would not do: while the pre-merge-commit hook runs, git has staged the merge and knows of none.
-		const put_back = treeOf(at) !== null || (!staged && "staged");
-		const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, signal }).then(
-			({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
-			(e: Error) => e.message,
-		);
-		if (!isIn(at, branchRef(branch), "HEAD")) {
-			signal?.throwIfAborted();
-			return { reason: `${branch} does not merge into ${run.slug}: ${said}` };
-		}
-	}
-	// -z: git quotes names that are not ASCII otherwise.
-	const changed = isMerged() ? git(at, "diff", "--name-only", "--no-renames", "-z", "HEAD^1", "HEAD").split("\0").filter(Boolean) : [];
-	return { commit: git(at, "rev-parse", "HEAD"), changed, leaked_plan_files: changed.filter((file) => file.startsWith(PLAN_FILES)) };
+	if (branchExists(run.main_checkout, branch)) {
+		const changed = unchecked(run, plan);
+		if (changed) return { reason: changed, stale: true };
+		const reason = await mergeHere(run, { commit: branchRef(branch), name: branch, subject }, at);
+		if (reason) return { reason };
+	} else if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
+	const changed = isMerged() ? changedFiles(here, "HEAD^1", "HEAD") : [];
+	return { commit: git(here, "rev-parse", "HEAD"), changed, leaked_plan_files: changed.filter((file) => file.startsWith(PLAN_FILES)) };
 }
 
-/** Removes a merged plan's worktree, whatever is in it, and its branch. Returns what stayed and why. */
+/**
+ * After a git that died while it removed the worktree. The folder's `.git` can be gone before the rest: then git refuses
+ * to remove it, and asked in there it answers for the checkout around it. This writes that file again. Not by
+ * `git worktree repair`, which writes to every worktree on record: in a copy of a repo these are the original's.
+ */
+export function mendHalfRemoved(main_checkout: string, worktree: string): void {
+	const file = path.join(worktree, ".git");
+	if (!fs.existsSync(worktree) || fs.existsSync(file)) return;
+	const records = path.join(commonDir(main_checkout), "worktrees");
+	const names = (record: string) => orNothing(() => [path.resolve(record, fs.readFileSync(path.join(record, "gitdir"), "utf8").trim())]);
+	const own = fs.readdirSync(records).map((name) => path.join(records, name)).find((record) => names(record).includes(file));
+	if (!own) throw new Error(`git has no record of the worktree ${worktree}`);
+	fs.writeFileSync(file, `gitdir: ${own}\n`, { flag: "wx" });
+}
+
+/** What git says is not committed in a worktree, one line for each file. It asks the owner's settings whether new files count, so it is told. */
+function changesIn(at: string): string[] {
+	// Without its lock git does not write the index, which could run a hook.
+	const args = ["--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"];
+	return runGit(["-C", at, ...args]).split("\0").filter(Boolean);
+}
+const hasFiles = (at: string, changes: string[]) => `${at} has files that are not committed (${named(changes.map((line) => line.slice(3)))})`;
+
+/**
+ * What would be lost with the worktree. Null: nothing, and git removes it without force. Files that are only missing are
+ * committed: a git that died while it removed the worktree had begun with them. They come back, or git would refuse;
+ * but not when something else is there, and the worktree stays as somebody left it.
+ */
+export function lostWith(worktree: string): string | null {
+	if (!fs.existsSync(worktree)) return null;
+	const changes = changesIn(worktree);
+	const own = changes.filter((line) => !line.startsWith(" D "));
+	if (own.length) return hasFiles(worktree, own);
+	if (changes.length) git(worktree, "checkout-index", "--all", "--quiet");
+	return null;
+}
+
+/** The files in a worktree of the run that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
+export function notCommitted(at: string, name: string): string | null {
+	const changes = changesIn(at);
+	return changes.length ? `${name} ${hasFiles(at, changes)}: commit them, or take them out` : null;
+}
+
+/** Removes a merged plan's worktree and its branch. Returns what stayed and why. A worktree with files that are not committed stays: the merge did not bring them. */
 export function removePlan(run: RunInfo, plan: PlanId): string | null {
 	const branch = branchOf(run.slug, plan);
 	const stays = (what: string, why: string) => `the ${what} of plan ${plan.n} is still there: ${why}`;
 	try {
 		const worktree = listWorktrees(run.main_checkout).find((wt) => wt.branch === branch);
 		if (worktree) {
+			mendHalfRemoved(run.main_checkout, worktree.path);
+			const lost = lostWith(worktree.path);
+			if (lost) return stays("worktree", lost);
 			const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
-			const { branchError } = removeWorktree(state, true);
+			// Without force git looks once more. But it never removes a worktree with submodules then.
+			const { branchError } = removeWorktree(state, fs.existsSync(path.join(worktree.path, ".gitmodules")));
 			return branchError ? stays("branch", branchError) : null;
 		}
 		if (branchExists(run.main_checkout, branch)) git(run.main_checkout, "branch", "-D", branch);

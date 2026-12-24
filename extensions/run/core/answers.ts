@@ -1,6 +1,7 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
-import type { Answer, Decision, PlanChange, PlanDraft } from "./protocol.ts";
+import { ownerItems } from "./outcome.ts";
+import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import type { Plan, RunState, Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
@@ -30,7 +31,7 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 		case "stop_check":
 			return blank(answer.evidence) ? ["evidence is empty: say what shows whether the stop point is met."] : [];
 		case "finish":
-			return [...openingProblems(answer.opening), ...labelProblems(state.language, answer.labels)];
+			return [...openingProblems(answer.opening), ...labelProblems(state.language, answer.labels), ...taskProblems(state, answer)];
 	}
 }
 
@@ -56,14 +57,34 @@ function labelProblems(language: string, labels: Record<string, string> = {}): s
 	return [`labels lacks these words: give each of them in ${language}, with the English word as its key: ${words}.`];
 }
 
-function setupProblems({ checks, lane_env }: Setup): string[] {
+/** Each of the owner's items has to be in one task, or among those that are none, with a reason. */
+function taskProblems(state: RunState, { owner_tasks = [], no_tasks = [] }: Extract<Answer, { kind: "finish" }>): string[] {
+	const items = ownerItems(state).map((_, i) => i + 1);
+	const named = [...owner_tasks.flatMap(({ from }) => from), ...no_tasks.map(({ item }) => item)];
+	const missing = items.filter((n) => !named.includes(n));
+	const unknown = [...new Set(named.filter((n) => !items.includes(n)))];
+	const twice = items.filter((n) => named.filter((m) => m === n).length > 1);
+	const range = items.length ? `they go from 1 to ${items.length}.` : "the steps left nothing to the owner. Leave out `owner_tasks` and `no_tasks`.";
+	return [
+		...owner_tasks.filter(({ text, from }) => blank(text) && from.length).map(({ from }) => `The owner task for ${from.join(", ")} has no text: say what the owner has to do.`),
+		...owner_tasks.filter(({ from }) => !from.length).map(({ text }) => `The owner task ${JSON.stringify(text)} names no item: give in \`from\` the numbers that it stands for, or leave it out.`),
+		...no_tasks.filter(({ why }) => blank(why)).map(({ item }) => `Item ${item} in no_tasks has no reason: say in \`why\` why the owner has nothing to do.`),
+		...(missing.length ? [`Not accounted for: ${missing.join(", ")}. Put each into the \`from\` of an owner task, or into \`no_tasks\` with the reason.`] : []),
+		...(unknown.length ? [`There is no item ${unknown.join(", ")}: ${range}`] : []),
+		...(twice.length ? [`Named more than once: ${twice.join(", ")}. Each number belongs in one place.`] : []),
+	];
+}
+
+function setupProblems({ checks, lane_env }: Pick<Setup, "lane_env"> & { checks: CheckDraft[] }): string[] {
 	const problems: string[] = [];
 	if (new Set(checks.map((c) => c.name)).size < checks.length) problems.push("Check names must be unique.");
-	for (const { name, source, command, timeout_min } of checks) {
+	for (const { name, source, command = "", prompt = "", at, timeout_min } of checks) {
 		if (blank(name)) problems.push("A check has no name.");
-		if (blank(command)) problems.push(`Check ${name} has no command.`);
+		if (blank(command) && blank(prompt)) problems.push(`Check ${name} has no command and no prompt: give it one of them.`);
+		if (!blank(command) && !blank(prompt)) problems.push(`Check ${name} has a command and a prompt: give it only one of them.`);
+		if (at && !at.length) problems.push(`The at of check ${name} is empty: say plan, end or both, or leave it out.`);
 		if (blank(source)) problems.push(`Check ${name} has no source: name the file that asks for it, and drop a check no file asks for.`);
-		if (!(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
+		if (!blank(command) && timeout_min !== undefined && !(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
 	}
 	if (lane_env.length < 1 || lane_env.length > 2 || Object.keys(lane_env[0]).length)
 		problems.push("lane_env needs one object per lane, 1 or 2, and the first must be {}.");
@@ -99,16 +120,24 @@ function reviseProblems(state: RunState, changes: PlanChange[], spec: string): s
 	return [...problems, ...planProblems(state, plans.filter(isTouched), plans, spec)];
 }
 
+export const hasTwoLanes = ({ setup }: RunState) => (setup?.lane_env.length ?? 1) > 1;
+
+/** The paths of a plan matter when another one can run beside it. */
+export function pathProblems(state: RunState, paths: string[], of = ""): string[] {
+	return (hasTwoLanes(state) ? paths.filter(notPlain) : []).map(
+		(path) => `The path "${path}"${of} cannot be compared with other plans' paths: name a file or directory, relative to the repo's root.`,
+	);
+}
+
 /** What is wrong with `plans`, some or all of the plans in `all`. */
 function planProblems(state: RunState, plans: Plan[], all: Plan[], spec: string): string[] {
 	const problems: string[] = [];
-	const twoLanes = (state.setup?.lane_env.length ?? 1) > 1;
+	const twoLanes = hasTwoLanes(state);
 	for (const { n, scope, depends_on, paths, stop_point } of plans) {
 		if (blank(scope)) problems.push(`Plan ${n} has no scope.`);
 		if (twoLanes && !paths.length)
 			problems.push(`Plan ${n} needs paths, because this run has two lanes: name what it writes, "." when unsure.`);
-		for (const path of twoLanes ? paths.filter(notPlain) : [])
-			problems.push(`The path "${path}" of plan ${n} cannot be compared with other plans' paths: name a file or directory, relative to the repo's root.`);
+		problems.push(...pathProblems(state, paths, ` of plan ${n}`));
 		if (stop_point !== null && !inSpec(stop_point, spec))
 			problems.push(`The stop point of plan ${n} is not in the spec, or too short to tell: quote the spec's whole sentence, and add the words next to it when it is short. Use null only for a plan without a stop point.`);
 		for (const m of depends_on) {

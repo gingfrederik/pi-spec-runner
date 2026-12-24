@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerProblems } from "../core/answers.ts";
+import { newCheck } from "../core/checks.ts";
 import { inSpec } from "../core/stop.ts";
 import { draft, Host } from "./host.ts";
 
@@ -148,7 +149,40 @@ test("a bad setup is answered with what to change", () => {
 	assert.match(setup({ checks: [{ ...check, command: "" }] }), /no command/);
 	assert.match(setup({ checks: [{ ...check, source: "" }] }), /no source/);
 	assert.match(setup({ checks: [{ ...check, timeout_min: 0 }] }), /timeout/);
+	assert.match(setup({ checks: [{ ...check, at: [] }] }), /at/);
 	for (const lane_env of [[], [{ A: "1" }], [{}, {}, {}]]) assert.match(setup({ lane_env }), /lane_env/);
+});
+
+test("a check is a command or a prompt, and a blank one counts as left out", () => {
+	const { state } = new Host({ plans: [draft("a")] });
+	const problems = (x: object) => {
+		const setup = { install_command: null, checks: [{ name: "look", source: "AGENTS.md", ...x }], env: {}, lane_env: [{}], pi_flags: [] };
+		return answerProblems(state, { kind: "setup" }, { kind: "setup", setup, choices: [] }, SPEC).join("\n");
+	};
+	const cases: [object, RegExp][] = [
+		[{ command: "npm test" }, /^$/],
+		[{ prompt: "/skill:look" }, /^$/],
+		[{ command: " ", prompt: "/skill:look", timeout_min: 0 }, /^$/], // the limit is a command's
+		[{ command: "npm test", prompt: "" }, /^$/],
+		[{ prompt: "/skill:look", at: ["plan", "end"] }, /^$/],
+		[{ prompt: "/skill:look", at: [] }, /at of check look is empty/],
+		[{}, /Check look has no command and no prompt/],
+		[{ command: "", prompt: "\n" }, /Check look has no command and no prompt/],
+		[{ command: "npm test", prompt: "/skill:look" }, /Check look has a command and a prompt/],
+	];
+	for (const [x, want] of cases) assert.match(problems(x), want, JSON.stringify(x));
+});
+
+test("a check gets its defaults", () => {
+	const asked = { name: "look", source: "AGENTS.md" };
+	assert.deepEqual(newCheck({ ...asked, command: "npm test", prompt: " " }), {
+		...asked, at: ["plan"], paths: [], command: "npm test", fresh: false, timeout_min: 60,
+	});
+	assert.deepEqual(newCheck({ ...asked, command: "", prompt: "/skill:look", fresh: true, timeout_min: 5 }), {
+		...asked, at: ["plan"], paths: [], prompt: "/skill:look",
+	});
+	const given = { ...asked, at: ["end" as const], paths: ["src"], command: "npm test", fresh: true, timeout_min: 5 };
+	assert.deepEqual(newCheck(given), given);
 });
 
 test("the wrong kind of answer and a blank text are refused", () => {
@@ -161,4 +195,32 @@ test("the wrong kind of answer and a blank text are refused", () => {
 	assert.equal(answerProblems(state, { kind: "stop_check", plan: 1 }, { kind: "stop_check", met: false, evidence: "" }, SPEC).length, 1);
 	assert.equal(answerProblems(state, { kind: "compare", plan: 1, run: 1, check: "t" }, { kind: "compare", new_reason: true, why: "" }, SPEC).length, 1);
 	assert.equal(answerProblems(state, { kind: "answer", question: "q" }, { kind: "answer", text: "", choices: [] }, SPEC).length, 1);
+});
+
+test("the finish accounts for every item that the steps left to the owner", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish({ "p1-execute": { manual_checks: ["a", "b", "c"] } });
+	const none = new Host({ plans: [draft("a")] }).state;
+	const problems = (x: object, state = h.state) =>
+		answerProblems(state, { kind: "finish" }, { kind: "finish", opening: "x", ...x }, SPEC).join("\n");
+	const task = (from: number[], text = "Do it.") => ({ text, from });
+	const drop = (item: number, why = "the run did it") => ({ item, why });
+	const cases: [object, RegExp][] = [
+		[{ owner_tasks: [task([1, 3])], no_tasks: [drop(2)] }, /^$/],
+		[{ owner_tasks: [task([1, 2, 3])] }, /^$/],
+		[{ owner_tasks: [], no_tasks: [drop(3), drop(1), drop(2)] }, /^$/],
+		[{}, /^Not accounted for: 1, 2, 3\./],
+		[{ owner_tasks: [], no_tasks: [] }, /^Not accounted for: 1, 2, 3\./],
+		[{ owner_tasks: [task([1])], no_tasks: [drop(2)] }, /^Not accounted for: 3\./],
+		[{ owner_tasks: [task([1, 2, 3, 4])], no_tasks: [drop(0)] }, /^There is no item 4, 0: they go from 1 to 3\.$/],
+		[{ owner_tasks: [task([1, 2, 1]), task([3])] }, /^Named more than once: 1\./],
+		[{ owner_tasks: [task([1, 2]), task([2, 3])] }, /^Named more than once: 2\./],
+		[{ owner_tasks: [task([1, 2, 3])], no_tasks: [drop(3)] }, /^Named more than once: 3\./],
+		[{ owner_tasks: [task([1, 2], " "), task([3])] }, /^The owner task for 1, 2 has no text/],
+		[{ owner_tasks: [task([1, 2, 3]), task([])] }, /^The owner task "Do it\." names no item/],
+		[{ owner_tasks: [task([1, 2])], no_tasks: [drop(3, "")] }, /^Item 3 in no_tasks has no reason/],
+	];
+	for (const [x, want] of cases) assert.match(problems(x), want, JSON.stringify(x));
+	for (const x of [{}, { owner_tasks: [], no_tasks: [] }]) assert.equal(problems(x, none), "");
+	assert.match(problems({ no_tasks: [drop(1)] }, none), /^There is no item 1: the steps left nothing to the owner\. Leave out/);
 });

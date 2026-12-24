@@ -4,10 +4,11 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import type { Order } from "../core/after.ts";
 import { apply } from "../core/apply.ts";
-import { newPlan, stepOf, workKey } from "../core/plans.ts";
+import { newPlan, openFindings, stepOf, toRecheck, workKey } from "../core/plans.ts";
 import type { Answer, Decision, PlanDraft, RunEvent } from "../core/protocol.ts";
-import type { Check, RunState, StepReport } from "../core/state.ts";
+import type { Check, CommandCheck, RunState, StepReport } from "../core/state.ts";
 import { type Model, RunHost } from "../host/host.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
@@ -16,7 +17,7 @@ import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
 import { ask } from "../step/wait.ts";
-import { draft } from "./host.ts";
+import { draft, finishAll } from "./host.ts";
 import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, write } from "./repo.ts";
 
 /** What a fake step does. A report's fields; "silent": it never reports; "gone": its pi ends without a report. */
@@ -95,7 +96,7 @@ export class Sim implements Multiplexer {
 	/** Does what a step of this kind does in its worktree, and returns its report. */
 	private perform(name: string, time: number, cwd: string, said: Partial<StepReport>): StepReport {
 		const { run } = this;
-		const { step, plan } = stepOf(run, name)!;
+		const { step, plan, delivery } = stepOf(run, name)!;
 		const own = (): Partial<StepReport> => {
 			switch (step.kind) {
 				case "plan": {
@@ -104,17 +105,20 @@ export class Sim implements Multiplexer {
 					return { plan_path: path.join(cwd, file), recommended_executor: "executing-plans", recommended_executor_reason: "small" };
 				}
 				case "execute":
-				case "redfix":
 					return { commits: [commit(cwd, { [`${name}.txt`]: `${time}\n` }, name)] };
-				case "fix": {
+				case "fix":
+				case "redfix": {
 					const hash = commit(cwd, { [`${name}.txt`]: `${time}\n` }, name);
-					const open = plan!.findings.filter((f) => !f.answer);
-					return { commits: [hash], answers: open.map(({ id }) => ({ id, result: "fixed", detail: hash })) };
+					return { commits: [hash], answers: openFindings(plan!).map(({ id }) => ({ id, result: "fixed", detail: hash })) };
 				}
 				case "sync":
-					git(cwd, "merge", "-q", "--no-edit", run.slug);
+					git(cwd, "merge", "-q", "--no-edit", "-X", "ours", delivery ? run.main_branch : run.slug);
 					return { commits: [git(cwd, "rev-parse", "HEAD")] };
-				case "review":
+				case "review": {
+					const rechecked = toRecheck(plan!).map(({ id }) => ({ id, holds: true, why: "" }));
+					return { findings: [], rechecked, head: git(cwd, "rev-parse", "HEAD") };
+				}
+				case "check":
 					return { findings: [] };
 				case "audit": {
 					const { root } = this.dir.step(name);
@@ -158,7 +162,7 @@ export class Sim implements Multiplexer {
 export class SimModel implements Model {
 	asked: string[] = [];
 	answer: (d: Decision, state: RunState) => Answer | "none" | undefined = () => undefined; // undefined: the usual one
-	usual: (d: Decision) => Answer | "none" = usualAnswer;
+	usual: (d: Decision, state: RunState) => Answer | "none" = usualAnswer;
 	private host: RunHost | null = null;
 	private turn: NodeJS.Timeout | undefined;
 
@@ -175,7 +179,7 @@ export class SimModel implements Model {
 			const host = this.host!;
 			host.turnStarted();
 			const open = host.state.decision?.decision;
-			const answer = open ? (this.answer(open, host.state) ?? this.usual(open)) : "none";
+			const answer = open ? (this.answer(open, host.state) ?? this.usual(open, host.state)) : "none";
 			if (answer !== "none") host.answer(answer);
 			this.turn = undefined;
 			host.turnEnded("completed");
@@ -198,7 +202,7 @@ export class SimModel implements Model {
 }
 
 /** A run of `simRun` has its setup and its plans already, so nobody asks for these. */
-function usualAnswer(d: Decision): Answer | "none" {
+function usualAnswer(d: Decision, state: RunState): Answer | "none" {
 	switch (d.kind) {
 		case "setup":
 		case "split": return "none";
@@ -206,7 +210,7 @@ function usualAnswer(d: Decision): Answer | "none" {
 		case "stop_check": return { kind: "stop_check", met: false, evidence: "it is not" };
 		case "compare": return { kind: "compare", new_reason: false, why: "the same" };
 		case "revise": return { kind: "revise", changes: [], choices: [] };
-		case "finish": return { kind: "finish", opening: "Done." };
+		case "finish": return finishAll(state);
 	}
 }
 
@@ -237,8 +241,8 @@ export function simRun(t: T, x: Partial<RunState> = {}): { repo: string; dir: Ru
 export const isOpen = (sim: Sim, step: string) => [...sim.windows.values()].some((window) => window.step === step);
 
 /** Red when a step has written "bad" into health.txt. */
-export const aCheck = (x: Partial<Check> = {}): Check => ({
-	name: "health", source: "AGENTS.md", command: "sh check.sh", paths: [], fresh: false, timeout_min: 1, ...x,
+export const aCheck = (x: Partial<CommandCheck> = {}): CommandCheck => ({
+	name: "health", source: "AGENTS.md", at: ["plan"], command: "sh check.sh", paths: [], fresh: false, timeout_min: 1, ...x,
 });
 
 export type Simulated = {
@@ -250,28 +254,30 @@ export type Simulated = {
 	answer?: SimModel["answer"];
 	stop_after?: number;
 	stop_in?: string;
+	then?: Order[]; // after each end of the run the next one, as if the owner had just typed it. Each has to be taken
 };
-type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string };
+type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string; shown: string[] };
 
 /**
- * Runs a whole run from `run_setup` to its report. `stop_after`: stop the host after so many recorded
- * events, then start another one. `stop_in`: the same in the middle of the first work with this `workKey`.
+ * Runs a whole run from `run_setup` to the report after its last order. `stop_after`: stop the host after so
+ * many recorded events, then start another one. `stop_in`: the same in the middle of the first work with this
+ * `workKey`; when that ends without any waiting, after it is done and before its event is saved.
  */
 export async function simulate(t: T, x: Simulated): Promise<Ended> {
-	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in } = x;
+	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in, then = [] } = x;
 	const { repo, dir, run: start, agent_dir } = simRun(t, { setup: null, baseline: null, plans: [] });
 	const sim = new Sim(t, dir);
 	const model = new SimModel();
 	if (play) sim.play = play;
 	if (answer) model.answer = answer;
 	const setup = { install_command: install, checks, env: {}, lane_env: lanes === 2 ? [{}, {}] : [{}], pi_flags: [] };
-	model.usual = (d) =>
-		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d);
+	model.usual = (d, state) =>
+		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d, state);
 
 	const events: RunEvent[] = [];
 	const shown: string[] = [];
 	let host: RunHost;
-	let stopped: Promise<void> | null = null;
+	let stopped: Promise<void> | null = null; // the first host; no other one is stopped
 	const stop = () => void (stopped ??= host.stop());
 	sim.onOpen = (step) => void (step === stop_in && stop());
 	const drive = () => {
@@ -284,33 +290,50 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 			recorded(event) {
 				events.push(event);
 				if (events.length === stop_after) stop();
-				if (event.type === "intended" && workKey(event.work) === stop_in) whenBegun(() => host["under_way"].has(stop_in) && stop());
 			},
 		});
+		const workOn = host["workOn"].bind(host);
+		host["workOn"] = async (work) => {
+			const event = workOn(work);
+			if (workKey(work) === stop_in) {
+				await Promise.race([event, begun()]);
+				stop();
+			}
+			return event;
+		};
 		model.use(host);
 		host.start();
 	};
 	atEnd(t, () => host.stop());
 	drive();
-	await until(() => stopped !== null || host.state.ended !== null, "the end of the run, or of its first host", LONG_MS);
-	if ((stop_after ?? stop_in) !== undefined && !stopped) throw new Error("the first host was not stopped");
-	if (stopped) {
-		await stopped;
-		drive();
-		await until(() => host.state.ended !== null, "the end of the run", LONG_MS);
+	for (let first = true; ; ) {
+		await until(() => (first && stopped !== null) || host.state.ended !== null, "the end of the run, or of its first host", LONG_MS);
+		if (first && stopped) {
+			await stopped;
+			first = false;
+			drive();
+			continue;
+		}
+		const order = then[host!.state.resumed.length]; // what the host before has taken is not ordered again
+		if (!order) break;
+		host!.ownerSpoke();
+		const problems = host!.order(order);
+		if (!first || !stopped) assert.deepEqual(problems, []); // of a host that stops there nobody hears it
 	}
+	if ((stop_after ?? stop_in) !== undefined && !stopped) throw new Error("the first host was not stopped");
 	await host!.stop();
 
 	const run = sim.run;
 	assert.deepEqual(events.reduce(apply, start), run);
-	assert.deepEqual(shown.filter((text) => !run.warnings.includes(text) && !text.startsWith("# demo: ")), [], "the host had trouble");
+	const expected = (text: string) => run.warnings.includes(text) || /^(# demo: |(Merged|Not merged) into `main`)/.test(text);
+	assert.deepEqual(shown.filter((text) => !expected(text)), [], "the host had trouble");
 	assert.equal(sim.windows.size, 0, "a window is left open");
 	assert.deepEqual(filesIn(dir.verify).filter((name) => name.startsWith("running-")), [], "a command is left");
-	return { run, repo, dir, sim, model, events, report: fs.readFileSync(dir.report, "utf8") };
+	return { run, repo, dir, sim, model, events, shown, report: fs.readFileSync(dir.report, "utf8") };
 }
 
-/** After all microtasks, in which the host begins what it intended, and before any I/O, which could already end it. */
-const whenBegun = (fn: () => void) => queueMicrotask(() => process.nextTick(fn));
+/** After all microtasks, in which a work begins, and before any I/O, which could already end it. */
+const begun = () => new Promise<void>((resolve) => queueMicrotask(() => process.nextTick(resolve)));
 const filesIn = (folder: string) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
 
 export async function until(ok: () => boolean, what: string, limit_ms = 20_000): Promise<void> {

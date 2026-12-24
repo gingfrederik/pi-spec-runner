@@ -3,16 +3,18 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import type { Launch } from "../core/protocol.ts";
 import type { Check, Finding } from "../core/state.ts";
+import { stepText } from "../host/prompts.ts";
 import { readJson, saveState, writeJson } from "../io/dir.ts";
 import type { Draft } from "../step/report.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { runStep, type Say, skip } from "./pi.ts";
-import { aDraft, makeStep, type T, write } from "./repo.ts";
+import { aDraft, makeStep, makeTmp, type T, write } from "./repo.ts";
 
 const report = (x: Partial<Draft> = {}): Say => [["report_step", aDraft(x)]];
 const bash = (command: string): [string, Record<string, unknown>] => ["bash", { command }];
-const F1: Finding = { id: "F1", by: "p1-review1", text: "x", category: "correctness", blocking: true, answer: null };
+const F1: Finding = { id: "F1", by: "p1-review1", text: "x", category: "correctness", blocking: true, answer: null, rechecked: null };
 
 test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) => {
 	const it = (name: string, fn: (t: T) => Promise<void>) => void t.test(name, fn);
@@ -24,6 +26,22 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.match(ran.seen[1], /report_step/);
 		assert.match(ran.seen[2], /^Refused \(1 of 5\)[\s\S]*1234567/);
 		assert.equal(ran.seen.length, 3);
+	});
+
+	it("an executor files a finding", async (t) => {
+		const s = makeStep(t, "execute");
+		const findings = [{ text: "the total is wrong in a.ts", category: "correctness", blocking: true }];
+		// The schema asks for all of a finding.
+		const ran = await runStep(t, s, [[["report_step", { ...aDraft(), findings: [{ text: "x" }] }]], report({ findings })]);
+		assert.match(ran.seen[1], /findings/);
+		assert.deepEqual([ran.exit, ran.report], [0, { step: s.name, ...aDraft({ findings }) }]);
+	});
+
+	it("a field that the step's schema lacks does not hold up its report", async (t) => {
+		const s = makeStep(t, "execute");
+		const sent = { ...aDraft(), evidence: "250", not_checked: "all", plan_path: "no.md" };
+		const ran = await runStep(t, s, [[["report_step", sent]]]);
+		assert.deepEqual([ran.exit, ran.state?.refusals, ran.report], [0, 0, { step: s.name, ...aDraft() }]);
 	});
 
 	it("nothing runs after the report", async (t) => {
@@ -155,7 +173,7 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 	});
 
 	it("a question and the checks reach the model", async (t) => {
-		const unit: Check = { name: "unit", source: "AGENTS.md", command: "echo broken; exit 1", paths: [], fresh: false, timeout_min: 1 };
+		const unit: Check = { name: "unit", source: "AGENTS.md", at: ["plan"], command: "echo broken; exit 1", paths: [], fresh: false, timeout_min: 1 };
 		const s = makeStep(t, "execute", { setup: { checks: [unit] } });
 		const file = s.dir.question("p1-execute-q1");
 		const answer = () => {
@@ -169,18 +187,59 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.equal(ran.exit, 0);
 	});
 
+	/** A check step of plan 1 with this text, and the prompt that the host starts its session with. ruling: on the step before it. */
+	const aCheckStep = (t: T, text: string, ruling?: string) => {
+		const check: Check = { name: "look", source: "AGENTS.md", at: ["plan"], paths: [], prompt: text };
+		const s = makeStep(t, "check", { setup: { checks: [check] } });
+		const work: Launch = { do: "launch", step: s.name, kind: "check", plan: 1, round: 1, check: "look" };
+		const [plan] = s.run.plans;
+		const [step] = plan.steps;
+		const report = { ...aDraft({ status: "stop" }), step: "before", stop: { words: "", evidence: "250", in_spec: true } };
+		const steps = ruling ? [{ ...step, name: "before", report, ruling }, step] : [step];
+		return { s, prompt: stepText({ ...s.run, plans: [{ ...plan, steps }] }, s.dir, work).prompt };
+	};
+	it("a check gets the skill that its prompt names, and a folder for its evidence", async (t) => {
+		const skill = makeTmp(t);
+		write(skill, { "SKILL.md": "---\nname: look\ndescription: Look at the app.\n---\nThe words of the skill.\n" });
+		const { s, prompt } = aCheckStep(t, "/skill:look\nmore words");
+		const shot = path.join(s.dir.step(s.name).evidence, "shot.txt");
+		// A single value becomes a list, by the schema.
+		const sent = { ...aDraft(), findings: [], not_checked: "the phone: none here", evidence: shot };
+		const says: Say[] = [[bash(`echo seen > '${shot}'`)], [["report_step", sent]]];
+		const ran = await runStep(t, s, says, { prompt, flags: ["--skill", skill] });
+		assert.match(ran.seen[0], /The words of the skill\.[\s\S]*\n\nmore words$/);
+		assert.deepEqual([ran.exit, ran.report?.not_checked, ran.report?.evidence], [0, ["the phone: none here"], [shot]]);
+		assert.equal(fs.readFileSync(shot, "utf8"), "seen\n");
+	});
+	it("a check that is only a skill gets the skill's words also after a ruling", async (t) => {
+		const skill = makeTmp(t);
+		write(skill, { "SKILL.md": "---\nname: look\ndescription: Look at the app.\n---\nThe words of the skill.\n" });
+		const { s, prompt } = aCheckStep(t, "/skill:look", "250 is fine.");
+		const ran = await runStep(t, s, [report({ findings: [] })], { prompt, flags: ["--skill", skill] });
+		assert.match(ran.seen[0], /The words of the skill\.[\s\S]*\n\nThe step before you, `before`, stopped: 250\nThe owner ruled on that: 250 is fine\.\nGo on/);
+		assert.equal(ran.exit, 0);
+	});
+	it("a check's text that begins with a dash is a message to Pi", async (t) => {
+		const { s, prompt } = aCheckStep(t, "- open the app");
+		const ran = await runStep(t, s, [report({ findings: [] })], { prompt });
+		assert.deepEqual([ran.exit, ran.seen[0].trim()], [0, "- open the app"]);
+	});
+
 	for (const [kind, drafted] of [
-		["review", () => ({ findings: [{ text: "x", category: "correctness", blocking: true }] })],
+		["review", () => ({ findings: [{ text: "x", category: "correctness", blocking: true }], rechecked: [{ id: "F1", holds: true, why: "" }] })],
 		["fix", () => ({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] })],
+		["redfix", () => ({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] })],
 		["audit", (s) => ({ audit_file: path.join(s.dir.step("audit1").root, "audit.md"), gaps: ["g"] })],
 		["plan", (s) => ({ plan_path: path.join(s.repo, "docs/p.md"), recommended_executor: "executing-plans", recommended_executor_reason: "small" })],
-	] as ["review" | "fix" | "audit" | "plan", (s: ReturnType<typeof makeStep>) => Partial<Draft>][])
+		["check", () => ({ findings: [{ text: "x", category: "correctness", blocking: true }], not_checked: ["the phone: none here"] })],
+	] as ["review" | "fix" | "redfix" | "audit" | "plan" | "check", (s: ReturnType<typeof makeStep>) => Partial<Draft>][])
 		it(`each kind can send what the engine takes: ${kind}`, async (t) => {
-			const s = makeStep(t, kind, { findings: kind === "fix" ? [F1] : [] });
+			const fixed: Finding = { ...F1, answer: { result: "fixed", detail: "x", by: "p1-fix1" } };
+			const s = makeStep(t, kind, { findings: kind === "fix" || kind === "redfix" ? [F1] : kind === "review" ? [fixed] : [] });
 			if (kind === "audit") write(s.dir.step("audit1").root, { "audit.md": "x" });
 			if (kind === "plan") write(s.repo, { "docs/p.md": "x" });
 			const x = drafted(s);
 			const ran = await runStep(t, s, [report(x)]);
-			assert.deepEqual([ran.exit, ran.report], [0, { step: s.name, ...aDraft(x) }]);
+			assert.deepEqual([ran.exit, ran.report], [0, { step: s.name, ...aDraft(x), ...(kind === "review" && { head: s.commit }) }]);
 		});
 });

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
-import type { StepReport } from "../core/state.ts";
-import { readJson, writeJson } from "../io/dir.ts";
+import type { Finding, StepReport } from "../core/state.ts";
+import { readJson, saveState, writeJson } from "../io/dir.ts";
 import { StepSession, type StepState } from "../step/session.ts";
-import { aDraft, commit, git, makeStep, makeTmp } from "./repo.ts";
+import { aDraft, commit, git, makeStep, makeTmp, write } from "./repo.ts";
 
 const who = (session_id = "s1") => ({ session_id, session_file: `/x/${session_id}.jsonl` });
 const open = (s: ReturnType<typeof makeStep>, id?: string) => new StepSession(s.dir.root, s.name, who(id));
@@ -33,11 +34,46 @@ test("what says nothing does not get into the lists of a report", (t) => {
 		assert.deepEqual([stored(s)?.commits, stored(s)?.decisions, stored(s)?.manual_checks], [[], ["Kept the old name, none of the callers changes."], []]);
 	}
 });
+test("a review's report names the commit it reviewed", (t) => {
+	const answered: Finding = {
+		id: "F1", by: "p1-execute", text: "x", category: "correctness", blocking: true,
+		answer: { result: "fixed", detail: "x", by: "p1-fix1" }, rechecked: null,
+	};
+	const s = makeStep(t, "review", { findings: [answered] });
+	const step = open(s);
+	const sent = { ...aDraft({ findings: [] }), head: "0000000" };
+	assert.match(step.report(sent)!, /F1 without/);
+	assert.equal(step.report({ ...sent, rechecked: [{ id: "F1", holds: true, why: "" }] }), null);
+	assert.equal(stored(s)?.head, s.commit);
+});
 test("a stop of the spec is marked as one", (t) => {
 	const s = makeStep(t, "execute");
 	const stop = { words: "the price is over 200 dollars", evidence: "250" };
 	assert.equal(open(s).report(aDraft({ status: "stop", stop })), null);
 	assert.deepEqual(stored(s)?.stop, { ...stop, in_spec: true });
+});
+test("evidence is kept in the run's folder", (t) => {
+	const s = makeStep(t, "check");
+	const step = open(s);
+	const folder = s.dir.step(s.name).evidence;
+	assert.deepEqual(fs.readdirSync(folder), []); // it is there before the session writes into it
+	const elsewhere = makeTmp(t);
+	write(elsewhere, { "one/shot.png": "1", "two/shot.png": "2" });
+	write(folder, { "kept.txt": "kept" });
+	const [one, two, kept] = [path.join(elsewhere, "one/shot.png"), path.join(elsewhere, "two/shot.png"), path.join(folder, "kept.txt")];
+	// a.txt: from the worktree.
+	const evidence = [one, kept, two, "a.txt", one];
+	assert.match(step.report(aDraft({ findings: [], evidence: [...evidence, "no.png"] }))!, /no file .*no\.png/);
+	const locked = path.join(elsewhere, "locked.png");
+	fs.writeFileSync(locked, "3");
+	fs.chmodSync(locked, 0);
+	assert.match(step.report(aDraft({ findings: [], evidence: [...evidence, locked] }))!, /locked\.png cannot be read/);
+	assert.deepEqual(fs.readdirSync(folder), ["kept.txt"]); // nothing is copied for a report that does not hold
+	assert.equal(step.report(aDraft({ findings: [], evidence })), null);
+	const stored_at = ["shot.png", "kept.txt", "shot-2.png", "a.txt"].map((name) => path.join(folder, name));
+	assert.deepEqual(stored(s)?.evidence, stored_at);
+	assert.deepEqual(stored_at.map((file) => fs.readFileSync(file, "utf8")), ["1", "kept", "2", "a\n"]);
+	assert.equal(fs.readdirSync(folder).length, 4);
 });
 test("the fifth bad report is stored as failed", (t) => {
 	const s = makeStep(t, "review");
@@ -207,7 +243,15 @@ test("a step works in its plan's worktree and lane, an audit in the integration 
 	assert.deepEqual([worktree, branch, env, base], [s.repo, "demo-1-a", { A: "1", B: "2" }, "refs/heads/demo"]);
 	const a = makeStep(t, "audit");
 	const audit = open(a).place();
-	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, a.run.base_commit]);
+	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, "refs/heads/main"]);
+});
+test("a step of the merge into the main branch compares with that branch", (t) => {
+	const s = makeStep(t, "audit");
+	const { audits: [{ steps }] } = s.run;
+	const delivery = { d: 1, moved: true, conflict: null, steps, checks: null, result: null };
+	saveState(s.dir, { ...s.run, audits: [], deliveries: [delivery] });
+	const { worktree, branch, base } = open(s).place();
+	assert.deepEqual([worktree, branch, base], [s.run.integration_worktree, "demo", "refs/heads/main"]);
 });
 for (const [kind, branch] of [["execute", "demo-1-a"], ["audit", "demo"]] as const) test(`a report is refused off the branch of the step: ${kind}`, (t) => {
 	const s = makeStep(t, kind);

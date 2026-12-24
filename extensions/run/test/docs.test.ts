@@ -1,5 +1,7 @@
 /** What the package's skill, documents, manifest and text templates say, checked against its files. */
 import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -7,7 +9,7 @@ import { orchestratorText } from "../host/ask.ts";
 import { stepLaunch } from "../host/prompts.ts";
 import { runDir } from "../io/dir.ts";
 import { draft, Host } from "./host.ts";
-import { aRun } from "./repo.ts";
+import { aRun, git, makeTmp, type T } from "./repo.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const SKILL = "skills/spec-runner/SKILL.md";
@@ -15,6 +17,12 @@ const read = (file: string) => fs.readFileSync(path.join(ROOT, file), "utf8");
 /** The files that match, as paths from the package's root. */
 const filesOf = (...patterns: string[]) =>
 	fs.globSync(patterns, { cwd: ROOT }).filter((file) => fs.statSync(path.join(ROOT, file)).isFile());
+/** The toy repo of the dry run. */
+function makeToy(t: T, variant = ""): string {
+	const repo = path.join(makeTmp(t), "repo");
+	execFileSync("bash", [path.join(import.meta.dirname, "dry-run/make-toy-repo.sh"), repo, variant], { stdio: "pipe" });
+	return repo;
+}
 
 test("the skill has its name and a description that Pi takes", () => {
 	const front = /^---\n([\s\S]*?)\n---\n/.exec(read(SKILL))![1];
@@ -72,4 +80,48 @@ test("every placeholder of the text templates is filled", () => {
 	};
 	assert.deepEqual(fs.readdirSync(path.join(ROOT, "extensions/run/text")).toSorted(), Object.keys(filled).toSorted());
 	for (const [name, fill] of Object.entries(filled)) assert.doesNotMatch(fill(), /\{\{/, name);
+});
+
+test("the README names every tool that the owner's word can start, and both kinds of checks", () => {
+	const readme = read("README.md");
+	// The tools of the decisions are not in there: their messages name them.
+	const tools = new Set(read("extensions/run/text/orchestrator.md").match(/\brun_\w+/g));
+	assert.ok(tools.has("run_integrate"));
+	for (const tool of tools) assert.ok(readme.includes(`\`${tool}\``), tool);
+	const example = /```markdown\n([\s\S]*?)```/.exec(readme)?.[1] ?? "";
+	assert.match(example, /`npm test`/);
+	assert.match(example, /`\/skill:[a-z-]+`/);
+});
+
+test("the toy's check fails once, then passes when the word is in `docs/usage.md`", async (t) => {
+	const repo = makeToy(t);
+	const lanes = ["one", "two"].map((name) => path.join(path.dirname(repo), name));
+	for (const lane of lanes) git(repo, "worktree", "add", "-q", "-b", path.basename(lane), lane);
+	const check = async (cwd: string) => {
+		const child = spawn("bash", [".pi/skills/check-usage/check.sh"], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+		const [said, [code]] = await Promise.all([child.stdout.toArray(), once(child, "close")]);
+		return { code, said: Buffer.concat(said).toString().trim() };
+	};
+
+	const first = await Promise.all([...lanes, ...lanes, ...lanes].map(check));
+	const word = /^`docs\/usage\.md` does not name the release word `(\S+)`: add a line with it$/.exec(first[0].said)?.[1];
+	assert.ok(word, first[0].said);
+	for (const ran of first) assert.deepEqual(ran, { code: 1, said: first[0].said }); // all of one word
+	for (const at of [repo, ...lanes]) assert.equal(git(at, "status", "--porcelain"), "");
+
+	fs.appendFileSync(path.join(lanes[0], "docs/usage.md"), `The release word is ${word}.\n`);
+	assert.equal((await check(lanes[0])).code, 0);
+	assert.deepEqual(await check(lanes[1]), first[0]);
+});
+
+test("every variant of the toy asks for that check, and only --stop has a stop point that its repo meets", (t) => {
+	for (const variant of ["", "--blocked", "--parallel", "--stop"]) {
+		const repo = makeToy(t, variant);
+		const text = (file: string) => fs.readFileSync(path.join(repo, file), "utf8").replace(/\s+/g, " ");
+		assert.match(text("AGENTS.md"), /Before a merge, `\/skill:check-usage` has to pass, in a session of its own\./, variant);
+		assert.match(text(".pi/skills/check-usage/SKILL.md"), /^--- name: check-usage /, variant);
+		assert.match(text("src/index.js"), /^export \{ trim \}/, variant);
+		const stops = /if `src\/index\.js` already exports a function `trim`, stop and report/.test(text("docs/specs/toy-design.md"));
+		assert.equal(stops, variant === "--stop", variant);
+	}
 });

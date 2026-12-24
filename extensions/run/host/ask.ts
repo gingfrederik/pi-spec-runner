@@ -1,15 +1,17 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
+import type { Order } from "../core/after.ts";
+import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { type OpenItem, outcome } from "../core/outcome.ts";
+import { type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
-import { cut, isEnglish, LABELS } from "../core/report.ts";
-import type { Halt, Plan, RunInfo, RunState, Step, StepKind, Time } from "../core/state.ts";
+import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
+import type { CommandCheck, Plan, RunInfo, RunState, Step, Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
-import { bullets, disposition, planName } from "./prompts.ts";
+import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
 
 type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
@@ -64,9 +66,12 @@ function setupFacts(run: RunState): string {
 		"Settle what the sessions and checks of this repo need. Read the `AGENTS.md` / `CLAUDE.md` in the main checkout " +
 			`\`${run.main_checkout}\`, and \`package.json\` or its equivalent where they say nothing. Settle:`,
 		"- `install_command`, for example `npm ci`;",
-		"- `checks`: every check the repo requires before a merge, none of your own. `source` is the file that asks for it. A condition " +
-			"that paths can express becomes `paths`; any other is dropped and the check always runs. `fresh` when the repo says a result " +
-			"must not be reused. `timeout_min` 60 unless the repo says more;",
+		"- `checks`: every check the repo requires before a merge, none of your own. A check is a `command`, or a `prompt` where the " +
+			"repo's instructions name a skill or describe something that no command does. Take the repo's own words, and never make up a " +
+			"check. A command that these instructions name as the repo's verification or its tests, without saying when, is asked for before " +
+			"every merge. A check asked for at the end or before a release belongs here too, with `at: [\"end\"]`. `source` is the file that " +
+			"asks for it. A condition that paths can express becomes `paths`; any other is dropped and the check always runs. `fresh` " +
+			"when the repo says a result must not be reused. `timeout_min` 60 unless the repo says more;",
 		"- `env`: environment variables a rule in the repo's instructions needs in every session and check, usually `{}`;",
 		"- `pi_flags`: extra `pi` flags the repo requires for every step session, usually `[]`;",
 		"- `lane_env`, as follows.",
@@ -113,7 +118,6 @@ function splitFacts(run: RunState, dir: RunDir): string {
 	].join("\n");
 }
 
-const hasTwoLanes = (run: RunState) => (run.setup?.lane_env.length ?? 1) > 1;
 const statusLine = (plan: Plan) => `- ${planName(plan)}: ${plan.status}`;
 
 /** The report files of the plan's ended steps. */
@@ -154,7 +158,14 @@ function stopFacts(run: RunState, { plan: n }: DecisionOf<"stop_check">): string
 		words
 			? "Its words are not in the spec. `met: true` when the spec has this stop point in other words and the evidence meets it."
 			: "`met: true` when the spec has a stop point that this evidence meets.",
+		...ruledOn(run),
 	].join("\n");
+}
+
+/** A ruling can be on this very stop point, in other words. */
+function ruledOn({ notes }: RunState): string[] {
+	if (!notes.length) return [];
+	return ["The owner's notes:", bullets(notes), "What the owner has ruled on in them does not stop the run again: then it is `met: false`."];
 }
 
 /** The stop point that ends a plan, after its merge. */
@@ -164,26 +175,33 @@ function mergedStopFacts(run: RunState, plan: Plan): string {
 		`Its words: “${oneLine(plan.stop_point!)}”`,
 		`Merge commit: \`${plan.merged!.commit}\`.`,
 		`Check it read-only in \`${run.integration_worktree}\`.`,
+		...ruledOn(run),
 	].join("\n");
 }
 
-function compareFacts(run: RunState, { plan: n, run: at, check }: DecisionOf<"compare">): string {
-	const plan = planOf(run, n);
-	const { command } = run.setup!.checks.find((c) => c.name === check)!;
+/** Where a check ran that belongs to no plan. */
+const placeName = (run: RunState, at: "end" | "main") => (at === "end" ? "at the end of the run" : `at the merge into \`${run.main_branch}\``);
+
+/** The decision names the checks as `run`: of a plan their place in its list, at the end the round's `g`, of a merge its `d`. */
+function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf<"compare">): string {
+	const plan = typeof at === "number" ? planOf(run, at) : null;
+	const round = at === "main" ? run.deliveries.find((x) => x.d === index) : run.audits.find((a) => a.g === index);
+	const now = plan ? plan.check_runs[index - 1] : round!.checks!;
+	// Only a command has a result in the baseline.
+	const { command } = run.setup!.checks.find((c) => c.name === check) as CommandCheck;
+	const where = typeof at === "number" ? `for ${planName(planOf(run, at))}` : placeName(run, at);
 	const logOf = (results: { check: string; log: string }[]) => results.find((r) => r.check === check)!.log;
 	return [
-		`The check \`${check}\` (\`${command}\`) is red for ${planName(plan)}, and it was red in the baseline before the run.`,
+		`The check \`${check}\` (\`${command}\`) is red ${where}, and it was red in the baseline before the run.`,
 		`- Log in the baseline: \`${logOf(run.baseline!.results)}\``,
-		`- Log now: \`${logOf(plan.check_runs[at - 1].results)}\``,
+		`- Log now: \`${logOf(now.results)}\``,
 		"Does it fail now for a reason it did not have in the baseline?",
 	].join("\n");
 }
 
 function reviseFacts(run: RunState, dir: RunDir, { plan: n }: DecisionOf<"revise">): string {
 	const merged = planOf(run, n);
-	const open = merged.findings
-		.filter((f) => f.answer?.result !== "fixed")
-		.map((f) => `- ${f.id} (${f.blocking ? "blocking" : "not blocking"}) — ${oneLine(f.text)} — ${disposition(f)}`);
+	const open = merged.findings.filter((f) => f.answer?.result !== "fixed").map(findingLine);
 	return [
 		`The merged ${planName(merged)}, as \`${merged.merged!.commit}\`. Its scope: ${oneLine(merged.scope)}`,
 		"Read the reports of its steps for deferred items and deviations:",
@@ -211,51 +229,142 @@ function pendingPlan(plan: Plan): string {
 
 function finishFacts(run: RunState): string {
 	const { result, items } = outcome(run);
+	const passed = passedChecks(run);
 	return [
 		`The run is over. Its result, computed by code: ${result}.`,
 		...(run.plans.length ? ["", "How the plans ended:", ...run.plans.map(endedPlan)] : []),
-		...(items.length ? ["", "Open items:", bullets(items.map(openItem))] : []),
-		...(run.halt ? ["", haltText(run.halt)] : []),
+		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),
+		...(run.halt ? ["", haltText(run)] : []),
+		...ownerTasksAsked(run),
+		// The steps' texts above tell of a check that was red, or that has to run yet. Before them this did not help: the opening said so too.
+		...(passed.length ? ["", `The run does these checks by itself, so never write that someone has to run them. They passed: ${passed.join(", ")}.`] : []),
 		"",
 		"Write `opening`, at most 5 lines: what was built and what to look at first. Do not repeat the result or call the run complete " +
 			`when it is not. Write it in ${run.language}.`,
+		...laterWork(run),
 		"The report's first line says what the run left undone. Work that only the owner can do is not open: the report lists it under " +
 			"“Only you can do”, so never call it open.",
 		...(isEnglish(run.language) ? [] : ["", labelsAsked(run.language)]),
 	].join("\n");
 }
 
+/** A blocked or skipped plan stays so in the list. Without this the opening says that its work is not built, also when a later plan did it. */
+function laterWork(run: RunState): string[] {
+	const later = laterPlans(run).filter((p) => p.merged);
+	if (!later.length) return [];
+	const built = (p: Plan) =>
+		`${planName(p)}: ${executed(p)?.report!.summary ?? ""}${changedBy(p).map((s) => ` — then ${s.name}: ${s.report!.summary}`).join("")}`;
+	return [
+		"That a plan is blocked or skipped does not say that its work is not built: a later plan can have done it. Before you write that " +
+			"something is not built, look for it in what these later plans built and merged:",
+		bullets(later.map(built)),
+	];
+}
+
+/** With the place: a check that passed there can be red since, for a plan that did not merge. The baseline says nothing about the work. */
+function passedChecks(run: RunState): string[] {
+	const round = ({ result }: LastResult) => run.audits.find((a) => a.checks?.results.includes(result!))!.g;
+	return [...ownResults(run)]
+		.filter(([, { at, result }]) => at !== "baseline" && result?.ok)
+		.map(([name, last]) => `\`${name}\` ${last.at === "end" ? `at the end, in round ${round(last)}` : `at the merge of plan ${last.at}`}`);
+}
+
+const executed = (plan: Plan) => plan.steps.find((s) => s.kind === "execute" && s.report?.status === "done");
+
 /** The model hears of no plan's end, unless it had something to decide about it. */
 function endedPlan(plan: Plan): string {
-	if (!plan.merged) return statusLine(plan);
-	const ended = (kind: StepKind) => plan.steps.filter((s) => s.kind === kind && s.report?.status === "done");
+	const reviews = plan.steps.filter((s) => s.kind === "review" && s.report?.status === "done");
 	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
+	// The executor says that it left out the review: the run does it.
+	const built = plan.merged ? `, reviews: ${reviews.length} — ${summary(executed(plan))}` : "";
+	return [`${statusLine(plan)}${built}`, ...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`)].join("\n");
+}
+
+function ownerTasksAsked(run: RunState): string[] {
+	const items = ownerItems(run);
+	if (!items.length) return [];
 	return [
-		// The executor says that it left out the review: the run does it.
-		`${statusLine(plan)}, reviews: ${ended("review").length} — ${summary(ended("execute")[0])}`,
-		...changedBy(plan).map((step) => `  - then ${step.name}: ${summary(step)}`),
-	].join("\n");
+		"",
+		"What the steps left to the owner:",
+		...items.map(({ step, text }, i) => `${i + 1}. ${step}: ${text}`),
+		`Put what is still left for the owner into \`owner_tasks\`: each thing once, in one short line in ${run.language}, with the numbers that ` +
+			"it stands for as `from`. What is no work for the owner goes into `no_tasks`, each number with the reason as `why`: what the run " +
+			"did itself, what belongs to another plan of the run, and what a later step took back. Every number has to be in one of the two, once.",
+	];
 }
 
 function labelsAsked(language: string): string {
 	return `Give \`labels\`: each of these words in ${language}:\n${bullets([...LABELS])}\nThe key is the English word as written here.`;
 }
 
-function openItem({ kind, plan, text }: OpenItem): string {
+function openItem(run: RunState, { kind, plan, text, check }: OpenItem): string {
 	switch (kind) {
 		case "plan": return `plan ${plan} is ${text}`;
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
-		case "check": return `check \`${text}\` is red or did not run`;
+		case "sync": return `merge of \`${run.main_branch}\` into the run's branch: ${text}`;
+		case "check": return `check \`${text}\`: ${whyOpen(run, text, ownResults(run).get(text)!)}`;
+		case "unchecked": return `not checked by ${check}: ${text}`;
 	}
 }
 
-function haltText({ why, plan, words, evidence }: Halt): string {
+function haltText(run: RunState): string {
+	const { why, plan, words, evidence } = run.halt!;
 	if (why !== "stop_point") return `The run halted (\`${why}\`):\n${fenced(evidence)}`;
-	const where = plan === null ? "the audit" : `plan ${plan}`;
+	const where = plan === null ? endPlace(run) : `plan ${plan}`;
 	const which = words ? `: “${oneLine(words)}”` : "";
 	return `The run halted at ${where}: a stop point of the spec is met${which}\n${fenced(evidence)}`;
+}
+
+/** The answer to an order that was taken. `run`: as it was before the order. */
+export function orderedText(run: RunState, order: Order): string {
+	const end = "Tell the owner so, and end your turn.";
+	const only = (rest: string) => `One message is one order. If the owner asked for more, say that it ${rest}.`;
+	switch (order.do) {
+		case "rule":
+			return [
+				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
+				...(run.halt?.why === "baseline"
+					? ["The baseline is done again, with the same setup. When the setup is wrong, for example its install command, only a new run helps."]
+					: []),
+				only("waits for the next report"),
+				end,
+			].join("\n");
+		case "feedback":
+			return `Recorded: the feedback becomes a plan of this run, and a new report comes into this tab.\n${only("waits for the next report")}\n${end}`;
+		case "integrate": {
+			const left = run.plans.filter((p) => p.status !== "merged");
+			const named = left.map((p) => `${statusLine(p)}, ${p.branch ? `branch \`${p.branch}\`` : "no branch"}`);
+			return [
+				`Ordered: the merge into \`${run.main_branch}\` has begun, and what comes of it is shown in this tab.`,
+				...(left.length ? ["Not in the merge:", ...named, "Name them to the owner."] : []),
+				...(left.length || run.halt ? ["Say too that after the merge no ruling and no feedback is possible in this run."] : []),
+				only("was not taken"),
+				end,
+			].join("\n");
+		}
+	}
+}
+
+/** What came of the last order to merge, in one line for the owner. */
+export function mergeLine({ deliveries, main_branch, halt }: RunState): string {
+	const result = deliveries.at(-1)!.result!;
+	if ("commit" in result) {
+		const left = result.stayed.length ? ` Still there: ${oneLine(result.stayed.join("; "))}` : "";
+		return `Merged into \`${main_branch}\` as \`${result.commit}\`.${left}`;
+	}
+	const repair = halt ? "rule on what halted the run" : "give feedback that repairs it";
+	return `Not merged into \`${main_branch}\`: ${oneLine(result.refused)}. Set that right and order the merge again, or ${repair}.`;
+}
+
+function deliveryStatus({ deliveries, main_branch }: RunState): string[] {
+	const last = deliveries.at(-1);
+	if (!last) return [];
+	const { result } = last;
+	if (!result) return [`The merge into \`${main_branch}\` is under way.`];
+	if ("refused" in result) return [`The last order to merge into \`${main_branch}\` was refused:\n${fenced(result.refused)}`];
+	return [`Merged into \`${main_branch}\` as \`${result.commit}\`.`, ...(result.stayed.length ? ["Still there:", ...result.stayed] : [])];
 }
 
 export function statusText(run: RunState, now: Time, dir: RunDir): string {
@@ -268,18 +377,22 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 		`Run \`${run.slug}\`.`,
 		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
 		...(running.length ? ["Running steps:", ...running] : []),
-		...(decision ? [`Open decision: ${decisionName(decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
+		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
 		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
-		...(halt ? [haltText(halt)] : []),
+		...(halt ? [haltText(run)] : []),
+		...deliveryStatus(run),
 		...(ended ? [`The run ended at ${ended}. Its report: \`${dir.report}\``] : []),
 	].join("\n");
 }
 
-function decisionName(decision: Decision): string {
+function decisionName(run: RunState, decision: Decision): string {
 	switch (decision.kind) {
 		case "answer": return `answer (question \`${decision.question}\`)`;
-		case "stop_check": return `stop_check (${decision.plan === null ? "the audit" : `plan ${decision.plan}`})`;
-		case "compare": return `compare (check \`${decision.check}\` of plan ${decision.plan})`;
+		case "stop_check": return `stop_check (${decision.plan === null ? endPlace(run) : `plan ${decision.plan}`})`;
+		case "compare": {
+			const where = typeof decision.plan === "number" ? `of plan ${decision.plan}` : placeName(run, decision.plan);
+			return `compare (check \`${decision.check}\` ${where})`;
+		}
 		case "revise": return `revise (after plan ${decision.plan})`;
 		default: return decision.kind;
 	}

@@ -1,7 +1,8 @@
 /** A step's session as files: its refusals and reminders, its report, and a state that the engine reads. */
 import fs from "node:fs";
-import { stepOf } from "../core/plans.ts";
-import type { Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
+import path from "node:path";
+import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
+import type { Delivery, Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 import { loadState, readIntact, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
@@ -40,7 +41,8 @@ export class StepSession {
 	constructor(root: string, name: string, who: Pick<StepState, "session_id" | "session_file">) {
 		this.dir = runDir(root);
 		this.name = name;
-		const { worktree } = this.place();
+		const { worktree, step } = this.place();
+		if (step.kind === "check") fs.mkdirSync(this.dir.step(name).evidence, { recursive: true }); // its prompt sends the model there
 		const old = readIntact<StepState>(this.dir.step(name).state);
 		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null };
 		this.state = {
@@ -52,14 +54,18 @@ export class StepSession {
 	}
 
 	/** Read anew each time. base: what the engine's checks compare with. */
-	place(): { run: RunState; step: Step; plan: Plan | null; worktree: string; branch: string; env: Record<string, string>; base: string } {
+	place(): {
+		run: RunState; step: Step; plan: Plan | null; delivery: Delivery | null;
+		worktree: string; branch: string; env: Record<string, string>; base: string;
+	} {
 		const run = loadState(this.dir);
 		const found = run && stepOf(run, this.name);
 		if (!found) throw new Error(`there is no step ${this.name} in ${this.dir.state}`);
-		const { step, plan } = found;
+		const { step, plan, delivery } = found;
 		const { worktree, branch } = plan ?? { worktree: run.integration_worktree, branch: run.slug };
 		if (!worktree || !branch) throw new Error(`the plan of ${this.name} has no worktree`);
-		return { run, step, plan, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base: plan ? branchRef(run.slug) : run.base_commit };
+		const base = branchRef(plan ? run.slug : run.main_branch);
+		return { run, step, plan, delivery, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base };
 	}
 
 	/** `report.json` is there: the step is over. */
@@ -75,13 +81,16 @@ export class StepSession {
 	/** Null: stored, the step is over. Otherwise the text for the model. The same holds for `refuse` and `remind`. */
 	report(draft: Draft): string | null {
 		const { step, plan, worktree, branch } = this.place();
-		const open = plan?.findings.filter((f) => !f.answer) ?? [];
+		const open = plan ? openFindings(plan) : [];
+		const recheck = plan && step.kind === "review" ? toRecheck(plan) : [];
 		const spec = fs.readFileSync(this.dir.spec, "utf8");
 		const subagents = liveSubagents(this.state.session_id);
-		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, subagents, spec });
+		const { report, problems } = checkReport(draft, { kind: step.kind, worktree, branch, start: this.state.start, open, recheck, subagents, spec });
 		if (problems.length) return this.refuse(problems.join("\n"), draft);
 		const { stop, ...rest } = report;
-		this.store(rest.status === "stop" && stop ? { ...rest, stop: { ...stop, in_spec: true } } : rest);
+		if (rest.evidence) rest.evidence = this.keep(rest.evidence);
+		const reviewed = step.kind === "review" && { head: snapshot(worktree).head };
+		this.store({ ...rest, ...(rest.status === "stop" && stop && { stop: { ...stop, in_spec: true } }), ...reviewed });
 		return null;
 	}
 
@@ -141,9 +150,30 @@ export class StepSession {
 		}
 	}
 
+	/** Copies the files into the step's `evidence` folder, which outlives the worktree, and returns where they are there. */
+	private keep(files: string[]): string[] {
+		const { evidence } = this.dir.step(this.name);
+		fs.mkdirSync(evidence, { recursive: true });
+		const folder = fs.realpathSync.native(evidence); // the files are real paths
+		return [...new Set(files)].map((file) => {
+			if (file.startsWith(`${folder}${path.sep}`)) return file;
+			const copy = freeName(folder, path.basename(file));
+			fs.copyFileSync(file, copy);
+			return copy;
+		});
+	}
+
 	private store(report: Omit<StepReport, "step">): void {
 		writeJson(this.dir.step(this.name).report, { ...report, step: this.name } satisfies StepReport); // last: the model can send a `step` too
 	}
+}
+
+/** A path in the folder that nothing has: the name, or the name with a number. */
+function freeName(folder: string, name: string): string {
+	const { name: stem, ext } = path.parse(name);
+	let file = path.join(folder, name);
+	for (let n = 2; fs.existsSync(file); n++) file = path.join(folder, `${stem}-${n}${ext}`);
+	return file;
 }
 
 /** In a text that is no JSON, whatever the quotes are and however they are escaped. */

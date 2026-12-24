@@ -1,9 +1,10 @@
 /** Which judgement the model has to make now. */
+import { openDelivery } from "./after.ts";
 import { lastRun, verdict } from "./checks.ts";
 import { runOver } from "./outcome.ts";
 import { isDoing, openAuditStop, revisionIsDue, stopIsOpen } from "./plans.ts";
-import type { Decision, Facts, Talk } from "./protocol.ts";
-import type { RunState, Time } from "./state.ts";
+import type { At, Decision, Facts, Talk } from "./protocol.ts";
+import type { CheckRun, RunState, Time } from "./state.ts";
 
 /** Reminders to turns that ended without an answer; after the last one the fallback applies. */
 export const MAX_REMINDERS = 2;
@@ -19,19 +20,22 @@ export const OUTAGE_DAYS = 8;
 /** Every open judgement, the most urgent first. A question goes first: its step stands still. */
 export function dueDecisions(state: RunState): Decision[] {
 	const due: Decision[] = [];
+	const compare = (plan: At, run: number, checks: CheckRun | null) => {
+		for (const check of checks ? verdict(state, checks).undecided : []) due.push({ kind: "compare", plan, run, check });
+	};
 	for (const { id, step, answer } of state.questions)
 		if (answer === null && isDoing(state, step)) due.push({ kind: "answer", question: id });
 	if (runOver(state) && !state.opening) due.push({ kind: "finish" });
+	const delivery = openDelivery(state);
+	if (delivery) compare("main", delivery.d, delivery.checks);
 	if (state.halt) return due;
 	if (!state.setup) due.push({ kind: "setup" });
 	if (state.baseline && !state.plans.length) due.push({ kind: "split" });
 	for (const plan of state.plans.filter(stopIsOpen)) due.push({ kind: "stop_check", plan: plan.n });
 	if (openAuditStop(state)) due.push({ kind: "stop_check", plan: null });
-	for (const plan of state.plans.filter((p) => p.status === "running")) {
-		const run = lastRun(plan);
-		for (const check of run ? verdict(state, run).undecided : [])
-			due.push({ kind: "compare", plan: plan.n, run: plan.check_runs.length, check });
-	}
+	for (const plan of state.plans.filter((p) => p.status === "running")) compare(plan.n, plan.check_runs.length, lastRun(plan));
+	const round = state.audits.at(-1);
+	if (round) compare("end", round.g, round.checks);
 	for (const plan of state.plans.filter(revisionIsDue)) due.push({ kind: "revise", plan: plan.n });
 	return due;
 }

@@ -5,7 +5,8 @@ import path from "node:path";
 import type { RunEvent } from "../core/protocol.ts";
 import type { RunState } from "../core/state.ts";
 
-export type StepDir = { root: string; contract: string; launch: string; process: string; state: string; report: string };
+/** evidence: the folder for the files that a check's report names. */
+export type StepDir = { root: string; contract: string; launch: string; process: string; state: string; report: string; evidence: string };
 export type RunDir = {
 	root: string;
 	state: string;
@@ -44,6 +45,7 @@ export function runDir(root: string): RunDir {
 		process: at(...names, "process.json"),
 		state: at(...names, "state.json"),
 		report: at(...names, "report.json"),
+		evidence: at(...names, "evidence"),
 	});
 	return {
 		root,

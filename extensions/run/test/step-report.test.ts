@@ -7,7 +7,7 @@ import { checkReport, type Draft, snapshot, type StepPlace } from "../step/repor
 import { aDraft, commit, git, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
 const at = (worktree: string, kind: StepKind = "execute", x: Partial<StepPlace> = {}): StepPlace => ({
-	kind, worktree, branch: "main", start: snapshot(worktree), open: [], subagents: [], spec: SPEC, ...x,
+	kind, worktree, branch: "main", start: snapshot(worktree), open: [], recheck: [], subagents: [], spec: SPEC, ...x,
 });
 /** Each pattern matches one problem, in this order, and there are no others. */
 function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
@@ -15,7 +15,7 @@ function refuses(draft: Draft, place: StepPlace, ...patterns: RegExp[]) {
 	assert.equal(problems.length, patterns.length, problems.join("\n"));
 	patterns.forEach((p, i) => assert.match(problems[i], p));
 }
-const finding = (id: string, blocking = false): Finding => ({ id, by: "p1-review1", text: "x", category: "correctness", blocking, answer: null });
+const finding = (id: string, blocking = false): Finding => ({ id, by: "p1-review1", text: "x", category: "correctness", blocking, answer: null, rechecked: null });
 
 test("a done report holds what the engine takes from its kind", (t) => {
 	const repo = makeRepo(t);
@@ -148,6 +148,19 @@ test("a planner's plan may stay uncommitted, and nothing else", (t) => {
 	write(repo, { "left.txt": "x" });
 	refuses(plan, at(repo, "plan"), /not clean[\s\S]*left\.txt$/);
 });
+test("a planner that does not name its plan is asked for it, and not to commit or remove it", (t) => {
+	const repo = makeRepo(t);
+	write(repo, { "docs/superpowers/plans/a.md": "x" });
+	const { problems } = checkReport(aDraft({ recommended_executor: "executing-plans" }), at(repo, "plan"));
+	assert.deepEqual(problems, ["plan_path: name the plan file you wrote."]);
+	const outside = path.join(makeTmp(t), "a.md");
+	fs.writeFileSync(outside, "x");
+	for (const plan_path of ["", "docs", "no.md", outside]) {
+		const wrong = checkReport(aDraft({ plan_path, recommended_executor: "executing-plans" }), at(repo, "plan")).problems;
+		assert.equal(wrong.length, 1, plan_path);
+		assert.match(wrong[0], /^plan_path: (there is no file|.* is not in this worktree)/);
+	}
+});
 test("named files exist, and a plan is in the worktree", (t) => {
 	const repo = makeRepo(t);
 	const outside = path.join(makeTmp(t), "p.md");
@@ -171,6 +184,58 @@ test("a review and an audit change nothing", (t) => {
 		write(repo, { "before.txt": "left by the install" });
 	}
 });
+test("a check changes nothing, and says what it found", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "check");
+	refuses(aDraft(), place, /findings.*\[\]/);
+	refuses(aDraft({ status: "blocked" }), place);
+	refuses(aDraft({ findings: [{ text: "None found", category: "c", blocking: false }] }), place, /findings.*names nothing/);
+	refuses(aDraft({ findings: [] }), place);
+	// Entries that say nothing are dropped from the two lists, as Pi makes ["[]"] of "[]".
+	const said = checkReport(aDraft({ findings: [], not_checked: ["[]", "None.", "the phone: there is none here"], evidence: ["", "[]", " "] }), place);
+	assert.deepEqual([said.problems, said.report.not_checked, said.report.evidence], [[], ["the phone: there is none here"], []]);
+	// A path is the session's: from its worktree.
+	assert.deepEqual(checkReport(aDraft({ findings: [], evidence: ["a.txt"] }), place).report.evidence, [path.join(repo, "a.txt")]);
+	const folder = makeTmp(t);
+	for (const status of ["done", "blocked"] as const)
+		refuses(aDraft({ status, findings: [], evidence: ["no.png", folder, "a.txt", "the page is blank ".repeat(100)] }), place,
+			/no file .*no\.png.*folder/, new RegExp(`no file ${folder}\\.`), /no file .*the page is blank/);
+	// A stop is not held back over a file.
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const stopped = checkReport(aDraft({ status: "stop", stop, evidence: ["no.png", "a.txt"] }), place);
+	assert.deepEqual([stopped.problems, stopped.report.evidence], [[], [path.join(repo, "a.txt")]]);
+	write(repo, { "note.txt": "x" });
+	refuses(aDraft({ findings: [] }), place, /check: it must change nothing[\s\S]*note\.txt/);
+	commit(repo, {});
+	refuses(aDraft({ findings: [] }), place, new RegExp(`check: it must change nothing.*${place.start.head}`));
+});
+test("a field that this kind's schema lacks is not looked at", (t) => {
+	const repo = makeRepo(t);
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	/** more: Pi lets it through, in any shape. */
+	const takes = (kind: StepKind, more: object, x: Partial<Draft> = {}) => {
+		const { report, problems } = checkReport({ ...aDraft(x), ...more } as Draft, at(repo, kind));
+		assert.deepEqual([problems, report], [[], aDraft(x)], `${kind} ${JSON.stringify(more)}`);
+	};
+	// A stop has its `evidence` too, so a model puts it at the top.
+	for (const x of [{}, { status: "stop", stop }] as const) takes("execute", { evidence: "250", not_checked: "all" }, x);
+	takes("execute", { evidence: ["all tests pass"], not_checked: ["none"] });
+	takes("execute", { plan_path: "no.md", audit_file: 7, answers: "F1 is fixed" });
+	takes("sync", { plan_path: ["no.md"], answers: [{ id: "F1", result: "fixed", detail: "x" }] });
+	const audit = { audit_file: path.join(repo, "a.txt"), gaps: [] };
+	takes("audit", { findings: "none", plan_path: 7 }, audit);
+	takes("audit", { findings: [{ text: "none", category: "c", blocking: false }] }, audit);
+});
+test("evidence that cannot be read is a problem, not a crash", (t) => {
+	const repo = makeRepo(t);
+	const shot = path.join(makeTmp(t), "shot.png");
+	fs.writeFileSync(shot, "x");
+	fs.chmodSync(shot, 0);
+	refuses(aDraft({ findings: [], evidence: [shot] }), at(repo, "check"), /shot\.png cannot be read/);
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const stopped = checkReport(aDraft({ status: "stop", stop, evidence: [shot] }), at(repo, "check"));
+	assert.deepEqual([stopped.problems, stopped.report.evidence], [[], []]);
+});
 test("a fix answers every open finding", (t) => {
 	const repo = makeRepo(t);
 	const own = git(repo, "rev-parse", "--short", "HEAD");
@@ -183,6 +248,46 @@ test("a fix answers every open finding", (t) => {
 	refuses(fix(["F1", "rejected", " "], ["F2", "deferred", "x"], ["F9", "fixed", own]), place, /F1.*detail/, /F9.*F1, F2/);
 	refuses(fix(["F1", "rejected", "holds not"], ["F1", "fixed", own], ["F2", "deferred", "x"]), place, /F1.*twice/);
 	refuses(aDraft({ status: "blocked" }), place);
+});
+test("a redfix answers the open findings, and needs no answers without them", (t) => {
+	const repo = makeRepo(t);
+	const own = git(repo, "rev-parse", "--short", "HEAD");
+	const place = at(repo, "redfix", { open: [finding("F1", true)] });
+	refuses(aDraft(), place, /F1 without an answer/);
+	refuses(aDraft({ answers: [{ id: "F1", result: "fixed", detail: own }] }), place);
+	refuses(aDraft({ status: "blocked" }), place);
+	refuses(aDraft(), at(repo, "redfix"));
+	refuses(aDraft({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] }), at(repo, "redfix"), /F1 is not an open finding/);
+});
+test("a recheck answers every finding it was given", (t) => {
+	const repo = makeRepo(t);
+	const place = at(repo, "review", { recheck: [finding("F1"), finding("F2")] });
+	const review = (...rechecked: [string, boolean, string?][]) =>
+		aDraft({ findings: [], rechecked: rechecked.map(([id, holds, why = ""]) => ({ id, holds, why })) });
+	refuses(review(["F1", true], ["F2", false, "still there"]), place);
+	refuses(aDraft({ findings: [] }), place, /F1, F2/);
+	refuses(review(["F1", true]), place, /F2 without/);
+	refuses(review(["F1", true], ["F2", true], ["F9", true]), place, /F9.*F1, F2/);
+	refuses(review(["F1", true], ["F1", false, "no"], ["F2", true]), place, /F1.*twice/);
+	refuses(review(["F1", false, " "], ["F2", true]), place, /F1.*why/);
+	refuses(aDraft({ status: "blocked" }), place);
+	// With nothing to recheck the field can be left out, and no finding is taken, also an open or a deferred one.
+	const deferred: Finding = { ...finding("F2"), answer: { result: "deferred", detail: "later", by: "p1-fix1" } };
+	const none = at(repo, "review", { open: [finding("F1"), deferred] });
+	refuses(aDraft({ findings: [] }), none);
+	refuses(review(["F1", true], ["F2", true]), none, /F1 is not/, /F2 is not/);
+});
+test("a finding of an executor needs a text that says something", (t) => {
+	const repo = makeRepo(t);
+	const filed = (text: string) => [{ text, category: "correctness", blocking: true }];
+	const stop = { words: "when the price is over 200 dollars", evidence: "it costs 250" };
+	for (const status of ["done", "blocked", "failed", "stop"] as const) {
+		for (const none of [" ", "None.", "No issues found"])
+			refuses(aDraft({ status, ...(status === "stop" && { stop }), findings: filed(none) }), at(repo), /findings.*names nothing.*\[\]/);
+		refuses(aDraft({ status, ...(status === "stop" && { stop }), findings: filed("the total is wrong in a.ts") }), at(repo));
+	}
+	refuses(aDraft({ findings: [] }), at(repo));
+	refuses(aDraft(), at(repo));
 });
 test("a stop is asked for its evidence and the spec's words only", (t) => {
 	const repo = makeRepo(t);

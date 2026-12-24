@@ -1,5 +1,7 @@
 /** What the model's answer to a decision means. */
-import { blockWhenRed } from "./checks.ts";
+import { blockWhenRed, newCheck, runAt } from "./checks.ts";
+import { oneLine, utc } from "./markdown.ts";
+import { ownerItems } from "./outcome.ts";
 import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
@@ -22,9 +24,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			if (question) question.answer = (answer as AnswerTo<"answer">).text;
 			return;
 		}
-		case "setup":
-			s.setup = (answer as AnswerTo<"setup">).setup;
+		case "setup": {
+			const { setup } = answer as AnswerTo<"setup">;
+			s.setup = { ...setup, checks: setup.checks.map(newCheck) };
 			return;
+		}
 		case "split":
 			s.plans = (answer as AnswerTo<"split">).plans.map((draft, i) => newPlan(i + 1, "split", draft));
 			return;
@@ -44,17 +48,18 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 		}
 		case "compare": {
 			const { new_reason, why } = answer as AnswerTo<"compare">;
-			const plan = planOf(s, decision.plan);
-			plan.check_runs[decision.run - 1].compared.push({ check: decision.check, new_reason, why });
-			return blockWhenRed(s, plan);
+			runAt(s, decision.plan)?.compared.push({ check: decision.check, new_reason, why });
+			if (typeof decision.plan === "number") blockWhenRed(s, planOf(s, decision.plan));
+			return;
 		}
 		case "revise":
 			changePlans(s, (answer as AnswerTo<"revise">).changes);
 			planOf(s, decision.plan).revision = "done";
 			return;
 		case "finish": {
-			const { opening, labels } = answer as AnswerTo<"finish">;
-			s.opening = labels ? { text: opening, labels } : { text: opening };
+			const { opening, labels, owner_tasks, no_tasks } = answer as AnswerTo<"finish">;
+			const tasks = (owner_tasks ?? []).map(({ text }) => oneLine(text));
+			s.opening = { text: opening, ...(labels && { labels }), ...((owner_tasks || no_tasks) && { owner_tasks: tasks }) };
 			return;
 		}
 	}
@@ -64,7 +69,7 @@ function recordStopCheck(s: RunState, where: string, met: boolean, evidence: str
 	s.choices.push({ choice: `The stop point at ${where} counts as ${met ? "met" : "not met"}.`, reason: evidence, alternatives: [] });
 }
 
-/** Not met, the audit counts as unfinished. */
+/** Not met, the audit or the session of the end check counts as unfinished. */
 function settleAuditStop(s: RunState, met: boolean, evidence: string, at: Time): void {
 	const audit = s.audits.at(-1);
 	const stop = openAuditStop(s);
@@ -89,7 +94,8 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 				kind: "answer", text: FALLBACK_ANSWER, choices: [],
 			});
 		case "setup":
-			record("The run ended before its first plan.");
+			// With its time, as below: it can go on after a ruling.
+			record(`At ${utc(at)} the run ended before its first plan.`);
 			return haltAt(s, {
 				why: "setup", plan: null, words: null, evidence: "it is not known what the repo checks, so nothing can be verified", at,
 			});
@@ -99,16 +105,20 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 		}
 		case "stop_check": // settling it records the choice
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
-		case "compare":
-			return settled(`The red check ${decision.check} of plan ${decision.plan} counts as a new failure.`, {
+		case "compare": {
+			const { plan } = decision;
+			const where = plan === "end" ? "at the end of the run" : plan === "main" ? "at the merge into the main branch" : `of plan ${plan}`;
+			return settled(`The red check ${decision.check} ${where} counts as a new failure.`, {
 				kind: "compare", new_reason: true, why: "nobody compared it",
 			});
+		}
 		case "revise":
 			return settled(`The later plans stayed as they were after plan ${decision.plan}.`, {
 				kind: "revise", changes: [], choices: [],
 			});
 		case "finish":
-			record("The report has no opening lines.");
+			// With its time: a later report can have some.
+			record(`The report of ${utc(at)} has no opening lines${ownerItems(s).length ? ", and lists what only you can do as the steps wrote it" : ""}.`);
 			s.opening = { text: null };
 	}
 }

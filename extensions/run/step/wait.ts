@@ -2,9 +2,10 @@
 import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { tailOf } from "../../jobs/jobs.ts";
-import type { Check, CheckResult, Time } from "../core/state.ts";
+import { allCommands, commandsAt } from "../core/checks.ts";
+import type { CheckResult, CommandCheck, Time } from "../core/state.ts";
 import { runChecks } from "../io/checks.ts";
-import { readJson, writeJson } from "../io/dir.ts";
+import { readIntact, writeJson } from "../io/dir.ts";
 import type { StepSession } from "./session.ts";
 
 /** `antigravity-acp` ends every tool call after 180 s. */
@@ -24,7 +25,7 @@ export async function ask(step: StepSession, text: string, limit_ms: number, sig
 	const end = Date.now() + limit_ms;
 	for (;;) {
 		signal?.throwIfAborted();
-		const answer = readJson<QuestionFile>(file)?.answer ?? null;
+		const answer = readIntact<QuestionFile>(file)?.answer ?? null;
 		const left = end - Date.now();
 		if (answer !== null || left <= 0) return answer;
 		await sleep(Math.min(poll_ms, left), undefined, { signal });
@@ -36,7 +37,7 @@ function questionId({ dir, name }: StepSession, text: string): string {
 	const prefix = `${name}-q`;
 	const files = fs.existsSync(dir.questions) ? fs.readdirSync(dir.questions) : [];
 	const numbers = files.filter((f) => f.startsWith(prefix) && f.endsWith(".json")).map((f) => Number(f.slice(prefix.length, -".json".length)));
-	const asked = numbers.map((n) => `${prefix}${n}`).find((id) => readJson<QuestionFile>(dir.question(id))?.text === text);
+	const asked = numbers.map((n) => `${prefix}${n}`).find((id) => readIntact<QuestionFile>(dir.question(id))?.text === text);
 	if (asked) return asked;
 	const id = `${prefix}${Math.max(0, ...numbers) + 1}`;
 	writeJson(dir.question(id), { id, step: name, text, asked: new Date().toISOString(), answer: null } satisfies QuestionFile);
@@ -90,15 +91,19 @@ export class Checks {
 		await this.under_way?.results.catch(() => {});
 	}
 
-	private named(names: string[] | undefined): Check[] {
-		const all = this.step.place().run.setup?.checks ?? [];
-		const known = all.map((c) => c.name);
-		const unknown = names?.filter((name) => !known.includes(name)) ?? [];
-		if (unknown.length) throw new Error(`There is no check ${unknown.join(", ")}. The checks of this run: ${known.join(", ") || "none"}.`);
-		return names?.length ? all.filter((c) => names.includes(c.name)) : all;
+	/** A plan's step runs only the commands that are due before its merge. In the merge into the main branch every one is due. */
+	private named(names: string[] | undefined): CommandCheck[] {
+		const { run: { setup }, delivery } = this.step.place();
+		const own = !setup ? [] : delivery ? allCommands(setup) : commandsAt(setup, "plan");
+		const known = own.map((c) => c.name);
+		const others = names?.filter((name) => !known.includes(name)) ?? [];
+		const unknown = others.filter((name) => !setup?.checks.some((c) => c.name === name));
+		if (unknown.length) throw new Error(`There is no check ${unknown.join(", ")}. \`run_checks\` runs: ${known.join(", ") || "none"}.`);
+		if (others.length) throw new Error(`\`run_checks\` does not run ${others.join(", ")}: the run does that itself.`);
+		return names?.length ? own.filter((c) => names.includes(c.name)) : own;
 	}
 
-	private start(checks: Check[]): Run {
+	private start(checks: CommandCheck[]): Run {
 		const { worktree, env, base } = this.step.place();
 		const end = new AbortController();
 		const results = runChecks(checks, base, { dir: this.step.dir, worktree, env, put_back: false, signal: end.signal });
@@ -114,7 +119,7 @@ export class Checks {
 const LOG_LINES = 30;
 
 export function checksText({ names, results, started, earlier, left_out }: ChecksSeen): string {
-	if (!names.length) return "This run has no checks.";
+	if (!names.length) return "This run has no command to run before a merge.";
 	const others = left_out.length
 		? [`not run: ${left_out.join(", ")}. The checks of an earlier call came first: call run_checks for the others when they have ended.`]
 		: [];

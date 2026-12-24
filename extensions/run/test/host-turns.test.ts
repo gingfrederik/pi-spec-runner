@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
+import type { Order } from "../core/after.ts";
 import { apply } from "../core/apply.ts";
 import { newPlan } from "../core/plans.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
@@ -498,6 +499,111 @@ test("a turn that ends twice counts once", async (t) => {
 	assert.deepEqual([s.endings(), s.host.state.decision?.missed, s.model.asked.length], [["no_call"], 1, 2]);
 });
 
+/** A run after its report. Its integration branch does not have `head`, so an order to merge is refused at once. */
+const ENDED: Partial<RunState> = {
+	plans: [{ ...newPlan(1, "split", planDraft("a")), status: "merged", merged: { commit: "c1", at: "2026-01-01T00:00:00Z", leaked_plan_files: [], stayed: null } }],
+	head: "0000000000000000000000000000000000000000", opening: { text: "Done." }, ended: "2026-01-01T00:00:00Z",
+};
+const blue: Order = { do: "feedback", scope: "Make it blue.", paths: [] };
+const NOT_HIS = ["Only a message that the owner types in this tab can start this."];
+
+for (const [name, before, taken] of [
+	["none", [], false],
+	["one in an earlier turn", ["owner", "completed"], false],
+	["one now", ["owner"], true],
+	["one now, after a turn of somebody else", ["completed", "owner"], true],
+	["one before an outage", ["owner", "outage"], false],
+	["one in a turn that was aborted, or failed for good", ["owner", "other"], false],
+] as [string, ("owner" | "completed" | "outage" | "other")[], boolean][])
+	test(`an order needs a message of the owner: ${name}`, (t) => {
+		const s = setUp(t, ENDED);
+		s.sim.play = () => "silent";
+		s.host.start();
+		for (const what of before) {
+			if (what === "owner") s.host.ownerSpoke();
+			else s.host.turnEnded(what);
+		}
+		assert.deepEqual(s.host.order(blue), taken ? [] : NOT_HIS);
+		assert.deepEqual([s.host.state.ended === null, s.count("fed_back")], [taken, taken ? 1 : 0]);
+	});
+
+test("one message is one order, and one that cannot be taken can be corrected", async (t) => {
+	const s = setUp(t, ENDED);
+	s.host.start();
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order({ do: "feedback", scope: " ", paths: [] }), ["The scope is empty: write what the owner wants to be different."]);
+	assert.deepEqual(s.host.order({ do: "integrate" }), []);
+	assert.deepEqual(s.host.order(blue), ["The run has not ended yet."]); // the true reason: he did type it
+	await until(() => s.host.state.ended !== null, "the end of the refused order");
+	assert.deepEqual(s.host.order({ do: "integrate" }), NOT_HIS);
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order({ do: "integrate" }), []);
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order({ do: "integrate" }), ["The run has not ended yet."]);
+});
+
+test("a merge that is refused is one line for the owner, with what can be done", async (t) => {
+	const s = setUp(t, ENDED);
+	s.host.start();
+	s.host.ownerSpoke();
+	s.host.order({ do: "integrate" });
+	await until(() => s.shown.length > 0, "the answer");
+	assert.match(s.shown.join(), /^Not merged into `main`: demo no longer has .*\. Set that right and order the merge again, or give feedback that repairs it\.$/);
+	assert.match(fs.readFileSync(s.dir.report, "utf8"), /^# demo/); // the whole report is there
+});
+
+test("a run that goes on is driven again, and its choices are kept", async (t) => {
+	const s = setUp(t, ENDED);
+	s.sim.play = async () => {
+		await ticks(10); // by then no work of the host brings the next look
+		return {};
+	};
+	s.host.start();
+	await ticks(5);
+	assert.equal(s.clock.looks, 1); // at the start only: nobody drives an ended run
+	s.host.ownerSpoke();
+	const choice = { choice: "dark blue", reason: "he likes it", alternatives: [] };
+	assert.deepEqual(s.host.order(blue, [choice]), []);
+	await until(() => s.sim.opened.length > 1, "the second step of the new plan");
+	assert.deepEqual([s.sim.opened.slice(0, 2), s.host.state.choices], [["p2-plan", "p2-execute"], [choice]]);
+	await s.look(); // at every tick
+});
+
+test("an order that comes before the host has seen the end leaves one timer, and its look comes", async (t) => {
+	let read = 0;
+	const s = setUp(t, NEW, { now: () => (read++, Date.now()) });
+	s.host.start();
+	await until(() => s.model.asked.length === 1, "the first question");
+	s.model.end("completed"); // a look is due
+	s.host.state = { ...s.host.state, ...ENDED, decision: null };
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order(blue), []);
+	await until(() => s.model.asked.length === 2, "the question of the run that goes on");
+	await s.host.stop();
+	const before = read;
+	await ticks(5);
+	assert.equal(read, before);
+});
+
+test("a look that was due when the run ended does not hold up the ones after an order", async (t) => {
+	const s = await askedOnce(t);
+	s.host.wake();
+	s.host.state = { ...s.host.state, ...ENDED, decision: null };
+	s.model.end("completed"); // the host sees the end
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order(blue), []);
+	await until(() => s.model.asked.length === 2, "the question of the run that goes on");
+});
+
+test("a host that has stopped takes no order", async (t) => {
+	const s = setUp(t, ENDED);
+	s.host.start();
+	s.host.ownerSpoke();
+	await s.host.stop();
+	assert.match(s.host.order(blue).join(), /^This is not recorded/);
+	assert.equal(loadState(s.dir)!.ended, ENDED.ended);
+});
+
 const skip = process.getuid?.() === 0 && "root writes everywhere";
 test("a question that is not saved starts no turn", { skip }, async (t) => {
 	const s = setUp(t);
@@ -525,6 +631,20 @@ test("an answer that cannot be saved yet is not lost", { skip }, async (t) => {
 	assert.deepEqual([s.host.state.setup, s.count("decided"), s.endings()], [noChecks, 1, []]);
 	const log = fs.readFileSync(s.dir.events, "utf8").trim().split("\n").map((line): RunEvent => JSON.parse(line));
 	assert.deepEqual(log.reduce(apply, s.run), loadState(s.dir));
+});
+
+test("an order that cannot be saved is refused, and does not come later by itself", { skip }, async (t) => {
+	const s = setUp(t, ENDED);
+	s.sim.play = () => "silent";
+	s.host.start();
+	s.host.ownerSpoke();
+	const free = s.fullDisk();
+	assert.match(s.host.order(blue).join(), /^This cannot be saved now, so nothing has begun/);
+	free();
+	await ticks(5);
+	assert.deepEqual([s.host.state.ended, s.count("fed_back"), s.shown.length], [ENDED.ended, 0, 1]);
+	assert.deepEqual(s.host.order({ ...blue, scope: "Make it green." }), []); // the same message still counts
+	assert.deepEqual([s.count("fed_back"), s.host.state.plans[1].scope], [1, "Make it green."]);
 });
 
 test("a stuck turn is told only when its end is saved", { skip }, async (t) => {

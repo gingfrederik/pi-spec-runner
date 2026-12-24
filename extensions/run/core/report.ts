@@ -1,28 +1,35 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
-import { fenced, oneLine } from "./markdown.ts";
-import { lastResults, type LastResult, type OpenItem, outcome } from "./outcome.ts";
-import { changedBy, foundBy, planOf } from "./plans.ts";
-import type { Check, CheckResult, Choice, Finding, Halt, Plan, RunState, Step, Time } from "./state.ts";
+import { badSync } from "./after.ts";
+import { isPrompt } from "./checks.ts";
+import { fenced, inlineCode, oneLine, utc } from "./markdown.ts";
+import { allSteps, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
+import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
+import type { Check, CheckResult, Choice, Delivery, Filed, Finding, Plan, RunState, Step, Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
 export const LABELS = [
 	// The result, and the line below it
-	"complete", "halted", "complete with open items", "The run stopped", "Stop point met at", "the audit", "Nothing is open.",
-	"Red in the baseline",
+	"complete", "halted", "complete with open items", "The run stopped", "Stop point met at", "the audit", "the end check",
+	"Nothing is open.", "Red in the baseline",
 	// Headings
 	"Open items", "Why the run halted", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
-	"Findings not fixed", "Also",
+	"Findings not fixed", "After the report", "Also",
 	// Plans and open items
 	"Plan", "pending", "running", "merged", "blocked", "skipped", "not finished", "Gap", "the audit did not finish",
 	"no audit of the final commit", "Unresolved blocking finding", "Status", "Summary", "Findings per round", "blocking",
-	"Unresolved", "Time", "Not in the audit", "Branch", "Worktree",
+	"Unresolved", "Time", "Not in the audit, except what a later plan took over", "Branch", "Worktree",
 	// Checks
 	"Check", "Asked by", "Command", "Baseline", "Last result", "Log", "green", "red", "timed out", "never ran", "did not run",
-	"did not run before the merge of", "Nothing else was checked.", "No file of this repo asks for a check: nobody checked this work.",
+	"did not run before the merge of", "did not finish", "not needed", "ran only for a plan that did not merge", "could not check",
+	"at the end", "at the merge into", "at an earlier, refused merge into", "Nothing else was checked.",
+	"No file of this repo asks for a check: nobody checked this work.",
 	"It is not known what this repo checks: nobody checked this work.",
 	// Result, audit, choices, findings and the rest
 	"Integration branch", "Head", "Changes", "none", "git could not tell", "Not merged into", "Gaps", "Gaps left", "Reason",
-	"Alternatives", "not blocking", "rejected", "deferred", "not answered", "Plan files merged with", "Total time", "Run files",
+	"Alternatives", "not blocking", "filed by", "rejected", "deferred", "not answered", "opened again", "other steps",
+	"Plan files merged with", "Total time", "Run files",
+	// What the owner ordered after the report
+	"Ruling", "Feedback", "Merge into", "refused", "Merged into", "as", "Still there",
 ] as const;
 
 export function isEnglish(language: string): boolean {
@@ -33,9 +40,9 @@ export function isEnglish(language: string): boolean {
 const MAX_AT_TOP = 300;
 
 type Say = (label: (typeof LABELS)[number]) => string;
-type Facts = { head: string | null; diff_stat: string | null; report_dir: string };
+/** head: of the integration branch. diff_stat: what the run changed, null when git could not say it. report_of: the file of a step's report. */
+type Facts = { head: string; diff_stat: string | null; report_dir: string; report_of: (step: string) => string };
 
-/** facts: null for what git could not say. */
 export function reportText(run: RunState, facts: Facts): string {
 	const say: Say = (label) => run.opening?.labels?.[label] || label;
 	const { result, items } = outcome(run);
@@ -43,14 +50,15 @@ export function reportText(run: RunState, facts: Facts): string {
 		`# ${run.slug}: ${say(result)}`,
 		headline(run, items.length, say),
 		run.opening?.text?.trim() ?? "",
-		section(say("Open items"), items.map((item) => `- ${openItem(run, item, say)}`)),
+		section(say("Open items"), items.map((item) => `- ${openItem(run, item, facts, say)}`)),
 		section(say("Why the run halted"), run.halt ? [fenced(run.halt.evidence)] : []),
-		section(say("Checks"), checkLines(run, say)),
+		section(say("Checks"), checkLines(run, facts, say)),
 		section(say("Result"), resultLines(run, facts, say)),
+		section(say("After the report"), orderLines(run, say)),
 		section(say("Plans"), planLines(run, say)),
 		section(say("Audit"), auditLines(run, say)),
 		section(say("Choices made for you"), choiceLines(run, say)),
-		section(say("Only you can do"), manualCheckLines(run)),
+		section(say("Only you can do"), ownerLines(run)),
 		section(say("Findings not fixed"), findingLines(run, say)),
 		section(say("Also"), alsoLines(run, facts, say)),
 	];
@@ -61,28 +69,60 @@ export function reportText(run: RunState, facts: Facts): string {
 const section = (heading: string, lines: string[]) => (lines.length ? `## ${heading}\n\n${lines.join("\n")}` : "");
 
 const planName = (plan: Plan, say: Say) => `${say("Plan")} ${plan.n} \`${plan.slug}\``;
-const allSteps = (run: RunState): Step[] => [...run.plans, ...run.audits].flatMap((x) => x.steps);
+
+/** Which merge into the main branch it was. What an earlier one found can be repaired since: nobody knows. */
+function mergeOf(run: RunState, delivery: Delivery, say: Say): string {
+	const last = run.resumed.at(-1)!.by === "merge" && delivery === run.deliveries.at(-1);
+	return `${say(last ? "at the merge into" : "at an earlier, refused merge into")} \`${run.main_branch}\``;
+}
+
+/** The same for a check whose last time was at such a merge. A later one can have left it out. */
+function lastMergeOf(run: RunState, check: string, say: Say): string {
+	const asked = ({ checks }: Delivery) => checks?.prompts.includes(check) || checks?.results.some((r) => r.check === check);
+	return mergeOf(run, run.deliveries.findLast(asked)!, say);
+}
 
 export function cut(text: string): string {
 	const whole = oneLine(text);
 	return whole.length > MAX_AT_TOP ? `${whole.slice(0, MAX_AT_TOP)}…` : whole;
 }
 
-/** What stopped the run, or how much is open. */
-function headline(run: RunState, open: number, say: Say): string {
-	const red = run.baseline?.results.filter((r) => !r.ok).map((r) => `\`${r.check}\``) ?? [];
-	const first = run.halt ? haltLine(run.halt, say) : open ? `${say("Open items")}: ${open}` : say("Nothing is open.");
-	return [first, ...(red.length ? [`${say("Red in the baseline")}: ${red.join(", ")}`] : [])].join(" · ");
+/** What came of the merge into the main branch, unless the owner ordered something else since. */
+const lastMerge = (run: RunState) => (run.resumed.at(-1)?.by === "merge" ? run.deliveries.at(-1)!.result : null);
+
+/** The commit that brought the run into the main branch, or null. */
+export function mergedAs(run: RunState): string | null {
+	const result = lastMerge(run);
+	return result && "commit" in result ? result.commit : null;
 }
 
-function haltLine({ why, plan, words, evidence }: Halt, say: Say): string {
+/** What stopped the run, or how much is open, and whether it is merged when the owner has ordered that. */
+function headline(run: RunState, open: number, say: Say): string {
+	const red = run.baseline?.results.filter((r) => !r.ok).map((r) => `\`${r.check}\``) ?? [];
+	const first = run.halt ? haltLine(run, say) : open ? `${say("Open items")}: ${open}` : say("Nothing is open.");
+	const merge = lastMerge(run);
+	return [
+		first,
+		...(merge ? ["commit" in merge ? `${say("Merged into")} \`${run.main_branch}\`` : `${say("Not merged into")} \`${run.main_branch}\`: ${cut(merge.refused)}`] : []),
+		...(red.length ? [`${say("Red in the baseline")}: ${red.join(", ")}`] : []),
+	].join(" · ");
+}
+
+/** Where a stop point was met that no plan met. */
+export function endPlace(run: RunState, say: Say = (label) => label): string {
+	const { check } = lastEndStep(run);
+	return check === null ? say("the audit") : `${say("the end check")} \`${check}\``;
+}
+
+function haltLine(run: RunState, say: Say): string {
+	const { why, plan, words, evidence } = run.halt!;
 	if (why !== "stop_point") return `${say("The run stopped")}: ${cut(evidence)}`;
-	const where = plan === null ? say("the audit") : `${say("Plan")} ${plan}`;
+	const where = plan === null ? endPlace(run, say) : `${say("Plan")} ${plan}`;
 	const which = words ? `: “${oneLine(words)}”` : "";
 	return `${say("Stop point met at")} ${where}${which} — ${cut(evidence)}`;
 }
 
-function openItem(run: RunState, { kind, plan: n, text }: OpenItem, say: Say): string {
+function openItem(run: RunState, { kind, plan: n, text, check }: OpenItem, facts: Facts, say: Say): string {
 	switch (kind) {
 		case "plan": {
 			const plan = planOf(run, n!);
@@ -91,19 +131,66 @@ function openItem(run: RunState, { kind, plan: n, text }: OpenItem, say: Say): s
 		case "audit": return say(text as "the audit did not finish" | "no audit of the final commit");
 		case "gap": return `${say("Gap")}: ${oneLine(text)}`;
 		case "finding": return `${say("Unresolved blocking finding")}, ${planName(planOf(run, n!), say)}: ${oneLine(text)}`;
-		case "check": return `${say("Check")} \`${text}\`: ${openCheck(run, text, say)}`;
+		case "sync": return `${say("Merge into")} \`${run.main_branch}\`: ${cut(text)}`;
+		case "check": return `${say("Check")} \`${text}\`: ${openCheck(run, text, facts, say)}`;
+		case "unchecked": return couldNotCheck(check!, text, n === null ? say("at the end") : planName(planOf(run, n), say), say);
 	}
 }
 
 const resultWord = ({ ok, timed_out }: CheckResult) => (timed_out ? "timed out" : ok ? "green" : "red");
 
-/** Why a check is open: it was red the last time, it never ran, or it did not run before the last merge. */
-function openCheck(run: RunState, name: string, say: Say): string {
-	const { plan, result } = lastResults(run).get(name)!;
-	if (result) return `${say(resultWord(result))}, ${say("Log")}: \`${result.log}\``;
+const couldNotCheck = (check: string, what: string, where: string, say: Say) =>
+	`${say("Check")} \`${check}\`: ${say("could not check")}: ${oneLine(what)} — ${where}`;
+
+/** Why a check without a result has none. Of a plan it is a command: no plan merges without its prompt checks. */
+function noResult(run: RunState, name: string, { at, needed, sessions }: LastResult): (typeof LABELS)[number] {
+	if (at !== null) return sessions.length ? "did not finish" : "did not run";
+	if (!needed) return "not needed";
+	const plans = run.plans.filter((p) => p.steps.some((s) => s.check === name && s.report));
+	return plans.length && !plans.some((p) => p.merged) ? "ran only for a plan that did not merge" : "never ran";
+}
+
+/** What a check did the last time, and where. "": nothing since the baseline. */
+function lastTime(run: RunState, name: string, last: LastResult, say: Say): string {
+	const { at, result } = last;
+	if (at === "baseline") return "";
+	const word = say(result ? resultWord(result) : noResult(run, name, last));
+	if (at === null) return word;
+	return `${word}, ${at === "end" ? say("at the end") : at === "main" ? lastMergeOf(run, name, say) : `${say("Plan")} ${at}`}`;
+}
+
+/** A session has no log: its report says what it saw. One that did not open wrote none. */
+function logOf({ result, sessions }: LastResult, { report_of }: Facts): string {
+	const session = sessions.at(-1);
+	if (!session) return result?.log ?? "";
+	return didNotOpen(session) ? "" : report_of(session.name);
+}
+
+/** Why a check is open: it was red the last time, it never ran or did not finish, or it did not run before the last merge. */
+function openCheck(run: RunState, name: string, facts: Facts, say: Say): string {
+	const last = ownResults(run).get(name)!;
+	const newest = lastResults(run).get(name)!;
+	const log = logOf(last, facts);
+	const since = newest.at === "main" ? ` — ${lastTime(run, name, newest, say)}` : "";
+	return `${whyOpen(run, name, last, say)}${log && `, ${say("Log")}: \`${log}\``}${last.result ? "" : lastWords(last.sessions, say)}${since}`;
+}
+
+/** The orchestrator hears it in these words too, so that its opening says the same as the report. */
+export function whyOpen(run: RunState, name: string, last: LastResult, say: Say = (label) => label): string {
+	const { at, result, not_done } = last;
+	if (result) return say(resultWord(result));
+	if (typeof at !== "number") return `${say(noResult(run, name, last))}${not_done === undefined ? "" : `: ${oneLine(not_done)}`}`;
 	const merged = run.plans.filter((p) => p.merged).flatMap((p) => p.check_runs.flatMap((r) => r.results));
 	const ran = [...(run.baseline?.results ?? []), ...merged].some((r) => r.check === name);
-	return ran && plan !== null ? `${say("did not run before the merge of")} ${say("Plan")} ${plan}` : say("never ran");
+	return ran ? `${say("did not run before the merge of")} ${say("Plan")} ${at}` : say("never ran");
+}
+
+/** Of the last session that did not finish a check. */
+function lastWords(sessions: Step[], say: Say): string {
+	const report = sessions.at(-1)?.report;
+	if (!report) return "";
+	const left = report.not_checked?.length ? `; ${say("could not check")}: ${report.not_checked.map(oneLine).join("; ")}` : "";
+	return ` — ${cut(report.summary)}${left}`;
 }
 
 /** A table cell is one line, and a `|` in it must not end it. */
@@ -114,63 +201,103 @@ function table(head: string[], rows: string[][]): string[] {
 	return [line(head), line(head.map(() => "---")), ...rows.map(line)];
 }
 
-function checkLines(run: RunState, say: Say): string[] {
+function checkLines(run: RunState, facts: Facts, say: Say): string[] {
 	if (!run.setup) return [say("It is not known what this repo checks: nobody checked this work.")];
 	if (!run.setup.checks.length) return [say("No file of this repo asks for a check: nobody checked this work.")];
 	const last = lastResults(run);
 	const head = [say("Check"), say("Asked by"), say("Command"), say("Baseline"), say("Last result"), say("Log")];
-	const rows = run.setup.checks.map((check) => checkRow(run, check, last.get(check.name)!, say));
-	return [...table(head, rows), "", say("Nothing else was checked.")];
+	const rows = run.setup.checks.map((check) => checkRow(run, check, last.get(check.name)!, facts, say));
+	// What the run itself could not check is among the open items.
+	const left = [...last].filter(([, { at }]) => at === "main").flatMap(([name, { sessions }]) =>
+		sessions.flatMap((s) => (s.report!.not_checked ?? []).map((what) => `- ${couldNotCheck(name, what, lastMergeOf(run, name, say), say)}`)),
+	);
+	return [...table(head, rows), "", ...(left.length ? [...new Set(left), ""] : []), say("Nothing else was checked.")];
 }
 
-function checkRow(run: RunState, { name, source, command }: Check, { plan, result }: LastResult, say: Say): string[] {
+/** The last result can be the one of the merge into the main branch, which is no part of the outcome. */
+function checkRow(run: RunState, check: Check, last: LastResult, facts: Facts, say: Say): string[] {
+	const { name, source } = check;
 	const before = run.baseline?.results.find((r) => r.check === name);
-	const after = plan === null ? "" : `${say(result ? resultWord(result) : "did not run")}, ${say("Plan")} ${plan}`;
-	const log = result?.log ?? before?.log;
+	const log = logOf(last, facts);
 	return [
 		name,
 		source,
-		`\`${command}\``,
+		inlineCode(isPrompt(check) ? check.prompt : check.command),
 		before ? say(resultWord(before)) : "",
-		after || (result ? "" : say("never ran")),
-		log ? `\`${log}\`` : "",
+		lastTime(run, name, last, say),
+		log && `\`${log}\``,
 	];
 }
 
 function resultLines(run: RunState, { head, diff_stat }: Facts, say: Say): string[] {
-	const unknown = say("git could not tell");
-	const changes = diff_stat === null ? ` ${unknown}` : diff_stat ? `\n\n${fenced(diff_stat.trimEnd())}` : ` ${say("none")}`;
-	return [
+	const changes = diff_stat === null ? ` ${say("git could not tell")}` : diff_stat ? `\n\n${fenced(diff_stat.trimEnd())}` : ` ${say("none")}`;
+	const merge = lastMerge(run);
+	const main = `\`${run.main_branch}\``;
+	const unmerged = (reason: string) => [
 		`- ${say("Integration branch")}: \`${run.slug}\``,
-		`- ${say("Head")}: ${head === null ? unknown : `\`${head}\``}`,
-		`- ${say("Not merged into")} \`${run.main_branch}\`.`,
-		"",
-		`${say("Changes")}:${changes}`,
+		`- ${say("Head")}: \`${head}\``,
+		`- ${say("Not merged into")} ${main}${reason}`,
 	];
+	const where = !merge
+		? unmerged(".")
+		: "commit" in merge
+			? [`- ${say("Merged into")} ${main} ${say("as")} \`${merge.commit}\`.`, ...merge.stayed.map((what) => `- ${say("Still there")}: ${oneLine(what)}`)]
+			: unmerged(`:${merge.refused.includes("\n") ? `\n\n${fenced(merge.refused)}` : ` ${merge.refused}`}`);
+	return [...where, "", `${say("Changes")}:${changes}`];
+}
+
+/** One line for each order. What came of the last merge is said above. */
+function orderLines(run: RunState, say: Say): string[] {
+	const deliveries = [...run.deliveries];
+	return run.resumed.map(({ at, by, text }, i) => {
+		const what = by === "merge" ? mergeOrder(run, deliveries.shift()!, i === run.resumed.length - 1, say) : `${say(by === "ruling" ? "Ruling" : "Feedback")}: ${oneLine(text)}`;
+		return `- ${utc(at)} — ${what}`;
+	});
+}
+
+function mergeOrder(run: RunState, { result }: Delivery, last: boolean, say: Say): string {
+	const order = `${say("Merge into")} \`${run.main_branch}\``;
+	if (!result) return order;
+	if ("commit" in result) return `${order}: ${say("merged")}`;
+	return `${order}: ${say("refused")}${last ? "" : `: ${oneLine(result.refused)}`}`;
 }
 
 function planLines(run: RunState, say: Say): string[] {
 	if (!run.plans.length) return [];
 	const head = ["#", say("Plan"), say("Status"), say("Summary"), say("Findings per round"), say("Unresolved"), say("Time")];
 	const left = run.plans.filter((p) => p.status === "blocked" || p.status === "skipped");
-	const rows = run.plans.map((plan) => planRow(plan, say));
+	const rows = run.plans.map((plan) => planRow(run, plan, say));
 	return [...table(head, rows), ...(left.length ? ["", ...left.flatMap((plan) => leftOut(plan, say))] : [])];
 }
 
-function planRow(plan: Plan, say: Say): string[] {
-	const rounds = plan.steps
-		.filter((s) => s.kind === "review" && s.report?.status === "done")
-		.map((s) => foundBy(plan, s.name))
-		.map((found) => `${found.length} (${found.filter((f) => f.blocking).length} ${say("blocking")})`);
-	const built = plan.steps.find((s) => s.kind === "execute")?.report?.summary ?? "";
+/** What each review round found, a repeated review as the same round, and what the other steps filed. */
+function foundPerRound(plan: Plan, say: Say): string[] {
+	const count = (found: Finding[], again = 0) =>
+		`${found.length} (${found.filter((f) => f.blocking).length} ${say("blocking")}${again ? `, ${again} ${say("opened again")}` : ""})`;
+	const reviews = plan.steps.filter((s) => s.kind === "review" && s.report);
+	const byReview = (f: Finding) => reviews.some((s) => s.name === f.by);
+	const rounds = [...new Set(reviews.map((s) => s.round))].flatMap((round) => {
+		const steps = reviews.filter((s) => s.round === round);
+		const done = steps.find((s) => s.report!.status === "done"); // only its rechecks count
+		const refused = (done?.report!.rechecked ?? []).filter((r) => !r.holds).map((r) => r.id);
+		const again = plan.findings.filter((f) => refused.includes(f.id));
+		const found = plan.findings.filter((f) => steps.some((s) => s.name === f.by));
+		return done || found.length ? [count([...found, ...again], again.length)] : [];
+	});
+	const others = plan.findings.filter((f) => !byReview(f));
+	return [...rounds, ...(others.length ? [`${say("other steps")}: ${count(others)}`] : [])];
+}
+
+function planRow(run: RunState, plan: Plan, say: Say): string[] {
+	const built = plan.steps.findLast((s) => s.kind === "execute")?.report?.summary ?? "";
 	return [
 		String(plan.n),
 		plan.slug,
 		say(plan.status),
 		[built, ...changedBy(plan).map((s) => `${s.name}: ${s.report!.summary}`)].join(" — "),
-		rounds.join(", "),
+		foundPerRound(plan, say).join(", "),
 		plan.unresolved_blocking.join(", "),
-		plan.merged ? duration(plan.steps[0].started, plan.merged.at) : "",
+		plan.merged ? duration(run, plan.steps[0].started, plan.merged.at) : "",
 	];
 }
 
@@ -179,7 +306,7 @@ function leftOut(plan: Plan, say: Say): string[] {
 	const { why, scope, branch, worktree } = plan;
 	return [
 		`- ${planName(plan, say)}: ${oneLine(why?.reason ?? say("not finished"))}`,
-		`  - ${say("Not in the audit")}: ${oneLine(scope)}`,
+		`  - ${say("Not in the audit, except what a later plan took over")}: ${oneLine(scope)}`,
 		...(branch ? [`  - ${say("Branch")}: \`${branch}\``] : []),
 		...(worktree ? [`  - ${say("Worktree")}: \`${worktree}\``] : []),
 	];
@@ -203,17 +330,44 @@ function choiceLines(run: RunState, say: Say): string[] {
 	return [...run.choices.map(made), ...decided];
 }
 
-function manualCheckLines(run: RunState): string[] {
-	const checks = allSteps(run).flatMap((s) => s.report?.manual_checks ?? []);
-	return [...new Set(checks.map(oneLine))].map((check) => `- ${check}`);
+/** The model's list, and as they are the items of the merges that came after it. Without a list: what the steps wrote. */
+function ownerLines(run: RunState): string[] {
+	const merges = run.resumed.length - 1 - run.resumed.findLastIndex((r) => r.by !== "merge");
+	const later = { ...run, plans: [], audits: [], deliveries: run.deliveries.slice(run.deliveries.length - merges) };
+	const tasks = run.opening?.owner_tasks;
+	const items = ownerItems(tasks ? later : run).map(({ text }) => text);
+	return [...new Set([...(tasks ?? []), ...items])].map((task) => `- ${task}`);
 }
 
-function findingLines({ plans }: RunState, say: Say): string[] {
-	const line = (plan: Plan, { id, blocking, text, answer }: Finding) => {
-		const why = answer ? `${say(answer.result as "rejected" | "deferred")}: ${oneLine(answer.detail)}` : say("not answered");
-		return `- ${planName(plan, say)}, ${id} (${say(blocking ? "blocking" : "not blocking")}): ${oneLine(text)} — ${why}`;
+function findingLines(run: RunState, say: Say): string[] {
+	const line = (where: string, { text, blocking }: Pick<Finding, "text" | "blocking">, by: string, why = "") =>
+		`- ${where} (${say(blocking ? "blocking" : "not blocking")}, ${say("filed by")} ${by}): ${oneLine(text)}${why}`;
+	// A check that passes now has settled what it had found, also without an answer.
+	const open = ({ answer, rechecked }: Finding) => (answer ? answer.result !== "fixed" : !rechecked?.holds);
+	const filed = run.plans.flatMap((plan) =>
+		plan.findings.filter(open).map((f) => line(`${planName(plan, say)}, ${f.id}`, f, f.by, ` — ${answerOf(f, say)}`)),
+	);
+	// Two sessions of a check that did not finish can have found the same.
+	const found = (where: string, steps: Step[], open: (f: Filed) => boolean = () => true) => {
+		const all = steps.flatMap(({ name, report }) => (report?.findings ?? []).filter(open).map((f) => ({ ...f, by: name })));
+		const same = (f: (typeof all)[number]) => all.filter((x) => x.blocking === f.blocking && oneLine(x.text) === oneLine(f.text));
+		return all.filter((f) => same(f)[0] === f).map((f) => line(where, f, [...new Set(same(f).map(({ by }) => by))].join(", ")));
 	};
-	return plans.flatMap((plan) => plan.findings.filter((f) => f.answer?.result !== "fixed").map((f) => line(plan, f)));
+	// Outside the plans nobody answers a finding. A later session of the same check looks at everything again.
+	const checked = [...lastResults(run)].flatMap(([name, { at, sessions }]) => {
+		if ((at !== "end" && at !== "main") || !sessions.length) return [];
+		return found(`${say("Check")} \`${name}\`, ${at === "end" ? say("at the end") : lastMergeOf(run, name, say)}`, sessions);
+	});
+	// What must not merge refused that merge, and the next session that ended well has settled it.
+	const syncs = run.deliveries.flatMap((d) => d.steps.filter((s) => s.kind === "sync" && s.report).map((step) => ({ d, step })));
+	const settled = syncs.findLastIndex(({ step }) => badSync(step) === null);
+	const synced = syncs.flatMap(({ d, step }, i) => found(mergeOf(run, d, say), [step], (f) => i > settled || !f.blocking));
+	return [...filed, ...checked, ...synced];
+}
+
+function answerOf({ answer, rechecked }: Finding, say: Say): string {
+	if (answer) return `${say(answer.result as "rejected" | "deferred")}: ${oneLine(answer.detail)}`;
+	return rechecked ? `${say("opened again")} (${rechecked.by}): ${oneLine(rechecked.why)}` : say("not answered");
 }
 
 function alsoLines(run: RunState, { report_dir }: Facts, say: Say): string[] {
@@ -227,14 +381,18 @@ function alsoLines(run: RunState, { report_dir }: Facts, say: Say): string[] {
 	const end = run.ended ?? run.doing.find((d) => d.work.do === "write_report")?.since;
 	return [
 		...run.warnings.map((warning) => `- ${oneLine(warning)}`),
+		// That merge says itself what still stayed after it.
+		...(mergedAs(run) === null ? run.plans.flatMap((p) => (p.merged?.stayed ? [`- ${oneLine(p.merged.stayed)}`] : [])) : []),
 		...leaked,
-		...(end ? [`- ${say("Total time")}: ${duration(run.started, end)}`] : []),
+		...(end ? [`- ${say("Total time")}: ${duration(run, run.started, end)}`] : []),
 		`- ${say("Run files")}: \`${report_dir}\``,
 	];
 }
 
-/** By the clock. */
-function duration(from: Time, to: Time): string {
-	const minutes = Math.round((Date.parse(to) - Date.parse(from)) / 60_000);
+/** By the clock, without the time in which the run had ended and nothing was ordered yet. */
+function duration({ resumed }: RunState, from: Time, to: Time): string {
+	const ms = (start: Time, end: Time) => Date.parse(end) - Date.parse(start);
+	const waits = resumed.filter((r) => ms(from, r.ended) >= 0 && ms(r.at, to) >= 0);
+	const minutes = Math.round(waits.reduce((left, { ended, at }) => left - ms(ended, at), ms(from, to)) / 60_000);
 	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }

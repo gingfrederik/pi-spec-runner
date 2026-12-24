@@ -1,34 +1,50 @@
 /**
  * The state of a run: `run.json`, version 2. Plain JSON, changed only by `apply`.
  *
- * Four additions come later and need no change to these fields:
- * - A recheck in review rounds 2 and 3 reads `Finding.id`, `by` and `answer`.
- * - Any step can file a finding: `Finding.by` can name every step, not only a review.
- * - A check can be a skill: `Check` becomes a union with a `prompt` kind. Results refer to a check
- *   by its name only.
- * - After the report, a ruling on a stop reopens the plans whose `why.by` is `stop` or `halt`, and
- *   the owner's feedback becomes a plan of the new `Plan.kind` `feedback`.
+ * Each plan has one ledger of findings. Any of its steps can file one, a fix or a redfix answers it,
+ * and a later review rechecks the answer. A check that passes confirms the findings of its own earlier sessions.
+ *
+ * A check is a command, or a prompt that a step session of its own answers. Results refer to a check
+ * by its name only.
+ *
+ * When every plan has ended, a round follows: the audit, then the checks for the end. One gap plan
+ * closes what they found, and brings the next round.
+ *
+ * After the report the owner can order that the run goes on. A ruling on what halted it stays with the
+ * step that stopped, which is done again under a new name, and reopens the plans that the halt had
+ * ended. Feedback becomes a plan of its own. An order to merge becomes a delivery, with steps and checks
+ * of its own: it changes no plan and no audit. Only what a session that merged the main branch left when it
+ * did not end well is an open item, until another one ends well. After a delivery that merged, nothing more can
+ * be ordered: the integration worktree is gone. After a refused one, everything can.
  */
+import { MAX_GAP_PLANS } from "./end.ts";
 import type { Decision, Work } from "./protocol.ts";
 
 /** ISO 8601 UTC. */
 export type Time = string;
 export type Executor = "subagent-driven-development" | "executing-plans";
 
-export type Check = {
+type Asked = {
 	name: string;
 	source: string; // the file that asks for it
-	command: string;
+	at: ("plan" | "end")[]; // before every merge, or once at the end of the run
 	paths: string[]; // run only when the diff touches one of them; [] = always
+};
+export type CommandCheck = Asked & {
+	command: string;
 	fresh: boolean; // its result must not be reused
 	timeout_min: number;
 };
+export type PromptCheck = Asked & { prompt: string }; // runs as a step session of its own
+export type Check = CommandCheck | PromptCheck;
 export type CheckResult = {
 	check: string; // Check.name
 	ok: boolean; // false after a timeout too
 	timed_out: boolean;
-	log: string; // path of its output
+	log: string; // path of its output; "" for a prompt check
 	limit_min: number | null; // only in the baseline: the longer limit the command turned out to need
+	step?: string; // the step that did a prompt check
+	not_checked?: string[]; // what it could not check
 };
 export type Setup = {
 	install_command: string | null;
@@ -38,7 +54,8 @@ export type Setup = {
 	pi_flags: string[]; // extra flags for every step session
 };
 
-export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "audit";
+export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "check" | "audit";
+export type Filed = { text: string; category: string; blocking: boolean };
 export type StepReport = {
 	step: string;
 	status: "done" | "blocked" | "failed" | "stop";
@@ -51,15 +68,20 @@ export type StepReport = {
 	plan_path?: string; // plan
 	recommended_executor?: Executor; // plan
 	recommended_executor_reason?: string; // plan
-	findings?: { text: string; category: string; blocking: boolean }[]; // review; [] when it found nothing
-	answers?: ({ id: string } & FindingAnswer)[]; // fix; id: Finding.id
+	findings?: Filed[]; // every kind but an audit; a review and a check say [] when they found nothing
+	answers?: ({ id: string } & FindingAnswer)[]; // fix, redfix; id: Finding.id
+	rechecked?: { id: string; holds: boolean; why: string }[]; // a review from round 2 on
+	head?: string; // a review: the commit it reviewed. Code adds it
+	not_checked?: string[]; // check
+	evidence?: string[]; // check: files in the run's folder
 	audit_file?: string; // audit
 	gaps?: string[]; // audit
 };
 export type Step = {
 	name: string;
 	kind: StepKind;
-	round: number | null; // of a review, a fix or an audit
+	round: number | null; // of a review, a fix or an audit; of a check: its number in the plan, or at the end the round's g; of a delivery's step: its d
+	check: string | null; // Check.name, for kind check
 	session_id: string;
 	handle: string | null; // its tmux window or Rex tab; null until it is open
 	started: Time;
@@ -68,6 +90,7 @@ export type Step = {
 	launch_failures: number; // in a row
 	reopened: number; // the reopenings that count
 	report: StepReport | null;
+	ruling: string | null; // the owner's, on what this step stopped for
 };
 export type FindingAnswer = {
 	result: "fixed" | "rejected" | "deferred";
@@ -79,25 +102,30 @@ export type Finding = {
 	text: string;
 	category: string;
 	blocking: boolean;
-	answer: FindingAnswer | null;
+	answer: (FindingAnswer & { by: string }) | null; // null: open. by: the step
+	rechecked: { by: string; holds: boolean; why: string } | null; // of its last answer. by: a review, or its check, which passes now; holds false: it is open again
 };
 export type CheckRun = {
-	stage: "start" | "merge"; // before the plan's first step, or before its merge
+	stage: "start" | "merge" | "end" | "main"; // before the plan's first step or its merge, at the end of the run, or before the merge into the main branch
 	results: CheckResult[];
+	prompts: string[]; // the prompt checks this run needs, by name
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
-	after: string | null; // the plan's last step when the checks ran
+	after: string | null; // the last step of its plan, round or delivery when the checks ran
+	commit?: string; // what was checked, and nothing else may be merged
+	not_done?: string; // why the checks could not be done at all; of a plan every result is red then, and at the end there may be none
 };
 export type Plan = {
 	n: number;
 	slug: string;
-	kind: "split" | "gap";
+	kind: "split" | "gap" | "feedback";
 	scope: string;
 	depends_on: number[];
 	paths: string[]; // what it will write; [] = unknown
 	stop_point: string | null; // the spec's words for the stop point that ends this plan
 	carried_over: string[]; // left over from earlier plans
 	status: "pending" | "running" | "merged" | "blocked" | "skipped";
-	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string } | null; // blocked or skipped
+	// blocked or skipped. leftover: it did not start, because its branch has commits of an earlier attempt
+	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string; leftover?: true } | null;
 	lane: number | null;
 	branch: string | null;
 	worktree: string | null;
@@ -105,21 +133,36 @@ export type Plan = {
 	executor: Executor | null;
 	steps: Step[];
 	findings: Finding[];
-	unresolved_blocking: string[]; // ids: blocking and not fixed after the last fix
+	unresolved_blocking: string[]; // ids, set at the merge: blocking, not fixed, and no recheck accepts the answer
 	check_runs: CheckRun[];
-	merged: { commit: string; at: Time; leaked_plan_files: string[] } | null;
-	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none
+	// stayed: its worktree or branch, and why. The clean-up after the merge into the main branch tries again
+	merged: { commit: string; at: Time; leaked_plan_files: string[]; stayed: string | null } | null;
+	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none. true after a ruling on it, too
 	revision: "none" | "due" | "done"; // of the later plans, after this one merged
 };
+/** One round at the end of the run: the audit, and the checks for the end after it. */
 export type Audit = {
 	g: number;
-	commit: string; // the integration branch when it started
-	steps: Step[]; // 1, or 2 when it was repeated
+	commit: string; // the integration branch when its last audit step started
+	every_check?: true; // that commit is no plan's merge, so the checks for plans did not see it: they run at the end too
+	steps: Step[]; // of the audit, repeated when it did not finish or the owner ruled on its stop; then the sessions of the end checks
 	file: string | null;
-	gaps: string[] | null; // null until it finished
-	gap_plan: number | null; // the plan that closes the gaps
-	incomplete: boolean; // it did not finish, also not when repeated
+	gaps: string[] | null; // null until the audit finished
+	checks: CheckRun | null; // of the end checks; null while they have not run, or when there are none
+	closed: boolean; // nothing of this round is left to do
+	overtaken?: true; // the integration branch moved since: a new round looks at everything again
+	gap_plan: number | null; // the plan that closes the gaps, and the red end checks
+	incomplete: boolean; // the audit did not finish, also not when repeated
 	checked_stops: string[]; // its steps whose stop was no stop point
+};
+/** One order to merge the finished run into the main branch. */
+export type Delivery = {
+	d: number;
+	moved: boolean | null; // the main branch had commits that this run lacked; null: not synced yet, or not since its session
+	conflict: string | null; // git could not sync by itself
+	steps: Step[]; // main<d>-sync, main<d>-check<k>; plan null
+	checks: CheckRun | null;
+	result: { commit: string; at: Time; stayed: string[] } | { refused: string } | null; // stayed: worktrees and branches, and why
 };
 export type Question = {
 	id: string;
@@ -132,7 +175,7 @@ export type Question = {
 export type Choice = { choice: string; reason: string; alternatives: string[] };
 export type Halt = {
 	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
-	plan: number | null; // null for a stop point too, when an audit met it
+	plan: number | null; // null for a stop point too, when an audit or an end check met it
 	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;
 	at: Time;
@@ -165,10 +208,13 @@ export type RunState = RunInfo & {
 	version: 2;
 	setup: Setup | null;
 	baseline: { results: CheckResult[]; at: Time } | null;
-	head: string; // the integration branch after the last merge
+	head: string; // the integration branch after the last plan merged
+	tip?: string; // the same branch at the end of the run, once someone committed there after that merge
 	plans: Plan[];
 	integrating: number | null; // the plan that holds the steps from sync to merge
 	audits: Audit[];
+	deliveries: Delivery[]; // the last one counts
+	gap_plans_left: number; // since the start, or since the owner's last ruling or feedback
 	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
 	decision: OpenDecision | null; // the one the model was asked for
 	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
@@ -176,8 +222,11 @@ export type RunState = RunInfo & {
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
 	halt: Halt | null;
-	opening: { text: string | null; labels?: Record<string, string> } | null; // the report's first lines; text null: the model wrote none
+	// The model's share of the report. text: its first lines, null when it wrote none. owner_tasks: what is left to the owner, in
+	// short; without it the report has what the steps wrote
+	opening: { text: string | null; labels?: Record<string, string>; owner_tasks?: string[] } | null;
 	ended: Time | null;
+	resumed: { ended: Time; at: Time; by: "ruling" | "feedback" | "merge"; text: string }[]; // what the owner ordered after a report; text: "" for a merge
 };
 
 export function newRun(info: RunInfo): RunState {
@@ -190,6 +239,8 @@ export function newRun(info: RunInfo): RunState {
 		plans: [],
 		integrating: null,
 		audits: [],
+		deliveries: [],
+		gap_plans_left: MAX_GAP_PLANS,
 		doing: [],
 		decision: null,
 		outage: null,
@@ -199,5 +250,6 @@ export function newRun(info: RunInfo): RunState {
 		halt: null,
 		opening: null,
 		ended: null,
+		resumed: [],
 	};
 }

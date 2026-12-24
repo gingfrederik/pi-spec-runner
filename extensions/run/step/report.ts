@@ -5,15 +5,24 @@ import { runGit } from "../../worktree/git.ts";
 import type { Finding, StepKind, StepReport } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 
-/** What the model sends: code adds the step's name and looks the stop's words up. */
-export type Draft = Omit<StepReport, "step" | "stop"> & { stop?: { words: string; evidence: string } };
+/** What the model sends: code adds the step's name and a review's `head`, and looks the stop's words up. */
+export type Draft = Omit<StepReport, "step" | "stop" | "head"> & { stop?: { words: string; evidence: string } };
 /** dirty: git status, "" when clean. */
 export type Snapshot = { head: string; dirty: string };
 /**
  * branch: the one the engine goes on with. start: as the step found it. open: the findings without an
- * answer. subagents: the folders of the step's live ones.
+ * answer. recheck: the answered ones that a review has to confirm. subagents: the folders of the step's live ones.
  */
-export type StepPlace = { kind: StepKind; worktree: string; branch: string; start: Snapshot; open: Finding[]; subagents: string[]; spec: string };
+export type StepPlace = {
+	kind: StepKind;
+	worktree: string;
+	branch: string;
+	start: Snapshot;
+	open: Finding[];
+	recheck: Finding[];
+	subagents: string[];
+	spec: string;
+};
 
 const NOT_IN_SPEC =
 	"stop.words: they are not in the spec. Copy the sentence from the spec: at least 10 letters or digits (a Chinese, Japanese or Korean character " +
@@ -43,14 +52,20 @@ export function snapshot(worktree: string): Snapshot {
  * `report`: the draft with absolute real paths, because the engine works in another folder, and without
  * list entries that say nothing: Pi makes ["[]"] of "[]". One problem per string, each says what to change.
  */
-export function checkReport(draft: Draft, at: StepPlace): { report: Draft; problems: string[] } {
+export function checkReport(sent: Draft, at: StepPlace): { report: Draft; problems: string[] } {
+	const draft = ofKind(sent, at.kind);
 	const said = (list: string[]) => list.filter((entry) => !SAYS_NOTHING.test(entry));
 	const report = { ...draft, commits: said(draft.commits), decisions: said(draft.decisions), manual_checks: said(draft.manual_checks) };
+	if (draft.not_checked) report.not_checked = said(draft.not_checked);
+	if (draft.evidence) report.evidence = said(draft.evidence).map((file) => realPath(at.worktree, file));
 	if (draft.plan_path !== undefined) report.plan_path = realPath(at.worktree, draft.plan_path);
 	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
-	if (draft.status === "stop") return { report, problems: aboutStop(draft.stop, at.spec) };
+	if (draft.status === "stop") {
+		if (report.evidence) report.evidence = report.evidence.filter((file) => isFile(file) && isReadable(file)); // a stop is not held back over a file
+		return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)] };
+	}
 
-	const problems: string[] = [];
+	const problems = aboutFindings(report);
 	if (!draft.summary.trim()) problems.push("summary: say what the step did and how it ended.");
 	if (draft.stop && !SAYS_NOTHING.test(draft.stop.evidence))
 		problems.push(`stop: it has evidence, but the status is ${draft.status}. If the stop point is met, report with status \`stop\`. If it is not, leave \`stop\` out.`);
@@ -63,7 +78,11 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 		const file = report[name];
 		if (file !== undefined && !isFile(file)) problems.push(`${name}: there is no file ${file}.`);
 	}
-	const reads = at.kind === "review" || at.kind === "audit";
+	for (const file of report.evidence ?? []) {
+		if (!isFile(file)) problems.push(`evidence: there is no file ${file}. Name files that you saved, not a folder and not a description.`);
+		else if (!isReadable(file)) problems.push(`evidence: the file ${file} cannot be read. Make it readable, or leave it out.`);
+	}
+	const reads = at.kind === "review" || at.kind === "audit" || at.kind === "check";
 	if (reads) problems.push(...aboutChanges(at));
 	if (draft.status === "done") {
 		if (at.subagents.length) {
@@ -76,12 +95,32 @@ export function checkReport(draft: Draft, at: StepPlace): { report: Draft; probl
 	return { report, problems };
 }
 
+/** Without the fields of another kind's schema. Pi lets them through, in any shape. */
+function ofKind(draft: Draft, kind: StepKind): Draft {
+	const own = { ...draft };
+	if (kind === "audit") delete own.findings;
+	if (kind !== "audit") delete own.audit_file;
+	if (kind !== "plan") delete own.plan_path;
+	if (kind !== "fix" && kind !== "redfix") delete own.answers;
+	if (kind !== "check") {
+		delete own.evidence;
+		delete own.not_checked;
+	}
+	return own;
+}
+
 function aboutStop(stop: Draft["stop"], spec: string): string[] {
 	if (!stop) return ["stop: give the stop point's `words` from the spec and the `evidence` that it is met."];
 	const problems: string[] = [];
 	if (SAYS_NOTHING.test(stop.evidence)) problems.push("stop.evidence: say what you saw that meets the stop point.");
 	if (!inSpec(stop.words, spec)) problems.push(NOT_IN_SPEC);
 	return problems;
+}
+
+/** Of any step, also of one that did not finish: the engine keeps them all. */
+function aboutFindings({ findings }: Draft): string[] {
+	if (!findings?.some((f) => namesNothing(f.text))) return [];
+	return ["findings: the text of one names nothing. Say what is wrong and where, or send an empty list, [], when you found nothing."];
 }
 
 /** It may not remove what was there before it either, so it is not asked for a clean worktree. */
@@ -97,8 +136,10 @@ function aboutChanges({ kind, worktree, start }: StepPlace): string[] {
 }
 
 function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undefined): string[] {
-	const own = kind === "plan" && plan_path ? pathIn(worktree, plan_path) : null;
-	const left = statusOf(worktree, own);
+	const own = kind === "plan" && plan_path && isFile(plan_path) ? pathIn(worktree, plan_path) : null;
+	// Until the planner names its plan, that file would count as left over, and it would commit or move it. `done` is refused then
+	// all the same: the loop over the named files and `aboutKind` ask for a file in the worktree.
+	const left = kind === "plan" && own === null ? "" : statusOf(worktree, own);
 	const problems = left ? [`The worktree is not clean. Commit what belongs to the step and remove the rest:\n${shown(left)}`] : [];
 	// The status is clean when everything was settled the way HEAD has it.
 	const git_dir = runGit(["-C", worktree, "rev-parse", "--absolute-git-dir"]).trim();
@@ -121,7 +162,9 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 		}
 		case "review":
 			need(report.findings !== undefined, "findings: list what you found, [] for nothing.");
-			need(!report.findings?.some((f) => namesNothing(f.text)), "findings: the text of one names nothing. Say what is wrong and where, or send an empty list, [], when you found nothing.");
+			return [...problems, ...aboutRechecks(report.rechecked ?? [], at)];
+		case "check":
+			need(report.findings !== undefined, "findings: list what you found, [] for nothing.");
 			return problems;
 		case "audit":
 			need(report.audit_file !== undefined, "audit_file: name the file you wrote the audit to.");
@@ -130,6 +173,7 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 			need(!report.gaps?.some(namesNothing), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
 			return problems;
 		case "fix":
+		case "redfix":
 			return aboutAnswers(report.answers ?? [], at);
 		default:
 			return problems;
@@ -150,6 +194,19 @@ function aboutAnswers(answers: NonNullable<Draft["answers"]>, { open, worktree }
 	});
 	const missing = ids.filter((id) => !answers.some((a) => a.id === id));
 	if (missing.length) problems.push(`answers: ${missing.join(", ")} without an answer. Say fixed, rejected or deferred for each open finding.`);
+	return problems;
+}
+
+function aboutRechecks(rechecked: NonNullable<Draft["rechecked"]>, { recheck }: StepPlace): string[] {
+	const ids = recheck.map((f) => f.id);
+	const problems = rechecked.flatMap(({ id, holds, why }, i) => {
+		if (!ids.includes(id)) return [`rechecked: ${id} is not a finding to recheck. To recheck: ${ids.join(", ") || "none"}.`];
+		if (rechecked.findIndex((r) => r.id === id) < i) return [`rechecked: ${id} is there twice. Give it one entry.`];
+		if (!holds && !why.trim()) return [`rechecked: ${id} does not hold, and its why is empty. Say what is still wrong.`];
+		return [];
+	});
+	const missing = ids.filter((id) => !rechecked.some((r) => r.id === id));
+	if (missing.length) problems.push(`rechecked: ${missing.join(", ")} without an entry. Say for each whether its answer holds.`);
 	return problems;
 }
 
@@ -181,6 +238,15 @@ function isFile(file: string): boolean {
 		return fs.statSync(file).isFile();
 	} catch {
 		return false; // not there, or text that cannot be a path
+	}
+}
+
+function isReadable(file: string): boolean {
+	try {
+		fs.accessSync(file, fs.constants.R_OK);
+		return true;
+	} catch {
+		return false;
 	}
 }
 

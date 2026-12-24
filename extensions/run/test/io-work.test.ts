@@ -6,10 +6,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { type FillLine, NO_PARENT } from "../../worktree/fill.ts";
 import { apply } from "../core/apply.ts";
+import { lastRun, verdict } from "../core/checks.ts";
 import { newPlan } from "../core/plans.ts";
-import type { Check, Setup } from "../core/state.ts";
+import type { Check, PromptCheck, Setup } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
-import { openIntegration } from "../io/git.ts";
+import { openIntegration, stale } from "../io/git.ts";
 import { doWork, isWarm, type RepoWork, type WorkContext, type WorkEvent } from "../io/work.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
 
@@ -34,7 +35,7 @@ function setUp(t: T, setup: Partial<Setup> = {}) {
 	const tmp = makeTmp(t);
 	const notes = path.join(tmp, "notes");
 	const say = (what: string) => `echo "${what} $(basename "$PWD") [$LANE]" >> ${notes}`;
-	const check: Check = { name: "test", source: "AGENTS.md", command: say("test"), paths: [], fresh: false, timeout_min: 1 };
+	const check: Check = { name: "test", source: "AGENTS.md", at: ["plan"], command: say("test"), paths: [], fresh: false, timeout_min: 1 };
 	const run = aRun(repo, {
 		...openIntegration(repo, "demo", "main"),
 		plans: [newPlan(1, "split", { slug: "core", scope: "core", depends_on: [], paths: [], stop_point: null })],
@@ -43,7 +44,7 @@ function setUp(t: T, setup: Partial<Setup> = {}) {
 	const warnings: string[] = [];
 	const at: WorkContext = { run, dir: runDir(path.join(tmp, "run")), warn: (text) => warnings.push(text) };
 	return {
-		repo, at, warnings,
+		repo, at, warnings, say, check,
 		demo: run.integration_worktree,
 		plan: () => at.run.plans[0],
 		list: () => (fs.existsSync(notes) ? fs.readFileSync(notes, "utf8").trim().split("\n") : []),
@@ -57,6 +58,8 @@ function setUp(t: T, setup: Partial<Setup> = {}) {
 	};
 }
 
+const prompted = (name: string, x: Partial<PromptCheck> = {}): PromptCheck =>
+	({ name, source: "AGENTS.md", at: ["plan"], paths: [], prompt: `/skill:${name}`, ...x });
 const oks = (event: WorkEvent) => ("results" in event ? event.results.map((r) => [r.check, r.ok]) : event);
 const reason = (event: WorkEvent) => ("reason" in event ? event.reason : "");
 const start: RepoWork = { do: "start_plan", plan: 1, lane: 0 };
@@ -73,7 +76,7 @@ test("a plan goes from the baseline to its merge, and the same content is checke
 	commit(plan().worktree!, { "b.txt": "b" });
 	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
 	const merged = await go(merge);
-	assert.deepEqual(merged, { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+	assert.deepEqual(merged, { type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [], stayed: null });
 	assert.deepEqual([plan().status, list().slice(3), warnings], ["merged", ["test demo-1-core [0]"], []]);
 	assert.equal(fs.existsSync(path.join(repo, ".worktrees/demo-1-core")), false);
 	assert.deepEqual(oks(await doWork({ do: "baseline" }, at)), [["test", true]]); // the merge has the plan's content
@@ -134,8 +137,9 @@ test("a merge stays a merge when what follows it fails", async (t) => {
 	git(repo, "worktree", "lock", plan().worktree!);
 	at.run.setup!.install_command = "exit 7";
 	assert.equal((await go(merge)).type, "merged");
-	assert.equal(warnings.length, 2);
-	assert.match(warnings.join("\n"), /plan 1 is still there.*exit 7/s);
+	assert.match(plan().merged!.stayed!, /plan 1 is still there/);
+	assert.equal(warnings.length, 1); // what stayed is no lasting one
+	assert.match(warnings[0], /exit 7/);
 });
 
 test("checks that cannot be done at all are red, not left out", async (t) => {
@@ -145,6 +149,223 @@ test("checks that cannot be done at all are red, not left out", async (t) => {
 	const checked = await go({ do: "verify", plan: 1, stage: "merge" });
 	assert.deepEqual(oks(checked), [["test", false]]);
 	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), /lane 5/);
+});
+
+test("a check for the end stays out of a plan's merge, and is in the baseline and at the end", async (t) => {
+	const { at, go, list, plan, say, check } = setUp(t);
+	const atEnd = (name: string, paths: string[] = []): Check => ({ ...check, name, command: say(name), at: ["end"], paths });
+	at.run.setup!.checks = [check, atEnd("load"), atEnd("docs", ["b.txt"]), atEnd("web", ["web"])];
+	assert.deepEqual(oks(await go({ do: "baseline" })), [["test", true], ["load", true], ["docs", true], ["web", true]]);
+	await go(start);
+	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "start" })), [["test", true]]);
+	commit(plan().worktree!, { "b.txt": "b" });
+	assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
+	await go(merge);
+	const before = list().length;
+	const checked = await doWork({ do: "verify", plan: "end" }, at);
+	assert.deepEqual([checked.type, "plan" in checked && checked.plan, oks(checked)], ["checked", "end", [["load", true], ["docs", true]]]);
+	assert.deepEqual(list().slice(before), ["load demo [0]", "docs demo [0]"]);
+});
+
+test("a plan's checks name the prompt checks that its changes touch", async (t) => {
+	const { at, go, plan } = setUp(t);
+	at.run.setup!.checks = [
+		prompted("look", { paths: ["b.txt"] }), prompted("web", { paths: ["web"] }), prompted("call"),
+		prompted("tour", { at: ["end"], paths: ["b.txt"] }), prompted("shop", { at: ["end"], paths: ["web"] }),
+	];
+	const named = (event: WorkEvent) => ("prompts" in event ? [event.results, event.prompts] : event);
+	await go(start);
+	assert.deepEqual(named(await go({ do: "verify", plan: 1, stage: "start" })), [[], []]); // no step exists yet
+	commit(plan().worktree!, { "b.txt": "b" });
+	assert.deepEqual(named(await go({ do: "verify", plan: 1, stage: "merge" })), [[], ["look", "call"]]);
+	await go(merge);
+	assert.deepEqual(named(await doWork({ do: "verify", plan: "end" }, at)), [[], ["tour"]]);
+});
+
+test("only the commit that a plan's checks saw is merged", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	const verify: RepoWork = { do: "verify", plan: 1, stage: "merge" };
+	await go(start);
+	assert.equal("commit" in (await go({ ...verify, stage: "start" })), false);
+	const seen = commit(plan().worktree!, { "b.txt": "b" });
+	const checked = await go(verify);
+	assert.deepEqual([plan().check_runs.at(-1)!.commit, stale(at.run)], ["commit" in checked && checked.commit, []]);
+	assert.equal(plan().check_runs.at(-1)!.commit, seen);
+	commit(plan().worktree!, { "late.txt": "" });
+	assert.deepEqual(stale(at.run), [1]);
+	const demo = git(repo, "rev-parse", "demo");
+	assert.deepEqual(await go(merge), {
+		type: "merge_failed", plan: 1, reason: `demo-1-core is no longer at the commit that the checks saw (${seen})`, stale: true,
+	});
+	assert.deepEqual([plan().status, git(repo, "rev-parse", "demo")], ["running", demo]);
+	await go(verify);
+	assert.deepEqual(stale(at.run), []);
+	const before = structuredClone(at.run);
+	assert.equal((await go(merge)).type, "merged");
+	assert.deepEqual(stale(at.run), []);
+	at.run = before; // a host that died before it saved the merge
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("files that are not committed in a plan's worktree: no check is green, and nothing merges", async (t) => {
+	const { at, go, plan } = setUp(t);
+	const verify: RepoWork = { do: "verify", plan: 1, stage: "merge" };
+	const files = /the worktree \S+demo-1-core has files that are not committed \(mine\.txt\)/;
+	await go(start);
+	const { worktree } = plan();
+	commit(worktree!, { "b.txt": "b", ".gitignore": "*.log\n" });
+	write(worktree!, { "x.log": "ignored" });
+	const before = structuredClone(at.run);
+	write(worktree!, { "mine.txt": "" });
+	const checked = await go(verify);
+	assert.deepEqual([oks(checked), "commit" in checked], [[["test", false]], false]);
+	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), files);
+
+	at.run = before;
+	fs.rmSync(path.join(worktree!, "mine.txt"));
+	assert.deepEqual(oks(await go(verify)), [["test", true]]);
+	assert.deepEqual(stale(at.run), []);
+	write(worktree!, { "mine.txt": "" }); // someone can also write it after the checks
+	assert.deepEqual(stale(at.run), [1]);
+	const refused = await go(merge);
+	assert.deepEqual([refused.type, "stale" in refused && refused.stale, plan().status], ["merge_failed", true, "running"]);
+	assert.match(reason(refused), files);
+	fs.rmSync(path.join(worktree!, "mine.txt"));
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("a plan whose last checks could not be done is not merged", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	const demo = git(repo, "rev-parse", "demo");
+	const run = { stage: "merge" as const, results: [], prompts: [], compared: [], after: null };
+	at.run.plans[0].check_runs = [{ ...run, not_done: "no room on the disk" }];
+	assert.deepEqual(stale(at.run), [1]); // so they are tried again
+	assert.deepEqual(await go(merge), {
+		type: "merge_failed", plan: 1, reason: "the last checks of demo-1-core could not be done: no room on the disk", stale: true,
+	});
+	assert.equal(git(repo, "rev-parse", "demo"), demo);
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("without a check for its merge, files that are not committed do not hold a plan, and stay in its worktree", async (t) => {
+	const { at, go, plan } = setUp(t, { checks: [] });
+	await go(start);
+	const { worktree } = plan();
+	commit(worktree!, { "b.txt": "b" });
+	write(worktree!, { "mine.txt": "mine" });
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merged"]);
+	assert.equal(plan().merged!.stayed, `the worktree of plan 1 is still there: ${worktree} has files that are not committed (mine.txt)`);
+	assert.equal(fs.readFileSync(path.join(worktree!, "mine.txt"), "utf8"), "mine");
+});
+
+test("a plan whose worktree is gone is merged when its branch is what the checks saw", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	fs.rmSync(plan().worktree!, { recursive: true });
+	assert.deepEqual([stale(at.run), (await go(merge)).type, git(repo, "show", "demo:b.txt")], [[], "merged", "b"]);
+});
+
+test("files that are not committed in the integration worktree: the checks at the end are not done", async (t) => {
+	const { at, list, check, say } = setUp(t);
+	at.run.setup!.checks = [{ ...check, at: ["end"], command: say("load") }, prompted("tour", { at: ["end"] })];
+	write(at.run.integration_worktree, { "mine.txt": "" });
+	const { not_done, ...event } = (await doWork({ do: "verify", plan: "end" }, at)) as Extract<WorkEvent, { type: "checked" }>;
+	assert.deepEqual(event, { type: "checked", plan: "end", results: [], prompts: [] });
+	assert.match(not_done!, /the integration worktree \S+demo has files that are not committed \(mine\.txt\)/);
+	assert.deepEqual(list(), []);
+});
+
+test("a file that a check itself writes holds neither its plan nor the checks at the end", async (t) => {
+	const { at, go, plan, check } = setUp(t);
+	at.run.setup!.checks = [{ ...check, at: ["plan", "end"], command: "echo x > coverage.txt" }];
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	for (let i = 0; i < 2; i++) assert.deepEqual(oks(await go({ do: "verify", plan: 1, stage: "merge" })), [["test", true]]);
+	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merged"]);
+	for (let i = 0; i < 2; i++) assert.deepEqual(oks(await doWork({ do: "verify", plan: "end" }, at)), [["test", true]]);
+});
+
+test("a worktree that git cannot read does not stop the look at the run, and is not merged", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	write(repo, { ".git/worktrees/demo-1-core/index": "broken" });
+	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merge_failed"]);
+});
+
+test("the end of the run is stale when the integration branch got a commit after its checks", async (t) => {
+	const { repo, at, go } = setUp(t);
+	at.run.audits = [{
+		g: 1, commit: at.run.head, steps: [], file: null, gaps: [], checks: null, closed: false, gap_plan: null, incomplete: false, checked_stops: [],
+	}];
+	assert.deepEqual(stale(at.run), []);
+	const checked = await doWork({ do: "verify", plan: "end" }, at);
+	assert.ok(checked.type === "checked");
+	at.run.audits[0].checks = { stage: "end", results: [], prompts: [], compared: [], after: null, commit: checked.commit };
+	assert.deepEqual([checked.commit, stale(at.run)], [git(repo, "rev-parse", "demo"), []]);
+	commit(at.run.integration_worktree, { "b.txt": "b" });
+	assert.deepEqual(stale(at.run), ["end"]);
+	at.run.audits[0].checks.commit = git(repo, "rev-parse", "demo");
+	assert.deepEqual(stale(at.run), []);
+	write(at.run.integration_worktree, { "mine.txt": "" });
+	assert.deepEqual(stale(at.run), ["end"]);
+	at.run.audits[0].closed = true;
+	assert.deepEqual(stale(at.run), []);
+});
+
+test("the checks at the end leave out what only the main branch's commits touch", async (t) => {
+	const { at, go, plan, say, check } = setUp(t);
+	const atEnd = (name: string, paths: string[]) => ({ ...check, name, command: say(name), at: ["end"], paths }) as Check;
+	at.run.setup!.checks = [
+		atEnd("ours", ["b.txt"]), atEnd("theirs", ["owner.txt"]),
+		prompted("tour", { at: ["end"], paths: ["b.txt"] }), prompted("shop", { at: ["end"], paths: ["owner.txt"] }),
+	];
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	await go(merge);
+	commit(at.run.main_checkout, { "owner.txt": "" });
+	git(at.run.integration_worktree, "merge", "-q", "--no-edit", "main"); // as a refused merge into the main branch leaves it
+	const checked = await doWork({ do: "verify", plan: "end" }, at);
+	assert.deepEqual([oks(checked), "prompts" in checked && checked.prompts], [[["ours", true]], ["tour"]]);
+});
+
+test("prompt checks that cannot be looked at are red, not left out", async (t) => {
+	const { at, go, plan } = setUp(t);
+	at.run.setup!.checks = [prompted("look", { paths: ["web"] }), prompted("call", { at: ["end"] })];
+	await go(start);
+	at.run.plans[0].lane = 5;
+	const red = (event: WorkEvent) => ("prompts" in event ? [oks(event), event.prompts] : event);
+	assert.deepEqual(red(await go({ do: "verify", plan: 1, stage: "start" })), [[], []]);
+	const checked = await go({ do: "verify", plan: 1, stage: "merge" });
+	assert.deepEqual(red(checked), [[["look", false]], ["look"]]);
+	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), /lane 5/);
+	const { green, failing } = verdict(at.run, lastRun(plan())!);
+	assert.deepEqual([green, failing], [false, ["look"]]);
+	at.run.setup!.lane_env = [];
+	assert.deepEqual(red(await doWork({ do: "verify", plan: "end" }, at)), [[["call", false]], ["call"]]);
+});
+
+test("a prompt check whose skill is not there ends the baseline", async (t) => {
+	const { at, list, check } = setUp(t);
+	at.run.setup!.checks = [
+		check, prompted("app", { prompt: "/skill:look the app" }), prompted("call", { at: ["end"] }), prompted("plain", { prompt: "Open the app." }),
+	];
+	at.skills = () => ["look"];
+	assert.deepEqual(await doWork({ do: "baseline" }, at), {
+		type: "baseline_failed", reason: "the check call cannot run: there is no skill call here",
+	});
+	assert.deepEqual(list(), ["install demo [0]"]); // no check ran
+	at.skills = () => ["look", "call"];
+	assert.deepEqual(oks(await doWork({ do: "baseline" }, at)), [["test", true]]);
+	at.skills = undefined; // nothing is known about skills
+	assert.equal((await doWork({ do: "baseline" }, at)).type, "baseline_done");
 });
 
 test("a merge that a killed git's lock stops says which file to remove", async (t) => {
@@ -230,7 +451,7 @@ echo x > a.txt; touch snap.txt; echo $$ > ${pid}.tmp; mv ${pid}.tmp ${pid}; slee
 		assert.ok(!fs.readdirSync(at.dir.verify).some((file) => file.startsWith("running-")));
 	});
 
-const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [] });
+const merged = (repo: string): WorkEvent => ({ type: "merged", plan: 1, commit: git(repo, "rev-parse", "demo"), leaked_plan_files: [], stayed: null });
 
 for (const [name, theirs] of [
 	["a clean worktree", {}], ["one with someone's changes", { "draft.md": "not committed", "c.txt": "edited" }],

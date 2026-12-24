@@ -2,11 +2,22 @@
 import assert from "node:assert/strict";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
+import { ownerItems, tipCounts } from "../core/outcome.ts";
+import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
 
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
-type Options = { plans: PlanDraft[]; lanes?: number; checks?: string[]; baselineRed?: string[] };
+/** A check that is named for the plans and for the end is one check. */
+type Options = {
+	plans: PlanDraft[];
+	lanes?: number;
+	checks?: string[];
+	prompts?: string[];
+	endChecks?: string[];
+	endPrompts?: string[];
+	baselineRed?: string[];
+};
 
 export const draft = (slug: string, x: Partial<PlanDraft> = {}): PlanDraft => ({
 	slug, scope: slug, depends_on: [], paths: [], stop_point: null, ...x,
@@ -29,13 +40,19 @@ function deepFreeze<T>(value: T): T {
 	return value;
 }
 
+/** An answer to `finish` that leaves every item to the owner, as the steps wrote it. */
+export function finishAll(state: RunState): Answer {
+	const items = ownerItems(state);
+	return { kind: "finish", opening: "Done.", ...(items.length && { owner_tasks: items.map(({ text }, i) => ({ text, from: [i + 1] })) }) };
+}
+
 const decisionName = (d: Decision) => ("plan" in d && d.plan !== null ? `${d.kind} p${d.plan}` : d.kind);
 
 function nameOf(action: Action): string {
 	switch (action.do) {
 		case "launch": return action.step;
 		case "start_plan": return `start p${action.plan} lane ${action.lane}`;
-		case "verify": return `verify p${action.plan} ${action.stage}`;
+		case "verify": return "stage" in action ? `verify p${action.plan} ${action.stage}` : `verify ${action.plan}`;
 		case "merge": return `merge p${action.plan}`;
 		case "ask_model": return `ask ${decisionName(action.decision)}${action.reminder ? ` reminder ${action.reminder}` : ""}`;
 		case "fall_back":
@@ -48,7 +65,9 @@ function nameOf(action: Action): string {
 export class Host {
 	state: RunState;
 	/** `now` is always taken from the clock. */
-	facts: Facts = { now: "", other_run_active: false, behind: [], turn_quiet_min: null, owner_present: false };
+	facts: Facts = { now: "", other_run_active: false, behind: [], stale: [], turn_quiet_min: null, owner_present: false };
+	/** Where git has the integration branch. A test that sets it is someone who commits there. */
+	tip = "c0";
 	t = Date.parse("2026-01-01T00:00:00Z");
 	log: string[] = [];
 	answer: (d: Decision) => Answer | "none" = (d) => this.answerDefault(d);
@@ -56,10 +75,15 @@ export class Host {
 	alwaysRed: Record<string, string[]> = {};
 	startFails: Record<number, { reason: string; leftover: boolean }> = {};
 	mergeFails: Record<number, string> = {};
+	/** What git says to each sync with the main branch in turn. None left: the main branch did not move. */
+	syncs: ({ moved: boolean } | { conflict: string } | { reason: string })[] = [];
+	mainFails: string | null = null;
+	/** Why the checks at the end cannot be done. */
+	endNotDone: string | null = null;
 	opts: Required<Options>;
 
 	constructor(opts: Options) {
-		this.opts = { lanes: 1, checks: ["test"], baselineRed: [], ...opts };
+		this.opts = { lanes: 1, checks: ["test"], prompts: [], endChecks: [], endPrompts: [], baselineRed: [], ...opts };
 		this.state = deepFreeze(newRun({
 			slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
 			main_checkout: "/r", main_branch: "main", integration_worktree: "/r/.worktrees/demo", base_commit: "c0",
@@ -74,7 +98,12 @@ export class Host {
 	answerDefault(d: Decision): Answer {
 		switch (d.kind) {
 			case "setup": {
-				const checks = this.opts.checks.map((name) => ({ name, source: "AGENTS.md", command: name, paths: [], fresh: false, timeout_min: 60 }));
+				const { checks: forPlan, prompts, endChecks, endPrompts } = this.opts;
+				const asked = (plan: string[], end: string[]) => [...new Set([...plan, ...end])].map((name) => ({
+					name, source: "AGENTS.md", at: (["plan", "end"] as const).filter((at) => (at === "plan" ? plan : end).includes(name)),
+				}));
+				const commands = asked(forPlan, endChecks).map((c) => ({ ...c, command: c.name, paths: [], fresh: false, timeout_min: 60 }));
+				const checks = [...commands, ...asked(prompts, endPrompts).map((c) => ({ ...c, prompt: `/skill:${c.name}` }))];
 				const lane_env = Array.from({ length: this.opts.lanes }, () => ({}));
 				return { kind: "setup", setup: { install_command: "npm ci", checks, env: {}, lane_env, pi_flags: [] }, choices: [] };
 			}
@@ -83,15 +112,18 @@ export class Host {
 			case "answer": return { kind: "answer", text: "yes", choices: [] };
 			case "compare": return { kind: "compare", new_reason: false, why: "same" };
 			case "stop_check": return { kind: "stop_check", met: false, evidence: "fine" };
-			case "finish": return { kind: "finish", opening: "Done." };
+			case "finish": return finishAll(this.state);
 		}
 	}
 
-	/** What a verify reports. */
+	/** What a verify reports. key: `p1 merge`, `p1 start`, `end` or `main`. */
 	results(key: string): CheckResult[] {
 		const red = [...(this.red[key] ?? []), ...(this.alwaysRed[key] ?? [])];
 		delete this.red[key];
-		return this.opts.checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
+		const { checks: forPlan, endChecks } = this.opts;
+		const every = key === "main" || (key === "end" && this.state.audits.at(-1)!.every_check);
+		const checks = every ? [...new Set([...forPlan, ...endChecks])] : key === "end" ? endChecks : forPlan;
+		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
 	}
 
 	send(event: Without<RunEvent, "at">): void {
@@ -99,6 +131,12 @@ export class Host {
 		const next = apply(this.state, { at: this.now(), ...event } as RunEvent);
 		assert.deepEqual(JSON.parse(JSON.stringify(next)), next, `${event.type} leaves something in the state that is not JSON`);
 		this.state = deepFreeze(next);
+		if (event.type === "merged") this.tip = event.commit;
+		if (event.type === "synced" && event.moved) this.tip = `s${this.state.deliveries.length}`;
+	}
+
+	private lookAtTip(): void {
+		if (tipCounts(this.state) && this.tip !== finalCommit(this.state)) this.send({ type: "tip_moved", commit: this.tip });
 	}
 
 	decide(facts: Partial<Facts> = {}): Action[] {
@@ -111,13 +149,15 @@ export class Host {
 
 	go(): string[] {
 		const did: string[] = [];
-		for (let [action] = this.decide(); action; [action] = this.decide()) {
+		for (;;) {
+			this.lookAtTip();
+			const [action] = this.decide();
+			if (!action) return did;
 			did.push(nameOf(action));
 			this.log.push(nameOf(action));
 			if (did.length > 1000) throw new Error(`no end: ${did.slice(-10).join(", ")}`);
 			this.perform(action);
 		}
-		return did;
 	}
 
 	perform(action: Action): void {
@@ -142,8 +182,8 @@ export class Host {
 	work(work: Work): void {
 		switch (work.do) {
 			case "baseline": {
-				const { checks, baselineRed } = this.opts;
-				const results = checks.map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
+				const { checks, endChecks, baselineRed } = this.opts;
+				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
 				return this.send({ type: "baseline_done", results });
 			}
 			case "start_plan": {
@@ -151,13 +191,35 @@ export class Host {
 				if (this.startFails[plan]) return this.send({ type: "start_failed", plan, ...this.startFails[plan] });
 				return this.send({ type: "plan_started", plan, branch: `demo-${plan}`, worktree: `/r/.worktrees/demo-${plan}` });
 			}
-			case "verify": return this.send({ type: "checked", plan: work.plan, results: this.results(`p${work.plan} ${work.stage}`) });
+			case "verify": {
+				if (work.plan === "end" && this.endNotDone) return this.send({ type: "checked", plan: "end", results: [], prompts: [], not_done: this.endNotDone });
+				if (work.plan === "end") {
+					const { prompts: forPlan, endPrompts } = this.opts;
+					const prompts = this.state.audits.at(-1)!.every_check ? [...new Set([...forPlan, ...endPrompts])] : endPrompts;
+					return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts });
+				}
+				if (!("stage" in work)) {
+					const prompts = this.state.deliveries.at(-1)!.moved ? this.opts.prompts : [];
+					return this.send({ type: "checked", plan: "main", results: this.results("main"), prompts });
+				}
+				const { plan, stage } = work;
+				const prompts = stage === "merge" ? this.opts.prompts : [];
+				return this.send({ type: "checked", plan, results: this.results(`p${plan} ${stage}`), prompts });
+			}
 			case "launch": return this.send({ type: "launched", step: work.step, handle: `@${work.step}` });
 			case "merge": {
 				const { plan } = work;
 				if (this.mergeFails[plan]) return this.send({ type: "merge_failed", plan, reason: this.mergeFails[plan] });
-				return this.send({ type: "merged", plan, commit: `m${plan}`, leaked_plan_files: [] });
+				return this.send({ type: "merged", plan, commit: `m${plan}`, leaked_plan_files: [], stayed: null });
 			}
+			case "sync_main": {
+				const did = this.syncs.shift() ?? { moved: false };
+				if ("conflict" in did) return this.send({ type: "sync_conflict", reason: did.conflict });
+				return this.send("reason" in did ? { type: "refused", ...did } : { type: "synced", ...did });
+			}
+			case "merge_main":
+				if (this.mainFails) return this.send({ type: "refused", reason: this.mainFails });
+				return this.send({ type: "delivered", commit: `main${this.state.deliveries.length}`, stayed: [] });
 			case "write_report": return this.send({ type: "report_written" });
 		}
 	}
@@ -165,12 +227,47 @@ export class Host {
 	report(step: string, x: Partial<StepReport> = {}): string[] {
 		const report = {
 			step, status: "done", summary: "ok", commits: [], decisions: [], manual_checks: [], notes: "",
-			...(step.endsWith("-plan") ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
-			...(step.includes("-review") ? { findings: [] } : {}),
+			...(/-plan(-\d+)?$/.test(step) ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
+			...(/-(review|check)/.test(step) ? { findings: [] } : {}),
 			...(step.startsWith("audit") ? { audit_file: `/a/${step}.md`, gaps: [] } : {}),
+			...this.aboutLedger(step),
 			...x,
 		};
 		this.send({ type: "reported", step, report: JSON.parse(JSON.stringify(report)) });
+		return this.go();
+	}
+
+	/** A fix or a redfix fixes what is open, and a review accepts what was answered. */
+	private aboutLedger(step: string): Partial<StepReport> {
+		const found = stepOf(this.state, step);
+		if (!found?.plan) return {};
+		const { kind } = found.step;
+		if (kind === "fix" || kind === "redfix")
+			return { answers: openFindings(found.plan).map(({ id }) => ({ id, result: "fixed", detail: "abc" })) };
+		return kind === "review" ? { rechecked: toRecheck(found.plan).map(({ id }) => ({ id, holds: true, why: "" })) } : {};
+	}
+
+	/** Someone commits to the integration branch. */
+	moveTip(commit: string): string[] {
+		this.tip = commit;
+		return this.go();
+	}
+
+	/** The owner's ruling, after the end. */
+	rule(ruling = "go on"): string[] {
+		this.send({ type: "ruled", ruling, choices: [] });
+		return this.go();
+	}
+
+	/** The owner's feedback, after the end. */
+	feedBack(scope = "make it blue", paths: string[] = []): string[] {
+		this.send({ type: "fed_back", scope, paths, choices: [] });
+		return this.go();
+	}
+
+	/** The owner's "merge it", after the end. */
+	integrate(): string[] {
+		this.send({ type: "ordered" });
 		return this.go();
 	}
 

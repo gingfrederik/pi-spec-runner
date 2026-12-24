@@ -27,6 +27,17 @@ test("a list that held the other fields is a list again", () => {
 	assert.deepEqual(withSwallowed({ decisions }, FIELDS), { decisions: ["a"], commits: ["efccbfa"] });
 });
 
+test("markup that is only quoted inside a swallowed field stays in it", () => {
+	const summary = 'Fixed.</summary>\n<parameter name="notes">The text `<parameter name="commits">` is kept.';
+	assert.deepEqual(withSwallowed({ summary }, FIELDS), { summary: "Fixed.", notes: 'The text `<parameter name="commits">` is kept.' });
+	// No field of the tool, and a field that was found already: both stay text, also at the start of a line.
+	for (const name of ["colour", "notes"]) {
+		const notes = `see\n<parameter name="${name}">x`;
+		const sent = { summary: `Fixed.</summary>\n<parameter name="notes">${notes}\n<parameter name="commits">[]` };
+		assert.deepEqual(withSwallowed(sent, FIELDS), { summary: "Fixed.", notes, commits: [] });
+	}
+});
+
 test("nothing changes when it is not clear that a field was swallowed", () => {
 	const swallowed = 'Fixed.</summary>\n<parameter name="commits">["efccbfa"]';
 	for (const sent of [

@@ -168,6 +168,20 @@ test("a question is still answered while a halted run waits for the other step",
 	assert.deepEqual(h.go(), ["ask answer", "write_answer q1"]);
 });
 
+test("the choice made when nobody compares a red check says where it was", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], baselineRed: ["test", "load"] });
+	h.red = { "p1 merge": ["test"], end: ["load"] };
+	h.answer = (d) => (d.kind === "compare" ? "none" : h.answerDefault(d));
+	h.finish();
+	h.red.main = ["load"];
+	h.integrate();
+	assert.deepEqual(h.state.choices.map((c) => c.choice), [
+		"The red check test of plan 1 counts as a new failure.",
+		"The red check load at the end of the run counts as a new failure.",
+		"The red check load at the merge into the main branch counts as a new failure.",
+	]);
+});
+
 test("what each fallback means", () => {
 	const without = (kind: Decision["kind"], h: Host) => {
 		h.answer = (d) => (d.kind === kind ? "none" : h.answerDefault(d));

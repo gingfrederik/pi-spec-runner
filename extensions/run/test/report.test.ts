@@ -6,7 +6,10 @@ import { isEnglish, LABELS, reportText } from "../core/report.ts";
 import type { RunState, StepReport } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
-const FACTS = { head: "abc1234", diff_stat: " a.ts | 2 +-\n 1 file changed", report_dir: "/runs/demo" };
+const FACTS = {
+	head: "abc1234", diff_stat: " a.ts | 2 +-\n 1 file changed", report_dir: "/runs/demo",
+	report_of: (step: string) => `/runs/demo/steps/${step}/report.json`,
+};
 const WORDS = "Stop and report when the price is over 200 dollars.";
 
 const report = (h: Host, facts: Parameters<typeof reportText>[1] = FACTS) => reportText(h.state, facts);
@@ -141,7 +144,7 @@ test("an open check that ran earlier and not before the last merge says so", () 
 	h.finish();
 	const text = report(h);
 	assertHas(section(text, "Open items"), "- Check `lint`: did not run before the merge of Plan 2");
-	assertHas(section(text, "Checks"), "| lint | AGENTS.md | `lint` | green | did not run, Plan 2 | `baseline.log` |");
+	assertHas(section(text, "Checks"), "| lint | AGENTS.md | `lint` | green | did not run, Plan 2 | — |");
 });
 
 test("without opening lines the top still says the result and the first open items", () => {
@@ -170,16 +173,16 @@ test("a blocked plan shows its reason, branch and worktree, and its dependent is
 	h.report("audit1");
 	const plans = section(report(h), "Plans");
 	assertHas(plans, "| 1 | a | blocked |", "| 2 | b | skipped |",
-		"- Plan 1 `a`: p1-plan blocked: no token\n  - Not in the audit: the parser",
+		"- Plan 1 `a`: p1-plan blocked: no token\n  - Not in the audit, except what a later plan took over: the parser",
 		"  - Branch: `demo-1`\n  - Worktree: `/r/.worktrees/demo-1`",
-		"- Plan 2 `b`: plan 1 is blocked\n  - Not in the audit: the printer");
+		"- Plan 2 `b`: plan 1 is blocked\n  - Not in the audit, except what a later plan took over: the printer");
 });
 
 test("a plan's row has its summary, findings per round, what is unresolved, and its time", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.finish({
 		"p1-execute": { summary: "built it" }, "p1-fix1": { summary: "renamed it" }, "p1-fix2": { summary: "moved it" },
-		"p1-review1": blockers(1, 2), "p1-review2": blockers(1), "p1-review3": blockers(1),
+		"p1-review1": blockers(1, 2), "p1-review2": blockers(1), "p1-review3": blockers(1), "p1-fix3": { answers: [] },
 	});
 	const [plan] = h.state.plans;
 	const merged = { ...plan.merged!, at: new Date(Date.parse(plan.steps[0].started) + 85 * 60_000).toISOString() };
@@ -200,8 +203,8 @@ test("the same manual check from two steps appears once, and a rejected finding 
 	assertHas(section(text, "Only you can do"), "- try it on a phone");
 	assertHas(section(text, "Choices made for you"), "- used SQLite (p1-execute)");
 	const findings = section(text, "Findings not fixed");
-	assertHas(findings, "- Plan 1 `a`, F1 (not blocking): f0 — rejected: it is intended",
-		"- Plan 1 `a`, F3 (not blocking): f2 — not answered");
+	assertHas(findings, "- Plan 1 `a`, F1 (not blocking, filed by p1-review1): f0 — rejected: it is intended",
+		"- Plan 1 `a`, F3 (not blocking, filed by p1-review1): f2 — not answered");
 	assert.doesNotMatch(findings, /F2/);
 });
 
@@ -209,7 +212,7 @@ test("the choices, the warnings, the leaked plan files, the run's files and the 
 	const h = new Host({ plans: [draft("a")] });
 	const work = h.work.bind(h);
 	const leaked_plan_files = ["docs/superpowers/plans/a.md"];
-	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files }) : work(w));
+	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files, stayed: null }) : work(w));
 	h.go();
 	const choice = { choice: "SQLite", reason: "it is small", alternatives: ["files", "Redis"] };
 	h.send({ type: "noted", notes: [], changes: [], choices: [choice] });
@@ -233,6 +236,27 @@ test("before the run has ended the total time counts to the writing of the repor
 	h.report("audit1");
 	assert.equal(h.state.ended, null);
 	assertHas(report(h), "- Total time: 3 h 0 min");
+});
+
+test("what the checks at the end left open is said without a plan", () => {
+	const lost = { status: "failed" as const };
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look", "call", "walk"] });
+	h.state = { ...h.state, gap_plans_left: 0 };
+	h.alwaysRed.end = ["load"];
+	h.finish({
+		"end1-check1": blockers(1), "end1-check2": lost, "end1-check3": { ...lost, summary: "no\ndevice", not_checked: ["the call"] },
+		"end1-check4": { not_checked: ["dark mode"] },
+	});
+	const open = section(report(h), "Open items").split("\n").slice(2);
+	assert.deepEqual(open.filter(Boolean), [
+		"- Check `load`: red, Log: `end.log`",
+		`- Check \`look\`: red, Log: \`${FACTS.report_of("end1-check1")}\``,
+		`- Check \`call\`: did not finish, Log: \`${FACTS.report_of("end1-check3")}\` — no device; could not check: the call`,
+		"- Check `walk`: could not check: dark mode — at the end",
+	]);
+	assertHas(section(report(h), "Checks"), "| load | AGENTS.md | `load` | green | red, at the end | `end.log` |",
+		`| call | AGENTS.md | \`/skill:call\` | — | did not finish, at the end | \`${FACTS.report_of("end1-check3")}\` |`);
+	assert.doesNotMatch(report(h), /Plan (null|end)|not finished/);
 });
 
 test("an audit round says its gaps or that it did not finish", () => {
@@ -264,48 +288,537 @@ test("text with a pipe and a line break stays in its cell", () => {
 test("what git could not say is said", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.finish();
-	const text = report(h, { head: null, diff_stat: null, report_dir: "/runs/demo" });
-	assertHas(section(text, "Result"), "Head: git could not tell", "Changes: git could not tell");
+	const text = report(h, { ...FACTS, diff_stat: null });
+	assertHas(section(text, "Result"), "Changes: git could not tell");
 	assert.doesNotMatch(text, /null/);
 	assertHas(section(report(h, { ...FACTS, diff_stat: "" }), "Result"), "Changes: none");
 });
 
-/** A halted run whose report has every section, without a word of a label in what sessions and the repo wrote. */
-function everything(): RunState {
+const endedPrompts = (opts: Partial<ConstructorParameters<typeof Host>[0]>, script: Record<string, Partial<StepReport>> = {}) => {
+	const h = new Host({ plans: [draft("a")], ...opts });
+	h.finish(script);
+	return h;
+};
+/** The setup's check `name` is asked for with this in it. */
+const withCheck = (h: Host, name: string, x: object) => {
+	h.answer = (d) => {
+		const a = h.answerDefault(d);
+		if (a.kind === "setup") Object.assign(a.setup.checks.find((c) => c.name === name)!, x);
+		return a;
+	};
+	return h;
+};
+const row = (h: Host, check: string) => section(report(h), "Checks").split("\n").find((line) => line.startsWith(`| ${check} |`));
+
+test("a check that is a prompt shows it, where it ran last, and its step's report as its log", () => {
+	const h = endedPrompts({ prompts: ["look"], endPrompts: ["call"] });
+	assert.equal(row(h, "look"), `| look | AGENTS.md | \`/skill:look\` | — | green, Plan 1 | \`${FACTS.report_of("p1-check1")}\` |`);
+	assert.equal(row(h, "call"), `| call | AGENTS.md | \`/skill:call\` | — | green, at the end | \`${FACTS.report_of("end1-check1")}\` |`);
+});
+
+test("a check that timed out says so", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
+	h.state = { ...h.state, gap_plans_left: 0 };
+	const results = h.results.bind(h);
+	h.results = (key) => results(key).map((x) => (key === "end" ? { ...x, ok: false, timed_out: true } : x));
+	h.finish();
+	assert.equal(row(h, "load"), "| load | AGENTS.md | `load` | green | timed out, at the end | `end.log` |");
+	assertHas(section(report(h), "Open items"), "- Check `load`: timed out, Log: `end.log`");
+});
+
+test("a prompt check that nothing touched is not needed, also when an earlier round had needed it", () => {
+	const never = withCheck(new Host({ plans: [draft("a")], prompts: ["look"] }), "look", { paths: ["app"] });
+	never.go();
+	never.opts = { ...never.opts, prompts: [] };
+	never.finish();
+	const plan = withCheck(new Host({ plans: [draft("a")], prompts: ["look"] }), "look", { paths: ["app"] });
+	plan.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) plan.report(step);
+	plan.opts = { ...plan.opts, prompts: [] }; // the redfix takes the change back
+	plan.finish({ "p1-check1": blockers(1) });
+	const end = withCheck(new Host({ plans: [draft("a")], endPrompts: ["look"] }), "look", { paths: ["app"] });
+	end.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1", "audit1"]) end.report(step);
+	end.opts = { ...end.opts, endPrompts: [] };
+	end.finish({ "end1-check1": blockers(1) });
+	assert.equal(end.state.audits.length, 2);
+	for (const h of [never, plan, end]) {
+		assert.equal(row(h, "look"), "| look | AGENTS.md | `/skill:look` | — | not needed | — |");
+		assert.equal(report(h).split("\n")[0], "# demo: complete");
+	}
+});
+
+test("a check that nobody came to is not called unneeded, and one that only a blocked plan had says so", () => {
+	const halted = withCheck(new Host({ plans: [draft("a")], endPrompts: ["look"] }), "look", { paths: ["app"] });
+	halted.finish({ audit1: stopAt("x") });
+	assert.equal(row(halted, "look"), "| look | AGENTS.md | `/skill:look` | — | never ran | — |");
+	const blocked = endedPrompts({ prompts: ["look"] }, { "p1-check1": blockers(1), "p1-check2": blockers(1) });
+	assert.equal(row(blocked, "look"), "| look | AGENTS.md | `/skill:look` | — | ran only for a plan that did not merge | — |");
+	assertHas(section(report(blocked), "Open items"), "- Check `look`: ran only for a plan that did not merge\n");
+});
+
+test("a command with backticks stays code", () => {
+	const h = withCheck(new Host({ plans: [draft("a")] }), "test", { command: "echo ``date`` | cat `x`" });
+	h.finish();
+	assert.ok(row(h, "test")!.includes("| ``` echo ``date`` \\| cat `x` ``` |"), row(h, "test"));
+});
+
+test("end checks that could not be done say why", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look"] });
+	h.endNotDone = "the worktree has\nfiles";
+	h.finish();
+	const text = report(h);
+	const why = "did not run: the worktree has files";
+	assertHas(firstTen(text), "# demo: complete with open items", `- Check \`load\`: ${why}\n`, `- Check \`look\`: ${why}`);
+	assert.equal(row(h, "load"), "| load | AGENTS.md | `load` | green | did not run, at the end | — |");
+});
+
+test("a stop point that an end check met names the check, and the one after it did not run", () => {
+	const h = endedPrompts({ endPrompts: ["look", "call"] }, { "end1-check1": stopAt("the price is too high") });
+	const text = assertHalt(h, ["Stop point met at the end check `look`: “the price is too high” — the price is too high: seen"]);
+	assert.doesNotMatch(text, /the audit/);
+	assertHas(section(text, "Open items"), "- Check `look`: did not finish, Log: ", "- Check `call`: did not run\n");
+	assert.equal(row(h, "call"), "| call | AGENTS.md | `/skill:call` | — | did not run, at the end | — |");
+});
+
+test("what a plan's check could not check names the check, its words and the plan", () => {
+	const h = endedPrompts({ prompts: ["look"] }, { "p1-check1": { not_checked: ["dark\nmode"] } });
+	assertHas(section(report(h), "Open items"), "- Check `look`: could not check: dark mode — Plan 1 `a`\n");
+});
+
+const rounds = (h: Host) => section(report(h), "Plans").split("\n").find((line) => line.startsWith("| 1 |"))!.split(" | ")[4];
+
+test("the findings per round count what a recheck opened again, and those of other steps apart", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.finish({
+		"p1-execute": blockers(0, 1), "p1-review1": blockers(1, 1), "p1-check1": blockers(1),
+		"p1-review2": { ...blockers(0, 1), rechecked: [{ id: "F2", holds: false, why: "it is\nstill there" }] },
+	});
+	assert.equal(rounds(h), "2 (1 blocking), 2 (1 blocking, 1 opened again), 0 (0 blocking), other steps: 2 (1 blocking)");
+});
+
+test("a review that is done again after a ruling is the same round, with what the stopped one found", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish({ "p1-review1": { ...stopAt("x"), ...blockers(1) } });
+	assert.equal(rounds(h), "1 (1 blocking)");
+	h.rule();
+	h.finish({ "p1-review1-2": blockers(0, 1) });
+	assert.equal(rounds(h), "2 (1 blocking), 0 (0 blocking)");
+	const none = new Host({ plans: [draft("a")] });
+	none.finish({ "p1-review1": stopAt("x") });
+	assert.equal(rounds(none), "—");
+});
+
+test("a finding that was opened again says why, and one of a check that passes now is not listed", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	const again = { rechecked: [{ id: "F1", holds: false, why: "it is\nstill there" }] };
+	h.finish({
+		"p1-review1": blockers(1), "p1-review2": again, "p1-review3": again, "p1-fix3": { answers: [] },
+		"p1-check1": blockers(1), "p1-redfix": { answers: [] },
+	});
+	const lines = section(report(h), "Findings not fixed").split("\n").slice(2).filter(Boolean);
+	assert.deepEqual(lines, ["- Plan 1 `a`, F1 (blocking, filed by p1-review1): f0 — opened again (p1-review3): it is still there"]);
+});
+
+test("what the last end checks found is listed with the check and its step, and what an earlier round found is not", () => {
+	const text = (one: string) => ({ findings: [{ text: one, category: "correctness", blocking: true }] });
+	const h = endedPrompts({ endPrompts: ["look", "call"] }, {
+		"end1-check1": text("old"), "end2-check1": text("older"), "end3-check1": text("the list\nis empty"),
+		"end1-check2": text("gone"),
+	});
+	const lines = section(report(h), "Findings not fixed").split("\n").slice(2).filter(Boolean);
+	assert.deepEqual(lines, ["- Check `look`, at the end (blocking, filed by end3-check1): the list is empty"]);
+	const lost = { status: "failed" as const };
+	const unfinished = endedPrompts({ endPrompts: ["look"] }, { "end1-check1": { ...lost, ...text("a") }, "end1-check2": { ...lost, ...text("b") } });
+	assertHas(section(report(unfinished), "Findings not fixed"), "filed by end1-check1): a", "filed by end1-check2): b");
+});
+
+const DAY = 24 * 60 * 60_000;
+
+test("what the owner ordered after the report is listed with its time, and waiting for him is no time of the run", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish({ "p1-execute": stopAt("x") });
+	h.t = Date.parse("2026-01-03T10:00:00Z") - 1000;
+	h.rule("250 is\nfine");
+	h.t += 60 * 60_000;
+	h.finish();
+	h.t = Date.parse("2026-01-05T11:30:00Z") - 1000;
+	h.feedBack("Make it blue.");
+	h.finish();
+	const text = report(h);
+	assert.deepEqual(section(text, "After the report").split("\n").slice(2).filter(Boolean), [
+		"- 2026-01-03 10:00 UTC — Ruling: 250 is fine", "- 2026-01-05 11:30 UTC — Feedback: Make it blue.",
+	]);
+	assertHas(text, "- Total time: 1 h ");
+	assert.match(section(text, "Plans"), /\| 1 \| a \| merged .*\| 1 h \d min \|/);
+	assert.doesNotMatch(report(endedPrompts({})), /After the report/);
+});
+
+/** The lines of the section, and that none of the report still says that nothing was merged. */
+const mergedLines = (h: Host) => {
+	const text = report(h);
+	assert.doesNotMatch(text, /Not merged|not merged|Integration branch|could not tell|null|undefined/);
+	return section(text, "Result").split("\n");
+};
+
+test("after the merge the report says as which commit, and what stayed", () => {
+	const h = endedPrompts({});
+	const { t } = h;
+	h.t += DAY;
+	h.integrate();
+	assertHas(report(h).split("\n")[2], "Nothing is open. · Merged into `main`");
+	assert.deepEqual(mergedLines(h).slice(2, 5), ["- Merged into `main` as `main1`.", "", "Changes:"]);
+	assertHas(section(report(h), "Result"), "1 file changed");
+	assertHas(section(report(h), "After the report"), "- 2026-01-02 00:00 UTC — Merge into `main`: merged\n");
+	const minutes = Math.round((t - Date.parse(h.state.started)) / 60_000);
+	assert.ok(minutes < 5);
+	assert.match(report(h), /^- Total time: [0-5] min$/m);
+	const [delivery] = h.state.deliveries;
+	h.state = { ...h.state, deliveries: [{ ...delivery, result: { ...delivery.result!, stayed: ["demo is there:\nlocked", "x"] } }] } as RunState;
+	assert.deepEqual(mergedLines(h).slice(2, 6), ["- Merged into `main` as `main1`.", "- Still there: demo is there: locked", "- Still there: x", ""]);
+});
+
+test("after a refusal the report says why, and the reason is once in the list of orders when more was ordered since", () => {
+	const h = endedPrompts({});
+	h.mainFails = "main moved";
+	h.integrate();
+	assertHas(firstTen(report(h)), "# demo: complete", "Nothing is open. · Not merged into `main`: main moved");
+	assertHas(section(report(h), "Result"), "- Head: `abc1234`", "- Not merged into `main`: main moved\n");
+	assertHas(section(report(h), "After the report"), "Merge into `main`: refused\n");
+	h.mainFails = "git said:\nlocked";
+	h.integrate();
+	assertHas(section(report(h), "After the report"), "Merge into `main`: refused: main moved\n", "Merge into `main`: refused\n");
+	assertHas(section(report(h), "Result"), "- Not merged into `main`:\n\n```\ngit said:\nlocked\n```\n");
+	h.feedBack();
+	h.finish();
+	assertHas(section(report(h), "Result"), "- Not merged into `main`.\n");
+	assertHas(section(report(h), "After the report"), "refused: main moved\n", "refused: git said: locked\n", "Feedback: make it blue");
+	assert.doesNotMatch(report(h).split("\n")[2], /merged/);
+});
+
+test("the last result of a check is the one before the merge into the main branch, and the outcome stays the run's", () => {
+	const h = endedPrompts({ checks: ["test", "lint"], prompts: ["look"], endPrompts: ["call"], baselineRed: ["lint"] });
+	assert.equal(report(h).split("\n")[0], "# demo: complete");
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main1-check1", { not_checked: ["dark mode"], ...blockers(1) });
+	const text = report(h);
+	assert.equal(text.split("\n")[0], "# demo: complete");
+	assertHas(text.split("\n")[2], "Not merged into `main`: red: look");
+	assert.equal(row(h, "test"), "| test | AGENTS.md | `test` | green | green, at the merge into `main` | `main.log` |");
+	assert.equal(row(h, "look"), `| look | AGENTS.md | \`/skill:look\` | — | red, at the merge into \`main\` | \`${FACTS.report_of("main1-check1")}\` |`);
+	assert.match(row(h, "call")!, /green, at the end/);
+	assertHas(section(text, "Checks"), "- Check `look`: could not check: dark mode — at the merge into `main`\n");
+	assertHas(section(text, "Findings not fixed"), "- Check `look`, at the merge into `main` (blocking, filed by main1-check1): f0");
+	h.syncs = [{ moved: true }];
+	h.red.main = ["test"];
+	h.integrate();
+	assert.match(row(h, "test")!, /red, at the merge into `main`/);
+	assert.match(row(h, "look")!, /did not run, at the merge into `main` \| — \|$/);
+	h.feedBack();
+	h.finish();
+	assert.equal(row(h, "test"), "| test | AGENTS.md | `test` | green | green, Plan 2 | `p2 merge.log` |");
+});
+
+test("an open check says too what it did before the merge into the main branch", () => {
+	const h = new Host({ plans: [draft("a")], checks: ["lint"], baselineRed: ["lint"] });
+	h.alwaysRed["p1 merge"] = ["lint"];
+	h.finish();
+	h.integrate();
+	assertHas(section(report(h), "Open items"), "- Check `lint`: red, Log: `p1 merge.log` — green, at the merge into `main`\n");
+});
+
+test("a check that ran at the end after a refused merge has that result, also in a round that a ruling reopened", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"], endChecks: ["load"], endPrompts: ["look"] });
+	h.finish({ audit1: stopAt("x") });
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main1-check1", blockers(1));
+	h.red.main = ["load"];
+	h.integrate();
+	assert.match(row(h, "load")!, /red, at the merge into `main`/);
+	h.rule();
+	h.finish();
+	assert.equal(h.state.audits.length, 1);
+	assert.match(row(h, "load")!, /green, at the end \| `end\.log` \|$/);
+	assert.match(row(h, "look")!, /green, at the end \| `[^`]*end1-check1/);
+	assert.doesNotMatch(report(h), /Findings not fixed/);
+});
+
+test("a round at the end that went on after a refused merge is newer only for what ran after it", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look"] });
+	h.finish({ "end1-check1": stopAt("x") });
+	h.red.main = ["load"];
+	h.integrate();
+	h.rule();
+	h.finish();
+	assert.match(row(h, "load")!, /red, at an earlier, refused merge into `main` \| `main\.log` \|$/);
+	assert.match(row(h, "look")!, /green, at the end \| `[^`]*end1-check2/);
+});
+
+test("what two sessions of a check found and could not check is said once", () => {
+	const lost = { status: "failed" as const, not_checked: ["dark mode"], ...blockers(1) };
+	const h = endedPrompts({ prompts: ["look"] });
+	h.syncs = [{ moved: true }];
+	h.integrate();
+	h.report("main1-check1", lost);
+	h.report("main1-check2", { ...lost, ...blockers(1, 1) });
+	assert.equal(section(report(h), "Checks").match(/could not check: dark mode/g)!.length, 1);
+	assert.deepEqual(section(report(h), "Findings not fixed").trim().split("\n").slice(2), [
+		"- Check `look`, at the merge into `main` (blocking, filed by main1-check1, main1-check2): f0",
+		"- Check `look`, at the merge into `main` (not blocking, filed by main1-check2): f1",
+	]);
+});
+
+test("a check whose session did not open has no log", () => {
+	const h = new Host({ plans: [draft("a")], endPrompts: ["look"] });
+	const work = h.work.bind(h);
+	h.work = (w) => (w.do === "launch" && w.kind === "check" ? h.send({ type: "launch_failed", step: w.step, reason: "no window" }) : work(w));
+	h.finish();
+	assert.match(row(h, "look")!, /did not finish, at the end \| — \|$/);
+	assert.match(section(report(h), "Open items"), /- Check `look`: did not finish — .*no window/);
+	assert.doesNotMatch(report(h), /report\.json/);
+});
+
+test("what a merge that was refused before had found says so once more was ordered", () => {
+	const h = endedPrompts({ prompts: ["look"] });
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", blockers(0, 1));
+	h.report("main1-check1", blockers(1));
+	const found = () => section(report(h), "Findings not fixed").trim().split("\n").slice(2);
+	assert.match(row(h, "look")!, /red, at the merge into `main`/);
+	assert.deepEqual(found(), [
+		"- Check `look`, at the merge into `main` (blocking, filed by main1-check1): f0",
+		"- at the merge into `main` (not blocking, filed by main1-sync): f0",
+	]);
+	h.integrate(); // the main branch did not move, so that no prompt check runs again
+	assert.ok("commit" in h.state.deliveries[1].result!);
+	assert.match(row(h, "look")!, /red, at an earlier, refused merge into `main`/);
+	assert.match(row(h, "test")!, /green, at the merge into `main`/);
+	assert.deepEqual(found(), [
+		"- Check `look`, at an earlier, refused merge into `main` (blocking, filed by main1-check1): f0",
+		"- at an earlier, refused merge into `main` (not blocking, filed by main1-sync): f0",
+	]);
+});
+
+test("what a sync session found that must not merge is settled by the next one that ends well", () => {
+	const h = endedPrompts({});
+	h.syncs = [{ conflict: "a.txt" }, { moved: true }, { moved: true }];
+	h.integrate();
+	h.report("main1-sync", blockers(1, 1));
+	const found = () => section(report(h), "Findings not fixed").trim().split("\n").slice(2);
+	assert.deepEqual(found(), [
+		"- at the merge into `main` (blocking, filed by main1-sync): f0",
+		"- at the merge into `main` (not blocking, filed by main1-sync): f1",
+	]);
+	h.integrate();
+	h.report("main2-sync");
+	assert.ok("commit" in h.state.deliveries[1].result!);
+	assert.deepEqual(found(), ["- at an earlier, refused merge into `main` (not blocking, filed by main1-sync): f1"]);
+});
+
+test("a sync session that did not end well is an open item of the next report", () => {
+	const h = endedPrompts({});
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	h.report("main1-sync", { status: "failed", summary: "lost\nit" });
+	h.feedBack();
+	h.finish();
+	assertHas(firstTen(report(h)), "# demo: complete with open items", "Open items: 1", "- Merge into `main`: main1-sync failed: lost it");
+});
+
+test("what stayed of a merged plan is said until the clean-up after the merge into the main branch, which tries again", () => {
+	const there = "the branch of plan 1 is still there: locked";
+	for (const stayed of [[there], []]) {
+		const h = new Host({ plans: [draft("a")] });
+		const work = h.work.bind(h);
+		h.work = (w) => {
+			if (w.do === "merge") return h.send({ type: "merged", plan: 1, commit: "m1", leaked_plan_files: [], stayed: there });
+			if (w.do === "merge_main" && !h.mainFails) return h.send({ type: "delivered", commit: "main2", stayed });
+			work(w);
+		};
+		h.finish();
+		assertHas(section(report(h), "Also"), `- ${there}\n`);
+		h.mainFails = "main moved";
+		h.integrate();
+		assertHas(section(report(h), "Also"), `- ${there}\n`);
+		h.mainFails = null;
+		h.integrate();
+		assert.equal(report(h).split(there).length - 1, stayed.length);
+		assert.doesNotMatch(section(report(h), "Also"), /still there/);
+	}
+});
+
+test("what the steps of a merge decided, found and left to the owner is in the report", () => {
+	const h = endedPrompts({});
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	h.report("main1-sync", { decisions: ["kept both"], manual_checks: ["look at a.txt"], ...blockers(0, 1) });
+	const text = report(h);
+	assertHas(section(text, "Choices made for you"), "- kept both (main1-sync)");
+	assertHas(section(text, "Only you can do"), "- look at a.txt");
+	assertHas(section(text, "Findings not fixed"), "- at the merge into `main` (not blocking, filed by main1-sync): f0");
+});
+
+const ownerLines = (h: Host) => section(report(h), "Only you can do").split("\n").slice(2).filter(Boolean);
+
+test("the owner's list is the model's, and what a later merge leaves to him is added as it is", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const left = { manual_checks: ["try it on a phone", "test it on\na device", "the reviews"] };
+	h.answer = (d) => (d.kind !== "finish" ? h.answerDefault(d) : {
+		kind: "finish", opening: "Done.", owner_tasks: [{ text: "Try it on\na phone.", from: [1, 2] }], no_tasks: [{ item: 3, why: "the run did them" }],
+	});
+	h.finish({ "p1-execute": left });
+	assert.deepEqual(h.state.opening, { text: "Done.", owner_tasks: ["Try it on a phone."] });
+	assert.deepEqual(ownerLines(h), ["- Try it on a phone."]);
+	h.syncs = [{ conflict: "a.txt" }];
+	h.mainFails = "main moved";
+	h.integrate();
+	h.report("main1-sync", { manual_checks: ["the reviews", "look at\na.txt"] });
+	h.integrate();
+	assert.deepEqual(ownerLines(h), ["- Try it on a phone.", "- the reviews", "- look at a.txt"]);
+	// The next report is about the whole run again, and nobody shortens it.
+	h.feedBack();
+	silent(h, "finish");
+	h.finish({ "p2-execute": { manual_checks: ["check the blue"] } });
+	assert.deepEqual(ownerLines(h), [
+		"- try it on a phone", "- test it on a device", "- the reviews", "- look at a.txt", "- check the blue",
+	]);
+});
+
+test("when nothing of it is work for the owner, the report has no such list", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.answer = (d) => (d.kind !== "finish" ? h.answerDefault(d) : { kind: "finish", opening: "Done.", no_tasks: [{ item: 1, why: "the run did it" }] });
+	h.finish({ "p1-execute": { manual_checks: ["the review"] } });
+	assert.doesNotMatch(report(h), /Only you can do|the review/);
+});
+
+test("an opening that an older version stored shows what the steps wrote", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish({ "p1-execute": { manual_checks: ["try it"] } });
+	h.state = { ...h.state, opening: { text: "Done." } };
+	assert.deepEqual(ownerLines(h), ["- try it"]);
+});
+
+test("a second report does not say that it has no opening lines, when only the first one had none", () => {
+	const h = new Host({ plans: [draft("a")] });
+	silent(h, "finish");
+	h.finish();
+	const { ended } = h.state;
+	h.answer = (d) => h.answerDefault(d);
+	h.feedBack();
+	h.finish();
+	assert.ok(h.state.opening!.text);
+	assert.match(section(report(h), "Choices made for you"), /- The report of 2026-01-01 00:0\d UTC has no opening lines\. — /);
+	assert.ok(ended);
+});
+
+test("a report without opening lines says that the owner's list is the steps' only when they left something", () => {
+	const h = new Host({ plans: [draft("a")] });
+	silent(h, "finish");
+	h.finish({ "p1-execute": { manual_checks: ["try it"] } });
+	assert.match(section(report(h), "Choices made for you"), /has no opening lines, and lists what only you can do as the steps wrote it\. — /);
+});
+
+test("a run that ended without a setup and went on says when that was", () => {
+	const h = new Host({ plans: [draft("a")] });
+	silent(h, "setup");
+	h.go();
+	h.answer = (d) => h.answerDefault(d);
+	h.rule();
+	h.finish();
+	assert.equal(report(h).split("\n")[0], "# demo: complete");
+	assert.match(section(report(h), "Choices made for you"), /- At 2026-01-01 00:0\d UTC the run ended before its first plan\. — /);
+});
+
+/** Runs whose reports have every section and every label between them, without a word of a label in what sessions and the repo wrote. */
+function everything(): RunState[] {
 	const plans = [draft("a", { paths: ["a"] }), draft("b"), draft("c", { depends_on: [2] })];
-	const h = new Host({ plans, checks: ["t", "u", "v"], baselineRed: ["u"] });
+	const h = new Host({ plans, checks: ["t", "u", "v"], prompts: ["k"], baselineRed: ["u"] });
 	const results = h.results.bind(h);
 	h.results = (key) => results(key).filter((x) => x.check !== "v");
 	h.alwaysRed["p1 merge"] = ["u"];
 	const work = h.work.bind(h);
-	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: w.plan, commit: "m1", leaked_plan_files: ["x.md"] }) : work(w));
+	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: w.plan, commit: "m1", leaked_plan_files: ["x.md"], stayed: null }) : work(w));
 	h.go();
+	const running = h.state;
 	h.send({ type: "noted", notes: [], changes: [], choices: [{ choice: "c1", reason: "r1", alternatives: ["a1"] }] });
 	h.send({ type: "warned", text: "w1" });
 	const findings = blockers(1, 2);
 	h.finish({
-		"p1-execute": { decisions: ["d1"], manual_checks: ["m1"] },
-		"p1-review1": findings, "p1-review2": findings, "p1-review3": findings,
-		"p1-fix1": { answers: [{ id: "F2", result: "rejected", detail: "r2" }, { id: "F3", result: "deferred", detail: "r3" }] },
+		"p1-execute": { decisions: ["d1"], manual_checks: ["m1"], ...findings },
+		"p1-review1": findings, "p1-review2": { ...findings, rechecked: [{ id: "F1", holds: false, why: "h1" }] }, "p1-review3": findings,
+		"p1-fix1": { answers: [{ id: "F1", result: "fixed", detail: "r1" }, { id: "F2", result: "rejected", detail: "r2" }, { id: "F3", result: "deferred", detail: "r3" }] },
+		"p1-fix2": { answers: [] }, "p1-fix3": { answers: [] },
+		"p1-check1": { not_checked: ["n1"] },
 		"p2-plan": { status: "blocked", summary: "s1" },
 		audit1: { gaps: ["g1"] },
 		audit2: stopAt("z1"),
 	});
+	const halted = h.state;
+	h.mainFails = "e1";
+	h.syncs = [{ conflict: "e2" }];
+	h.integrate();
+	h.report("main1-sync", findings);
+	const refused = h.state;
+	h.rule("r5");
+	h.finish(Object.fromEntries(["audit2-2", "audit3", "audit4"].map((step) => [step, { gaps: ["g1"] }])));
+
+	const e = new Host({ plans: [draft("a")], prompts: ["i"], endChecks: ["l"], endPrompts: ["k", "j"] });
+	const checked = e.results.bind(e);
+	e.results = (key) => checked(key).map((x) => (key === "end" ? { ...x, ok: false, timed_out: true } : x));
+	e.state = { ...e.state, gap_plans_left: 0 };
+	withCheck(e, "i", { paths: ["x"] });
+	e.go();
+	e.opts = { ...e.opts, prompts: [] };
+	e.finish({ "end1-check1": { status: "failed" }, "end1-check2": { ...stopAt("z1"), ...findings } });
+
+	const m = new Host({ plans: [draft("a")] });
+	m.finish();
+	m.feedBack("f1");
+	m.finish();
+	m.integrate();
+	const [delivery] = m.state.deliveries;
+	const merged = { ...m.state, deliveries: [{ ...delivery, result: { ...delivery.result!, stayed: ["y1"] } }] } as RunState;
+
+	const b = endedPrompts({ prompts: ["k"] }, { "p1-check1": blockers(1), "p1-check2": blockers(1) });
+	const without = (key: string) => {
+		const h = new Host({ plans: [draft("a"), draft("b")], checks: ["t"] });
+		const all = h.results.bind(h);
+		h.results = (k) => all(k).filter(() => k !== key);
+		h.finish();
+		return h.state;
+	};
+	const failed = new Host({ plans: [draft("a")] });
+	silent(failed, "setup");
+	failed.go();
+	const audit = new Host({ plans: [draft("a")] });
+	audit.finish({ audit1: { status: "failed" }, "audit1-2": { status: "failed" } });
+	const states = [
+		running, halted, refused, h.state, e.state, merged, b.state, without("p2 merge"), endedPrompts({ checks: [] }).state, failed.state,
+		audit.state, { ...m.state, head: "m9" },
+	];
+	// Code's own reasons are in English.
 	const why = (reason: string, plan: RunState["plans"][number]) => (plan.why ? { ...plan.why, reason } : null);
-	return { ...h.state, plans: h.state.plans.map((p) => ({ ...p, why: why("r4", p) })) };
+	const plain = (s: RunState) => ({
+		...s, choices: s.choices.slice(0, 1), plans: s.plans.map((p) => ({ ...p, scope: "s2", why: why("r4", p) })), halt: s.halt && { ...s.halt, evidence: "v1" },
+	});
+	return states.map(plain);
 }
 
 test("every heading and fixed word goes through the labels", () => {
-	const state = everything();
 	const labels = Object.fromEntries(LABELS.map((label) => [label, `«${label}»`]));
-	const text = reportText({ ...state, opening: { text: "o1", labels } }, { ...FACTS, head: null, diff_stat: "" });
-	const headings = ["Why the run halted", "Open items", "Checks", "Result", "Plans", "Audit", "Choices made for you",
-		"Only you can do", "Findings not fixed", "Also"];
-	for (const heading of headings) assertHas(text, `## «${heading}»`);
-	const rest = text.replace(/«[^»]*»/g, "");
+	const texts = everything().flatMap((state) =>
+		["", null].map((diff_stat) => reportText({ ...state, opening: { text: "o1", labels } }, { ...FACTS, diff_stat })),
+	);
 	const escaped = (label: string) => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const left = LABELS.filter((label) => new RegExp(`(?<![\\p{L}\\p{N}])${escaped(label)}(?![\\p{L}\\p{N}])`, "u").test(rest));
-	assert.deepEqual(left, [], rest);
+	for (const text of texts) {
+		const rest = text.replace(/«[^»]*»/g, "");
+		const left = LABELS.filter((label) => new RegExp(`(?<![\\p{L}\\p{N}])${escaped(label)}(?![\\p{L}\\p{N}])`, "u").test(rest));
+		assert.deepEqual(left, [], rest);
+	}
+	assert.deepEqual(LABELS.filter((label) => !texts.some((text) => text.includes(`«${label}»`))), [], "no report has them");
 });
 
 test("English needs no labels, another language needs every one", () => {

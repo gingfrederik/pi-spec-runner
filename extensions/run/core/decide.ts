@@ -1,13 +1,17 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
-import { hasRedfix, lastRun, verdict } from "./checks.ts";
+import { deliveryWork, openDelivery } from "./after.ts";
+import { beginsRed, hasRedfix, lastRun, mayCheckAgain, promptDue, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
+import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { foundBy, isDoing, isTail, openAuditStop } from "./plans.ts";
+import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
-import type { Plan, RunState, StepKind } from "./state.ts";
+import type { Finding, Plan, RunState, StepKind } from "./state.ts";
 
-export const MAX_ROUNDS = 3;
+const MAX_ROUNDS = 3;
+/** Of one plan since the owner's last order. The run itself moves the integration branch under a plan at most once in that time. */
+const MAX_SYNCS = 3;
 
 export function decide(state: RunState, facts: Facts): Action[] {
 	if (state.ended) return [];
@@ -19,10 +23,18 @@ export function decide(state: RunState, facts: Facts): Action[] {
 }
 
 function nextWorks(state: RunState, facts: Facts): Work[] {
+	// The run is over, or halted: the owner ordered this all the same.
+	if (openDelivery(state)) {
+		const work = deliveryWork(state);
+		return work ? [work] : [];
+	}
 	if (runOver(state)) return state.opening && !isDoing(state, "write_report") ? [{ do: "write_report" }] : [];
 	if (!state.setup || state.halt) return [];
 	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
-	if (plansDone(state)) return state.doing.length || openAuditStop(state) ? [] : [auditWork(state)];
+	if (plansDone(state)) {
+		const work = endWork(state, facts);
+		return work ? [work] : [];
+	}
 
 	// Starting and merging a plan both change the git directory that all worktrees share: one at a time.
 	const starting = state.doing.some(({ work }) => work.do === "start_plan");
@@ -43,52 +55,69 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	return works;
 }
 
-/** The next audit, or the last one again when its session did not open or it did not finish. */
-function auditWork(state: RunState): Launch {
-	const last = state.audits.at(-1);
-	const step = last?.steps.at(-1);
-	const launch = (name: string, round: number): Launch => ({ do: "launch", step: name, kind: "audit", plan: null, round });
-	if (!last || !step || last.gaps) return launch(`audit${(last?.g ?? 0) + 1}`, (last?.g ?? 0) + 1);
-	return launch(step.report ? `audit${last.g}-2` : step.name, last.g);
-}
-
 /** The next work of a running plan. It follows from what the plan did last. */
 function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	const { n } = plan;
-	const launch = (kind: StepKind, round: number | null = null): Launch => ({
+	const launch = (kind: StepKind, round: number | null = null, check: string | null = null): Launch => ({
 		do: "launch",
-		step: `p${n}-${kind}${round ?? ""}`,
+		step: nextName(`p${n}-${kind}${round ?? ""}`, plan.steps, kind, round),
 		kind,
 		plan: n,
 		round,
+		...(check !== null && { check }),
 	});
 	const verify: Work = { do: "verify", plan: n, stage: "merge" };
 	const run = lastRun(plan);
-	const last = plan.steps.at(-1);
+	const latest = plan.steps.at(-1);
 	if (!run) return { do: "verify", plan: n, stage: "start" };
 	const checks = verdict(state, run);
-	if (!last) return checks.green ? launch("plan") : null;
-	if (!last.report) return launch(last.kind, last.round);
-	if (last.report.status !== "done") return null;
-	if (run.after === last.name) {
-		if (checks.green) return { do: "merge", plan: n };
-		return checks.undecided.length || hasRedfix(plan) ? null : launch("redfix");
+	if (!latest) return checks.green || (!checks.undecided.length && beginsRed(state, plan)) ? launch("plan") : null;
+	const { kind, round, check, report, ruling } = latest;
+	if (!report) return { ...launch(kind, round, check), step: latest.name }; // its session did not open
+	if (report.status !== "done" && ruling === null) return null;
+	// A check that is done again is still due below, under its next number.
+	if (ruling !== null && kind !== "check") return launch(kind, round);
+	const last = plan.steps.findLast((s) => s.kind !== "check")!; // a check changes nothing
+	const since = plan.steps.slice(plan.steps.findIndex((s) => s.name === run.after) + 1);
+	if (since.every((s) => s.kind === "check")) {
+		if (checks.undecided.length) return null;
+		const due = promptDue(run, plan.steps);
+		// The owner can have worked there, for example before a ruling. A redfix is followed by the checks anyway.
+		if ((due !== null || checks.green) && facts.stale.includes(n) && mayCheckAgain(plan)) return verify;
+		if (due !== null) return launch("check", plan.steps.filter((s) => s.kind === "check").length + 1, due);
+		if (checks.green) return facts.behind.includes(n) && maySync(state, plan) ? launch("sync") : { do: "merge", plan: n };
+		return checks.failing.length && !hasRedfix(plan) ? launch("redfix") : null;
 	}
+	/** The next review round, while one is left: after a sync, and after a fix or a redfix when there is a blocking finding. */
+	const nextRound = (due: boolean): Work => {
+		const round = lastReview(plan)?.round ?? 0;
+		return due && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
+	};
+	const answeredNow = (f: Finding) => f.answer?.by === last.name;
 	switch (last.kind) {
 		case "plan":
 			return launch("execute");
 		case "execute":
 			return facts.behind.includes(n) ? launch("sync") : launch("review", 1);
 		case "sync":
-			return launch("review", 1);
+			return nextRound(true);
 		case "review":
-			return foundBy(plan, last.name).length ? launch("fix", last.round) : verify;
-		case "fix": {
-			const round = last.round ?? 1;
-			const blocking = foundBy(plan, `p${n}-review${round}`).some((f) => f.blocking);
-			return blocking && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
+			return openFindings(plan).length ? launch("fix", last.round) : verify;
+		case "fix":
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || answeredNow(f))));
+		default: {
+			// A redfix that is done again answers what the stopped one filed, and no check looks at that. A check's own findings it does.
+			const redfixes = plan.steps.filter((s) => s.kind === "redfix").map((s) => s.name);
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredNow(f) && redfixes.includes(f.by)))));
 		}
-		default:
-			return verify;
 	}
+}
+
+/**
+ * A plan can stay behind: someone else commits to the integration branch, or a sync session did not merge it. After the last
+ * sync it merges all the same, and git says whether it can.
+ */
+function maySync({ started, resumed }: RunState, { steps }: Plan): boolean {
+	const since = resumed.at(-1)?.at ?? started;
+	return steps.filter((s) => s.kind === "sync" && s.started >= since).length < MAX_SYNCS;
 }

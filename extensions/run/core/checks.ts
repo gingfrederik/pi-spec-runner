@@ -1,37 +1,106 @@
-/** Whether a plan's checks let it go on. A check that was red before the run does not count against it. */
-import { block } from "./plans.ts";
-import type { CheckRun, Plan, RunState } from "./state.ts";
+/** The checks of a run, and whether they let a plan go on. A command that was red before the run does not count against it. */
+import { openDelivery } from "./after.ts";
+import { block, planOf } from "./plans.ts";
+import type { At, CheckDraft } from "./protocol.ts";
+import type { Check, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step } from "./state.ts";
+
+export const isPrompt = (check: Check): check is PromptCheck => "prompt" in check;
+
+export const allCommands = ({ checks }: Setup) => checks.filter((c): c is CommandCheck => !isPrompt(c));
+
+/** every: also those that are only for the other place. */
+export function commandsAt(setup: Setup, at: "plan" | "end", every = false): CommandCheck[] {
+	return allCommands(setup).filter((c) => every || c.at.includes(at));
+}
+
+export function promptsAt({ checks }: Setup, at: "plan" | "end", every = false): PromptCheck[] {
+	return checks.filter(isPrompt).filter((c) => every || c.at.includes(at));
+}
+
+export function newCheck({ name, source, command, prompt, at = ["plan"], paths = [], fresh = false, timeout_min = 60 }: CheckDraft): Check {
+	const asked = { name, source, at, paths };
+	// Pi and the baseline look for a skill at the very start of a prompt.
+	return prompt?.trim() ? { ...asked, prompt: prompt.trimStart() } : { ...asked, command: command ?? "", fresh, timeout_min };
+}
 
 export function lastRun(plan: Plan): CheckRun | null {
 	return plan.check_runs.at(-1) ?? null;
 }
 
+/** Of the checks of a plan after one and the same step. */
+const MAX_RUNS = 3;
+
+/** Whether the checks run again when the worktree is no longer what they saw. A command that commits brings that each time: then the merge is refused. */
+export function mayCheckAgain(plan: Plan): boolean {
+	const last = lastRun(plan)!;
+	return plan.check_runs.filter((run) => run.stage === last.stage && run.after === last.after).length < MAX_RUNS;
+}
+
+/** The last one. */
+export function runAt(s: RunState, at: At): CheckRun | null {
+	if (typeof at === "number") return lastRun(planOf(s, at));
+	return (at === "end" ? s.audits.at(-1) : openDelivery(s))?.checks ?? null;
+}
+
+const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
+
+/** The next prompt check of this run without a result. One that two sessions did not finish is left out; one that got a ruling is no try. */
+export function promptDue(run: CheckRun, steps: Step[]): string | null {
+	const own = steps.slice(steps.findIndex((s) => s.name === run.after) + 1); // -1: all of them
+	const unfinished = (name: string) => own.filter((s) => s.check === name && s.report && s.ruling === null).length;
+	return run.prompts.find((name) => !hasResult(run, name) && unfinished(name) < 2) ?? null;
+}
+
 /**
- * `failing`: red, and green or unknown in the baseline, or red there for another reason.
+ * `failing`: red, and green or unknown in the baseline, or red there for another reason. All that is red when the
+ * checks could not be done: nothing is known then, and no log of a check is there to compare.
  * `undecided`: red here and in the baseline, and nobody compared the two yet.
+ * `missing`: a prompt check without a result.
  */
-export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[] } {
+export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[]; missing: string[] } {
 	const failing: string[] = [];
 	const undecided: string[] = [];
-	for (const { check } of run.results.filter((r) => !r.ok)) {
-		const redBefore = state.baseline?.results.some((r) => r.check === check && !r.ok);
+	for (const { check, step } of run.results.filter((r) => !r.ok)) {
+		const redBefore = !step && state.baseline?.results.some((r) => r.check === check && !r.ok);
 		const compared = run.compared.find((c) => c.check === check);
-		if (!redBefore || compared?.new_reason) failing.push(check);
+		if (!redBefore || run.not_done !== undefined || compared?.new_reason) failing.push(check);
 		else if (!compared) undecided.push(check);
 	}
-	return { green: !failing.length && !undecided.length, failing, undecided };
+	const missing = run.prompts.filter((name) => !hasResult(run, name));
+	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
 }
 
 export function hasRedfix(plan: Plan): boolean {
 	return plan.steps.some((step) => step.kind === "redfix");
 }
 
-/** Changes `s`: blocks a plan whose last checks are red when no redfix can follow. */
+/**
+ * What is red. [] too while it is too early to say: something is left to compare, or only prompt checks
+ * are red and others are left. Those run first, so that the reason names all that is red.
+ */
+export function redNow(state: RunState, run: CheckRun, steps: Step[]): string[] {
+	const { failing, undecided } = verdict(state, run);
+	const command = run.results.some((r) => !r.step && failing.includes(r.check));
+	return !undecided.length && (command || promptDue(run, steps) === null) ? failing : [];
+}
+
+/**
+ * Whether a plan begins although a check is red before its first step. A gap plan and feedback can be there to repair
+ * just that. So can any plan after a refused merge into the main branch: that branch's commits stay in the integration
+ * branch, and one of them can be what is red. The checks before its own merge hold it all the same.
+ */
+export function beginsRed({ deliveries }: RunState, { kind }: Plan): boolean {
+	return kind !== "split" || deliveries.length > 0;
+}
+
+/** Changes `s`: blocks a plan whose last checks are red when neither its work nor a redfix can repair that. */
 export function blockWhenRed(s: RunState, plan: Plan): void {
 	const run = lastRun(plan);
 	if (!run) return;
-	const { green, failing, undecided } = verdict(s, run);
-	if (green || undecided.length) return;
-	if (run.stage === "start") block(s, plan, "checks", `red before its first step: ${failing.join(", ")}`);
-	else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${failing.join(", ")}`);
+	const red = redNow(s, run, plan.steps);
+	if (!red.length) return;
+	const names = `${red.join(", ")}${run.not_done === undefined ? "" : `; the checks could not be done: ${run.not_done}`}`;
+	if (run.stage === "start") {
+		if (!beginsRed(s, plan)) block(s, plan, "checks", `red before its first step: ${names}`);
+	} else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${names}`);
 }

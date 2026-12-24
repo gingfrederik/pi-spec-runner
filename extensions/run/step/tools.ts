@@ -57,7 +57,7 @@ export function startStep(pi: ExtensionAPI, role: { run: string; step: string },
 		name: "run_checks",
 		label: "Run checks",
 		description:
-			"Run the checks that the repo asks for before a merge, and wait for their results. Commit first: only results of a clean worktree are kept and not run again.",
+			"Run the check commands that the repo asks for before a merge, and wait for their results. Commit first: only results of a clean worktree are kept and not run again.",
 		parameters: Type.Object({ names: Type.Optional(Type.Array(Type.String(), { description: "Only these checks. Default: all." })) }),
 		exposure: "model-only",
 		async execute(_id, { names }, signal, _onUpdate, ctx) {
@@ -130,11 +130,37 @@ function reportSchema(kind: StepKind) {
 				{ description: "Required when status is stop. Leave it out otherwise." },
 			),
 		),
+		...(kind !== "audit" && { findings: findingsSchema(kind) }),
 		...OF_KIND[kind],
 	});
 }
 
 const whenDone = (about: string) => ({ description: `${about} Required when status is done.` });
+
+function findingsSchema(kind: StepKind) {
+	const by_check = kind === "check" ? "by the check's own words the work must not merge like this, or " : "";
+	const finding = Type.Object({
+		text: Type.String({ description: "What is wrong, and where." }),
+		category: Type.String({ description: "For example correctness, requirement, tests, style." }),
+		blocking: Type.Boolean({ description: `true when ${by_check}for a correctness problem or a failed requirement of the spec or the plan.` }),
+	});
+	const about =
+		kind === "review" || kind === "check"
+			? whenDone("What you found, [] for nothing.")
+			: { description: "Something broken, or much worse than before, that you saw and did not fix. Leave it out for nothing." };
+	return Type.Optional(Type.Array(finding, about));
+}
+
+const ANSWERS = Type.Optional(
+	Type.Array(
+		Type.Object({
+			id: Type.String({ description: "The finding's id, such as F1." }),
+			result: StringEnum(["fixed", "rejected", "deferred"], { description: "deferred: only for one that is not blocking." }),
+			detail: Type.String({ description: "The commit that fixes it, or the reason." }),
+		}),
+		whenDone("One answer for each open finding."),
+	),
+);
 const OF_KIND: Partial<Record<StepKind, TProperties>> = {
 	plan: {
 		plan_path: Type.Optional(Type.String(whenDone("The plan file you wrote."))),
@@ -142,28 +168,22 @@ const OF_KIND: Partial<Record<StepKind, TProperties>> = {
 		recommended_executor_reason: Type.Optional(Type.String(whenDone("Why that one."))),
 	},
 	review: {
-		findings: Type.Optional(
-			Type.Array(
-				Type.Object({
-					text: Type.String({ description: "What is wrong, and where." }),
-					category: Type.String({ description: "For example correctness, requirement, tests, style." }),
-					blocking: Type.Boolean({ description: "true for a correctness problem or a failed requirement of the spec or the plan." }),
-				}),
-				whenDone("What you found, [] for nothing."),
-			),
-		),
-	},
-	fix: {
-		answers: Type.Optional(
+		rechecked: Type.Optional(
 			Type.Array(
 				Type.Object({
 					id: Type.String({ description: "The finding's id, such as F1." }),
-					result: StringEnum(["fixed", "rejected", "deferred"], { description: "deferred: only for one that is not blocking." }),
-					detail: Type.String({ description: "The commit that fixes it, or the reason." }),
+					holds: Type.Boolean({ description: "true: the fix, or the reason to reject the finding, is right." }),
+					why: Type.String({ description: "Why it does not hold. Can be empty when it holds." }),
 				}),
-				whenDone("One answer for each open finding."),
+				{ description: "One entry for each earlier finding that was fixed or rejected and that no review has confirmed. Leave it out when there is none." },
 			),
 		),
+	},
+	fix: { answers: ANSWERS },
+	redfix: { answers: ANSWERS },
+	check: {
+		not_checked: Type.Optional(Type.Array(Type.String(), { description: "What the check asks for and you could not check, each with the reason." })),
+		evidence: Type.Optional(Type.Array(Type.String(), { description: "Files that show what you saw." })),
 	},
 	audit: {
 		audit_file: Type.Optional(Type.String(whenDone("The file you wrote the audit to."))),

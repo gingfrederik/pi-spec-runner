@@ -4,21 +4,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { runGit } from "../../worktree/git.ts";
+import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
 import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
-import { outcome } from "../core/outcome.ts";
-import { isDoing, planOf, stepOf, workKey } from "../core/plans.ts";
+import { outcome, tipCounts } from "../core/outcome.ts";
+import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
-import { reportText } from "../core/report.ts";
+import { mergedAs, reportText } from "../core/report.ts";
 import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
-import { behind, branchRef, lacks, takePlan } from "../io/git.ts";
+import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
+import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive, otherRunActive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
@@ -26,7 +28,7 @@ import { liveSubagents } from "../io/subagents.ts";
 import { doWork, type RepoWork, type WithoutTime } from "../io/work.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
-import { askText } from "./ask.ts";
+import { askText, mergeLine } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
 import { careOf } from "./watch.ts";
 
@@ -43,11 +45,12 @@ export type HostOptions = {
 	model: Model;
 	show(text: string): void; // to the owner, in the orchestrator's tab
 	draft?: () => string; // what the owner is typing there
+	skills?: () => string[]; // the names of the skills this Pi has
 	stuck?: () => void; // an aborted turn does not end, and only a new process helps
 	env?: Record<string, string>; // carriedEnv, for every step
 	flags?: string[]; // more flags for every step's pi
 	tick_ms?: number; // 30_000
-	retry_ms?: number; // 10_000: between two tries to start a plan again after a crash
+	retry_ms?: number; // 10_000: between two tries to start a plan, or to merge into the main branch, after a crash
 	now?: () => number;
 	recorded?: (event: RunEvent) => void; // after an event is saved
 	other_run_active?: () => Promise<boolean>; // otherRunActive
@@ -61,11 +64,14 @@ const IDLE_MS = MIN_MS; // a turn that was asked for and does not run for this l
 const ABORT_MS = 5 * MIN_MS; // a tool that does not listen can keep a turn going after its abort
 const OWNER_STAYS_MS = 30 * MIN_MS; // after the last sign that the owner is there
 const PI_END_POLLS = 100; // of 100 ms each
-const MORE_STARTS = 5;
-const START_FAILS_FAST_MS = 30_000;
+const MORE_TRIES = 5;
+const FAILS_FAST_MS = 30_000;
 const PANE_LINES = 20;
-/** Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again. */
-const DECIDED: RunEvent["type"][] = ["intended", "reopening", "asked_model", "fell_back"];
+/**
+ * Nothing has happened yet when they are recorded. One that cannot be saved is dropped: the next look decides again,
+ * and of an order the model hears that it was not taken.
+ */
+const DECIDED: RunEvent["type"][] = ["intended", "reopening", "asked_model", "fell_back", "ruled", "fed_back", "ordered"];
 const SETTLED = "This decision is settled without you now. End your turn.";
 
 export class RunHost {
@@ -86,7 +92,7 @@ export class RunHost {
 	private aborted: { at: number; told: boolean } | null = null; // the running turn, whoever started it; told: to `stuck`
 	private ran_at: number; // the last time that a turn was seen running
 	private quiet_from: number; // the last event of a turn, or the last time that the model was idle
-	private owner_spoke = false; // since the last turn ended
+	private owner_spoke = false; // since the last turn ended, and no order was taken for it
 	private owner_at = -Infinity; // the last sign that the owner is there
 	private draft = "";
 
@@ -112,10 +118,16 @@ export class RunHost {
 	}
 
 	start(): void {
-		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
 		this.draft = this.options.draft?.() ?? "";
 		const { decision } = this.state;
 		if (decision?.turn) this.send({ type: "turn_ended", decision: decision.decision, ending: "restart" }); // of the host before
+		this.drive();
+	}
+
+	/** Looks at every tick, and when a step writes something, until the run ends. */
+	private drive(): void {
+		this.rest(); // the end of the run may not have done it yet
+		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
 		this.timer = setInterval(() => {
 			this.clock();
 			this.wake();
@@ -149,6 +161,7 @@ export class RunHost {
 	private rest(): void {
 		clearInterval(this.timer);
 		clearTimeout(this.soon);
+		this.soon = undefined; // an order can wake it again
 		for (const watcher of this.watchers.splice(0)) watcher.close();
 	}
 
@@ -199,12 +212,19 @@ export class RunHost {
 
 		const other_run_active = this.couldRunTwo() && (await this.otherRunActive());
 		this.lookAtTurn();
+		this.lookAtTip();
 		if (!this.flush()) return; // events can have come meanwhile
-		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state) };
+		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state), stale: stale(this.state) };
 		const action = decide(this.state, facts).find((a) => this.can(a)); // one, because it changes what is next
 		const before = this.state;
 		if (action) this.act(action);
 		if (this.state !== before) this.again = true; // otherwise the same action would come again at once
+	}
+
+	/** Someone can commit to the integration branch while the run is at its end. The audit and the checks there have to be about that commit. */
+	private lookAtTip(): void {
+		const commit = tipCounts(this.state) ? movedTip(this.state) : null;
+		if (commit !== null) this.send({ type: "tip_moved", commit });
 	}
 
 	/** Only then it matters whether another run is active. */
@@ -260,7 +280,8 @@ export class RunHost {
 		switch (work.do) {
 			case "launch": return this.lookAfter(work);
 			case "write_report": return this.writeReport();
-			case "start_plan": return this.startPlan(work);
+			case "start_plan":
+			case "merge_main": return this.workOnAgain(work);
 			default: return this.workOn(work);
 		}
 	}
@@ -338,6 +359,18 @@ export class RunHost {
 		if (problems.length) return problems;
 		this.send({ type: "noted", ...note });
 		this.wake();
+		return [];
+	}
+
+	/** What the owner ordered after the report. [] when it is taken; otherwise what stands in the way. */
+	order(order: Order, choices: Choice[] = []): string[] {
+		if (this.dead) return ["This is not recorded: another process drives the run."];
+		const problems = orderProblems(this.state, order);
+		if (problems.length) return problems;
+		if (!this.owner_spoke) return ["Only a message that the owner types in this tab can start this."];
+		if (!this.send(eventOf(order, choices))) return ["This cannot be saved now, so nothing has begun. This tab shows why: tell the owner."];
+		this.owner_spoke = false; // one message is one order, also when a merge is refused in the same turn
+		this.drive();
 		return [];
 	}
 
@@ -467,16 +500,20 @@ export class RunHost {
 	// Work on the repo, and the report
 
 	private workOn(work: RepoWork): Promise<Unsent> {
-		return doWork(work, { run: this.state, dir: this.dir, signal: this.end.signal, warn: (text) => this.warn(text) });
+		const { skills } = this.options;
+		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn: (text) => this.warn(text) });
 	}
 
-	/** After a crash git of the host before may still be at work on it, or may have left something that goes in a moment. */
-	private async startPlan(work: Extract<Work, { do: "start_plan" }>): Promise<Unsent> {
-		for (let more = this.inherited.has(workKey(work)) ? MORE_STARTS : 0; ; more--) {
+	/**
+	 * After a crash git of the host before may still be at work on it, or may have left something that goes in a moment.
+	 * Any other refusal of a merge stands: a second one would hide its reason, which names the files that it changed.
+	 */
+	private async workOnAgain(work: Extract<Work, { do: "start_plan" | "merge_main" }>): Promise<Unsent> {
+		for (let more = this.inherited.delete(workKey(work)) ? MORE_TRIES : 0; ; more--) {
 			const begun = performance.now();
 			const event = await this.workOn(work);
-			const passes = event.type === "start_failed" && !event.leftover && performance.now() - begun < START_FAILS_FAST_MS;
-			if (!passes || !more) return event;
+			const again = (event.type === "refused" && event.busy) || (event.type === "start_failed" && !event.leftover);
+			if (!again || !more || performance.now() - begun >= FAILS_FAST_MS) return event;
 			await pause(this.options.retry_ms ?? 10_000, undefined, { signal: this.end.signal });
 		}
 	}
@@ -484,7 +521,8 @@ export class RunHost {
 	private writeReport(): Unsent {
 		const text = this.composeReport();
 		writeAtomic(this.dir.report, text);
-		this.options.show(text);
+		// He has read the report of a run that he then orders to merge.
+		this.options.show(this.state.resumed.at(-1)?.by === "merge" ? mergeLine(this.state) : text);
 		return { type: "report_written" };
 	}
 
@@ -493,9 +531,16 @@ export class RunHost {
 		const run = this.state;
 		const git = (...args: string[]) => orNull(() => runGit(["-C", run.main_checkout, ...args]).trim());
 		const branch = branchRef(run.slug);
-		const diff_stat = git("diff", "--stat", `${branchRef(run.main_branch)}...${branch}`);
+		const merged = mergedAs(run);
+		const changed = merged === null ? [`${branchRef(run.main_branch)}...${branch}`] : orNull(() => [beforeMerge(run, merged), merged]);
+		const facts = {
+			head: git("rev-parse", branch) ?? run.head,
+			diff_stat: changed && git("diff", "--stat", ...changed),
+			report_dir: this.dir.root,
+			report_of: (step: string) => this.dir.step(step).report,
+		};
 		try {
-			return reportText(run, { head: git("rev-parse", branch), diff_stat, report_dir: this.dir.root });
+			return reportText(run, facts);
 		} catch (e) {
 			const known = orNull(() => outcome(run));
 			return [
@@ -503,7 +548,8 @@ export class RunHost {
 				`Result: ${known?.result ?? "unknown"}`,
 				...(known ? [`Open items:\n\n${fenced(JSON.stringify(known.items, null, 2))}`] : []),
 				`The full report could not be composed: ${(e as Error).message}`,
-				`Integration branch: \`${run.slug}\`. Everything that is known about this run: \`${this.dir.state}\`\n`,
+				merged === null ? `Integration branch: \`${run.slug}\`.` : mergeLine(run),
+				`Everything that is known about this run: \`${this.dir.state}\`\n`,
 			].join("\n\n");
 		}
 	}
@@ -582,15 +628,14 @@ export class RunHost {
 	private launchOf(work: Launch): StepLaunch {
 		const run = this.state;
 		const plan = work.plan === null ? null : planOf(run, work.plan);
-		if (plan && work.kind === "fix") {
-			const review = `p${plan.n}-review${work.round}`;
-			writeAtomic(findingsFile(this.dir, review), findingsText(plan, review));
-		}
+		if (plan && (work.kind === "fix" || work.kind === "redfix") && openFindings(plan).length)
+			writeAtomic(findingsFile(this.dir, work.step), findingsText(plan));
 		const session_file = readIntact<StepState>(this.dir.step(work.step).state)?.session_file;
 		const launch = stepLaunch(run, this.dir, work, {
 			first: !session_file || !fs.existsSync(session_file),
 			why: this.closed_because.get(work.step) ?? "it had stopped",
-			lacks: plan && work.kind === "sync" ? lacks(run, plan) : [],
+			...(plan && work.kind === "sync" && { lacks: lacks(run, plan) }),
+			...(plan && work.kind === "review" && { head: git(plan.worktree!, "rev-parse", "HEAD") }),
 		});
 		return { ...launch, env: { ...launch.env, ...this.options.env }, flags: this.options.flags };
 	}
@@ -669,6 +714,14 @@ export class RunHost {
 			if ((e as NodeJS.ErrnoException).code === "ENOENT") return report;
 			throw e;
 		}
+	}
+}
+
+function eventOf(order: Order, choices: Choice[]): Unsent {
+	switch (order.do) {
+		case "rule": return { type: "ruled", ruling: order.ruling, choices };
+		case "feedback": return { type: "fed_back", scope: order.scope, paths: order.paths, choices };
+		case "integrate": return { type: "ordered" };
 	}
 }
 
