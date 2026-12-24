@@ -7,7 +7,6 @@ import type { Launch } from "../core/protocol.ts";
 import type { CheckResult, Plan } from "../core/state.ts";
 import { findingsFile, findingsText, stepLaunch, stepText } from "../host/prompts.ts";
 import { runDir } from "../io/dir.ts";
-import { carriedEnv } from "../io/launch.ts";
 import { roleEnv } from "../role.ts";
 import { blockers, draft, Host } from "./host.ts";
 import { makeTmp, write } from "./repo.ts";
@@ -74,7 +73,7 @@ test("every kind of step is launched with a filled contract and prompt, in its w
 			[launch.step, launch.session_id, launch.cwd, launch.lane],
 			[step, `s-${step}`, audit ? h.state.integration_worktree : h.plan(1).worktree, audit ? 0 : h.plan(1).lane],
 		);
-		assert.deepEqual(launch.env, { ...carriedEnv(), ...roleEnv({ role: "step", run: dir.root, step }) });
+		assert.deepEqual(launch.env, roleEnv({ role: "step", run: dir.root, step })); // the host adds what a tab does not get from us
 	}
 });
 

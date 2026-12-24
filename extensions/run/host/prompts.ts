@@ -8,7 +8,7 @@ import { foundBy, planOf, stepOf } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
 import type { Finding, Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
-import { carriedEnv, contractText, type StepLaunch } from "../io/launch.ts";
+import { contractText, type StepLaunch } from "../io/launch.ts";
 import { roleEnv } from "../role.ts";
 
 type StepText = { role: string; prompt: string };
@@ -59,7 +59,7 @@ export function stepLaunch(
 		lane: plan?.lane ?? 0,
 		contract: stepContract(run, dir, work.step, role),
 		prompt: first ? prompt : go_on,
-		env: { ...carriedEnv(), ...roleEnv({ role: "step", run: dir.root, step: work.step }) },
+		env: roleEnv({ role: "step", run: dir.root, step: work.step }),
 	};
 }
 
