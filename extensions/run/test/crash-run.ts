@@ -74,9 +74,10 @@ const deliveryOf = ({ moved, conflict, steps, checks, result }: Delivery) =>
 	[moved, conflict, stepsOf(steps), checksOf(checks), result && "commit" in result ? { stayed: result.stayed } : result];
 const lines = (repo: string, ...args: string[]) => git(repo, ...args).split("\n");
 
-/** The report without what no two runs have in common: paths, commits, times and durations. */
+/** The report without what no two runs have in common: commits, times, durations and paths. Of a step's file the part from `steps/` on stays. */
 const reportOf = (text: string) =>
 	text
+		.replace(/(?<=[\s`(])\/[^\s`)]+(?=\/steps\/)/g, "<path>")
 		.replace(/(?<=[\s`(])\/[^\s`)]+\/[^\s`)]+/g, "<path>")
 		.replace(/\b[0-9a-f]{40}\b/g, "<commit>")
 		.replace(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/g, "<time>")

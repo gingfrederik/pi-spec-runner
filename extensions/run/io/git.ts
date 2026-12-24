@@ -287,13 +287,16 @@ export function mendHalfRemoved(main_checkout: string, worktree: string): boolea
 
 /**
  * Whether nothing in the worktree is lost with it, so that git removes it without force. Files that are only missing are
- * committed: a git that died while it removed the worktree had begun with them. They come back, or git would refuse.
+ * committed: a git that died while it removed the worktree had begun with them. They come back, or git would refuse;
+ * but not when something else is there, and the worktree stays as somebody left it.
  */
 export function readyToRemove(worktree: string): boolean {
 	if (!fs.existsSync(worktree)) return true;
-	gitSays(worktree, "checkout-index", "--all", "--quiet"); // leaves a changed file as it is, and then says no
 	// git asks the owner's settings whether files that are not committed count.
-	return !git(worktree, "status", "--porcelain", "--untracked-files=normal");
+	const changes = runGit(["-C", worktree, "status", "--porcelain", "--untracked-files=normal"]).split("\n").filter(Boolean);
+	if (changes.some((line) => !line.startsWith(" D "))) return false;
+	if (changes.length) git(worktree, "checkout-index", "--all", "--quiet");
+	return true;
 }
 
 export const NOT_COMMITTED = "the worktree has files that are not committed";
@@ -309,13 +312,15 @@ export function removePlan(run: RunInfo, plan: PlanId): string | null {
 		const worktree = listWorktrees(run.main_checkout).find((wt) => wt.branch === branch);
 		if (worktree) {
 			const mended = mendHalfRemoved(run.main_checkout, worktree.path);
-			if (mended && !readyToRemove(worktree.path)) {
-				fs.rmSync(path.join(worktree.path, ".git")); // or the next try would take it for one that nobody began to remove
-				return stays("worktree", NOT_COMMITTED);
+			try {
+				if (mended && !readyToRemove(worktree.path)) return stays("worktree", NOT_COMMITTED);
+				const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
+				const { branchError } = removeWorktree(state, !mended);
+				return branchError ? stays("branch", branchError) : null;
+			} finally {
+				// When it stays: with that file the next try would take it for one whose removal never began.
+				if (mended) fs.rmSync(path.join(worktree.path, ".git"), { force: true });
 			}
-			const state = { root: worktree.path, branch, mainRoot: run.main_checkout, baseSha: run.base_commit, managed: true };
-			const { branchError } = removeWorktree(state, !mended);
-			return branchError ? stays("branch", branchError) : null;
 		}
 		if (branchExists(run.main_checkout, branch)) git(run.main_checkout, "branch", "-D", branch);
 		return null;

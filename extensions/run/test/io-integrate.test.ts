@@ -401,6 +401,7 @@ for (const [name, set, why] of [
 		git(demo, "config", "status.showUntrackedFiles", "no");
 		write(demo, { "draft.md": "mine" });
 	}, /files that are not committed/],
+	["a file that someone renamed in the integration worktree", (demo) => fs.renameSync(path.join(demo, "a.txt"), path.join(demo, "b.txt")), /files that are not committed/],
 	["a commit after the merge", (demo) => commit(demo, { "late.txt": "mine" }), /commits that main does not have/],
 	["another branch in the integration worktree", (demo) => git(demo, "switch", "-q", "-c", "other"), /is on other/],
 	["a lock on the integration worktree", (demo) => git(demo, "worktree", "lock", demo), /locked/],
@@ -463,17 +464,37 @@ test("someone's file in what a killed clean-up left of a worktree stays there", 
 	assert.deepEqual([read(demo, "draft.md"), read(plan, "draft.md"), branches(repo)], ["mine", "mine", ["demo", "demo-1-core", "main"]]);
 });
 
+/** Someone writes draft.md there after the host's own look: when a.txt is back, and git looks before it removes the worktree. */
+function writeLate(t: T, repo: string, worktree: string): void {
+	const hook = path.join(makeTmp(t), "hook"); // git runs it whenever it looks for changes
+	fs.writeFileSync(hook, `#!/bin/bash\n[ -e '${worktree}/a.txt' ] && echo mine > '${worktree}/draft.md'\nprintf 'token\\0/\\0'\n`, { mode: 0o755 });
+	git(repo, "config", "core.fsmonitor", hook);
+}
+const GIT_REFUSES = /contains modified or untracked files, use --force to delete it/;
+
 test("a file that someone writes while a half removed integration worktree is removed stays there", async (t) => {
 	const { repo, run, demo } = await ended(t);
 	mergeMain(run);
 	halfRemoved(demo, "a.txt");
-	// git runs it while it looks for changes; the first look is the host's own, and the file comes after it.
-	const [hook, looked] = [path.join(makeTmp(t), "hook"), path.join(makeTmp(t), "looked")];
-	fs.writeFileSync(hook, `#!/bin/bash\n[ -e '${looked}' ] && echo mine > '${demo}/draft.md'\ntouch '${looked}'\nprintf 'token\\0/\\0'\n`, { mode: 0o755 });
-	git(repo, "config", "core.fsmonitor", hook);
+	writeLate(t, repo, demo);
 	const stayed = cleanUp(run);
 	assert.equal(stayed.length, 1);
+	assert.match(stayed[0], GIT_REFUSES);
 	assert.equal(read(demo, "draft.md"), "mine\n");
+});
+
+test("a file that someone writes while a half removed plan's worktree is removed stays there, also at the next clean-up", async (t) => {
+	const { repo, run } = await ended(t);
+	const plan = run.plans[0].worktree!;
+	mergeMain(run);
+	halfRemoved(plan, ".git", "a.txt");
+	writeLate(t, repo, plan);
+	for (const why of [GIT_REFUSES, /files that are not committed/]) {
+		const stayed = cleanUp(run);
+		assert.equal(stayed.length, 1);
+		assert.match(stayed[0], why);
+		assert.equal(read(plan, "draft.md"), "mine\n");
+	}
 });
 
 test("a clean-up that ended half way is finished without a change to the worktrees of others", async (t) => {
