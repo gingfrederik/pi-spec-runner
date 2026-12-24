@@ -217,9 +217,12 @@ for (const [name, tick_ms, sleep] of [
 		s.host.start();
 		await until(() => !!s.step("p1-plan")?.handle, "the window");
 		await ticks(3);
-		sleep(s, () => void (s.clock.ahead += 9 * HOUR));
-		await new Promise((resolve) => setTimeout(resolve, 5 * tick_ms));
-		assert.ok(s.clock.ahead);
+		const alive = s.sim.alive.bind(s.sim);
+		let looks = 0; // since the night, once it has come
+		s.sim.alive = (handle) => (looks++, alive(handle));
+		sleep(s, () => void ([s.clock.ahead, looks] = [9 * HOUR, 0]));
+		// Not a fixed time: each look waits for `ps`, which is slow on a busy computer. The sixth begins when five have ended.
+		await until(() => s.clock.ahead > 0 && looks > 5, "five looks after the night");
 		assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened, s.sim.windows.size], [["p1-plan"], 0, 1]);
 	});
 
