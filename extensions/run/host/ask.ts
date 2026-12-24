@@ -252,7 +252,8 @@ function finishFacts(run: RunState): string {
 function laterWork(run: RunState): string[] {
 	const later = laterPlans(run).filter((p) => p.merged);
 	if (!later.length) return [];
-	const built = (p: Plan) => `${planName(p)}: ${executed(p)?.report!.summary ?? ""}`;
+	const built = (p: Plan) =>
+		`${planName(p)}: ${executed(p)?.report!.summary ?? ""}${changedBy(p).map((s) => ` — then ${s.name}: ${s.report!.summary}`).join("")}`;
 	return [
 		"That a plan is blocked or skipped does not say that its work is not built: a later plan can have done it. Before you write that " +
 			"something is not built, look for it in what these later plans built and merged:",

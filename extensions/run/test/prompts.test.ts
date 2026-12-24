@@ -473,7 +473,7 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 	assert.ok(prompt.startsWith("Audit the spec `/runs/demo/spec.md` against `git diff main...HEAD` on this branch"), prompt);
 	const left_out =
 		"Leave out what belongs to these blocked or skipped plans, in the spec and in the notes: plan 1 `a`, plan 2 `b`. None of it is a " +
-		"gap: do not list it under `gaps`, not even as out of scope. Write";
+		"gap: do not list it under `gaps`, not even as out of scope. Do audit what these later plans had to do";
 	assert.ok(prompt.includes(left_out), prompt);
 	assert.ok(prompt.endsWith("Write `/runs/demo/steps/audit1/audit.md`."), prompt);
 	assert.ok(prompt.includes("`manual_checks`"), prompt);
@@ -482,7 +482,10 @@ test("the auditor is told to leave out the blocked and skipped plans, when there
 		"Auditor, round `1`. Read only. Report each gap in one line under `gaps`, and the file as `audit_file`. Its file lies outside " +
 			"the worktree: write it there, and nothing in the worktree.",
 	);
-	assert.doesNotMatch(prompt, /later plans/);
+	assert.ok(prompt.includes("\n- plan 3 `c`: c\nWrite "), prompt);
+	const alone = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] }));
+	alone.report("p1-plan", { status: "blocked" });
+	assert.doesNotMatch(launchOf(alone, "audit1").prompt, /later plans/);
 	const merged = after(["p1-plan", "p1-execute", "p1-review1"]);
 	assert.doesNotMatch(launchOf(merged, "audit1").prompt, /Leave out|later plans/);
 	merged.finish();
@@ -502,8 +505,18 @@ test("the auditor is told to audit what a later plan took over from a blocked on
 	assert.ok(prompt.includes("in the spec and in the notes: plan 1 `a`. None of it is a gap"), prompt);
 	const taken =
 		"not even as out of scope. Do audit what these later plans had to do, also where it is work of a plan that you leave out. What is " +
-		"missing of it is a gap:\n- plan 3 `feedback-1`: do the work of plan 1, without the token\nWrite `/runs/demo/steps/audit2/audit.md`.";
+		"missing of it is a gap. Where two of them differ, the later one counts:\n- plan 2 `b`: b\n" +
+		"- plan 3 `feedback-1`: do the work of plan 1, without the token\nWrite `/runs/demo/steps/audit2/audit.md`.";
 	assert.ok(prompt.endsWith(taken), prompt);
+});
+
+test("the auditor is told to audit what a plan of the split took over from a blocked one before it started", () => {
+	const h = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c"), draft("d", { depends_on: [3] })] }));
+	h.report("p1-plan", { status: "blocked" });
+	h.send({ type: "noted", notes: [], changes: [{ n: 4, carry: ["the tests of plan 1"], scope: "the work of plan 1" }], choices: [] });
+	after(["p3-plan", "p3-execute", "p3-review1", "p4-plan", "p4-execute", "p4-review1"], h);
+	const { prompt } = launchOf(h, "audit1");
+	assert.ok(prompt.includes("\n- plan 3 `c`: c\n- plan 4 `d`: the work of plan 1; carried over from earlier plans: the tests of plan 1\nWrite "), prompt);
 });
 
 test("the auditor is told that the owner's notes win, when there are some", () => {

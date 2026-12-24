@@ -333,17 +333,23 @@ test("the finish says in full what a plan built that merged after a blocked one"
 	const h = new Host({ plans: twoPlans() });
 	const asked = recording(h);
 	h.go();
-	h.finish({ "p1-plan": { status: "blocked" } });
-	assert.doesNotMatch(textFor(asked, "finish", ["- plan 1 `a`: blocked"]), /these later plans/);
+	h.finish({ "p1-plan": { status: "blocked" }, "p2-execute": { summary: "the printer" } });
+	textFor(asked, "finish", ["these later plans built and merged:\n- plan 2 `b`: the printer\n"]);
 	asked.length = 0;
 	h.feedBack("do the work of plan 1");
 	const summary = `${"the parser, without the token; ".repeat(20)}\nand its tests`;
-	h.finish({ "p3-execute": { summary } });
+	h.finish({ "p3-execute": { summary }, "p3-review1": blockers(1), "p3-fix1": { summary: `${"x".repeat(400)}\nthe tests taken back` } });
 	textFor(asked, "finish", [
 		"- plan 1 `a`: blocked",
 		"\nThat a plan is blocked or skipped does not say that its work is not built: a later plan can have done it. Before you write that " +
-			`something is not built, look for it in what these later plans built and merged:\n- plan 3 \`feedback-1\`: ${summary.replace("\n", "")}\n`,
+			`something is not built, look for it in what these later plans built and merged:\n- plan 2 \`b\`: the printer\n- plan 3 \`feedback-1\`: ` +
+			`${summary.replace("\n", "")} — then p3-fix1: ${"x".repeat(400)} the tests taken back\n`,
 	]);
+	const alone = new Host({ plans: [draft("a")] });
+	const last = recording(alone);
+	alone.go();
+	alone.finish({ "p1-plan": { status: "blocked" } });
+	assert.doesNotMatch(textFor(last, "finish", ["- plan 1 `a`: blocked"]), /these later plans/);
 });
 
 test("the finish names the checks that passed in the end, also one that was red before", () => {

@@ -110,10 +110,10 @@ export const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
 
 const leftOut = ({ plans }: RunState) => plans.filter((p) => p.status === "blocked" || p.status === "skipped");
 
-/** The plans that can have done the work of a blocked or skipped one: the owner is told to ask for that by feedback. */
+/** The plans that can have done the work of a blocked or skipped one: the owner asks for it by feedback, or it moves into a plan that has not started. */
 export function laterPlans(run: RunState): Plan[] {
 	const left = leftOut(run);
-	return left.length ? run.plans.filter((p) => p.kind !== "split" && p.n > left[0].n && !left.includes(p)) : [];
+	return left.length ? run.plans.filter((p) => p.n > left[0].n && !left.includes(p)) : [];
 }
 
 function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
@@ -267,6 +267,9 @@ function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepT
 	};
 }
 
+const toDo = (plan: Plan) =>
+	`${planName(plan)}: ${plan.scope}${plan.carried_over.length ? `; carried over from earlier plans: ${plan.carried_over.join("; ")}` : ""}`;
+
 function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepText {
 	const left = leftOut(run);
 	const later = laterPlans(run);
@@ -276,8 +279,8 @@ function auditText(run: RunState, dir: RunDir, { step, round }: Launch): StepTex
 			"gap: do not list it under `gaps`, not even as out of scope."
 		: "";
 	const taken = later.length
-		? ` Do audit what these later plans had to do, also where it is work of a plan that you leave out. What is missing of it is a gap:\n` +
-			`${bullets(later.map((p) => `${planName(p)}: ${p.scope}`))}\n`
+		? ` Do audit what these later plans had to do, also where it is work of a plan that you leave out. What is missing of it is a gap. Where ` +
+			`two of them differ, the later one counts:\n${bullets(later.map(toDo))}\n`
 		: " ";
 	return {
 		role:
