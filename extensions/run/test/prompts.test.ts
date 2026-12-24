@@ -149,6 +149,7 @@ test("the merger is told of exactly the plans its branch lacks", () => {
 });
 
 const ON_FILE = "These are on file: do not report one again under `findings`, also not one that you reject or defer.";
+const LISTED = "The findings listed in the prompt are on file: do not report one again under `findings`, also not one that does not hold.";
 const answer = (id: string, result: "fixed" | "rejected" | "deferred", detail: string) => ({ id, result, detail });
 
 test("round 2 confirms the answered findings and reviews only what is new", () => {
@@ -156,7 +157,7 @@ test("round 2 confirms the answered findings and reviews only what is new", () =
 	assert.equal(launchOf(h, "p1-review1").prompt, "/skill:code-review high");
 	const first = textOf(h, "p1-review1").role;
 	assert.match(first, /The review scope is `git diff @\{upstream\}\.\.\.HEAD`/);
-	assert.doesNotMatch(first, /rechecked|To confirm/);
+	assert.doesNotMatch(first, /rechecked|To confirm|on file/);
 	h.report("p1-review1", { head: "abc1234", ...blockers(1, 3) });
 	h.report("p1-fix1", {
 		commits: ["def5678"],
@@ -180,7 +181,8 @@ test("round 2 confirms the answered findings and reviews only what is new", () =
 	assert.ok(role.includes("in the code as it is now"), role);
 	assert.ok(role.includes("under `rechecked` with its `id`, `holds` and `why`"), role);
 	assert.ok(role.includes("`holds` is true when it is fixed, or when the reason of its rejection is right."), role);
-	assert.ok(role.includes("These are on file: do not report one again under `findings`, also not one that does not hold."), role);
+	assert.equal(role.split(LISTED).length, 2, role); // once
+	assert.ok(role.includes("Report every new finding with `report_step`."), role);
 	assert.ok(role.includes("spec at `/runs/demo/spec.md` or of the plan `/plans/p1-plan.md`"), role);
 });
 
@@ -191,6 +193,25 @@ test("round 1 is told what earlier steps have filed", () => {
 		launchOf(h, "p1-review1").prompt,
 		"/skill:code-review high\nKnown, not to be reported again:\n- F1 (blocking) — f0 — not answered",
 	);
+	assert.ok(textOf(h, "p1-review1").role.includes(LISTED));
+});
+
+test("a round that lists only known findings is told that they are on file", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.report("p1-review1", { head: "abc1234", ...blockers(0, 1) });
+	h.report("p1-fix1", { commits: ["def5678"], answers: [answer("F1", "deferred", "cosmetic")], ...blockers(1) });
+	assert.equal(
+		launchOf(h, "p1-review2").prompt,
+		[
+			"/skill:code-review high abc1234..HEAD",
+			"Known, not to be reported again:",
+			"- F1 (not blocking) — f0 — deferred: cosmetic",
+			"- F2 (blocking) — f0 — not answered",
+		].join("\n"),
+	);
+	const { role } = textOf(h, "p1-review2");
+	assert.ok(role.includes(LISTED), role);
+	assert.doesNotMatch(role, /rechecked/);
 });
 
 test("a round after which nothing was committed only confirms", () => {
@@ -211,7 +232,6 @@ test("a round after which nothing was committed only confirms", () => {
 	assert.doesNotMatch(role, /git diff/);
 });
 
-// 2
 test("a round with nothing new and nothing to confirm says so", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.red["p1 merge"] = ["test"];
@@ -227,7 +247,6 @@ test("a round with nothing new and nothing to confirm says so", () => {
 	);
 });
 
-// 4
 test("a finding answered as fixed is something new, also when the report lists no commit", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.report("p1-review1", { head: "abc1234", ...blockers(1) });

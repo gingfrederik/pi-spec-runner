@@ -134,15 +134,17 @@ function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
 	const { scope, start } = reviewScope(plan, confirm.length > 0);
 	const recheck = confirm.length
 		? "Confirm each finding listed under To confirm in the code as it is now, and report it under `rechecked` with its `id`, `holds` " +
-			"and `why`: `holds` is true when it is fixed, or when the reason of its rejection is right. These are on file: do not report " +
-			"one again under `findings`, also not one that does not hold. "
+			"and `why`: `holds` is true when it is fixed, or when the reason of its rejection is right. "
+		: "";
+	const on_file = confirm.length || known.length
+		? "The findings listed in the prompt are on file: do not report one again under `findings`, also not one that does not hold. "
 		: "";
 	return {
 		role:
-			`Reviewer, round \`${round}\`, for plan \`${plan.n}\`. ${scope} Edit nothing. ${recheck}` +
+			`Reviewer, round \`${round}\`, for plan \`${plan.n}\`. ${scope} Edit nothing. ${recheck}${on_file}` +
 			"After the review, tag each finding with `category` (`correctness`, `simplification`, `efficiency`, `reuse`, `altitude`, " +
 			"`conventions`, or a narrower slug) and `blocking` (true for `correctness`, or when the code fails a requirement or a " +
-			`Done-when item of the spec at \`${dir.spec}\` or of the plan \`${plan.plan_path}\`; false otherwise). Report every finding ` +
+			`Done-when item of the spec at \`${dir.spec}\` or of the plan \`${plan.plan_path}\`; false otherwise). Report every new finding ` +
 			"with `report_step`.",
 		prompt: [start, ...listed("To confirm:", confirm), ...listed("Known, not to be reported again:", known)].join("\n"),
 	};
