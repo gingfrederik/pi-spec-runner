@@ -140,6 +140,24 @@ test("a check for the end only is judged by the end", () => {
 	assert.deepEqual([of(both), lastResults(both.state).get("test")?.at], [["complete with open items", "check: test"], "end"]);
 });
 
+test("a halt does not hide what the last commands at the end found", () => {
+	const halted = (step: string) => {
+		const h = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look"] });
+		h.red.end = ["load"]; // the first time only
+		h.finish({ [step]: stopAt("x") });
+		return [of(h), lastResults(h.state).get("load")?.at, lastResults(h.state).get("load")?.result?.ok];
+	};
+	assert.deepEqual(halted("end1-check1"), [["halted", "check: load", "check: look"], "end", false]);
+	assert.deepEqual(halted("end2-check1"), [["halted", "check: look"], "end", true]);
+});
+
+test("a merge after the last checks at the end decides about a check for both places", () => {
+	const h = new Host({ plans: [draft("a")], checks: ["test"], endChecks: ["test"] });
+	h.red.end = ["test"];
+	h.finish({ audit2: stopAt("x") });
+	assert.deepEqual([of(h), lastResults(h.state).get("test")?.at], [["halted"], 2]);
+});
+
 test("a stop point, and a run that could not start, are halted", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.go();
@@ -201,6 +219,9 @@ test("200 random runs all end, keep every limit, merge no plan twice, and call o
 		assert.deepEqual([h.state.doing, h.log.filter((x) => /review4|check5|audit4/.test(x))], [[], []], `seed ${seed}`);
 		const clean = h.state.plans.every((x) => x.status === "merged" && !x.unresolved_blocking.length) && h.state.audits.at(-1)?.gaps?.length === 0;
 		assert.ok(h.state.plans.filter((x) => x.kind === "gap").length <= 2, `seed ${seed}`);
-		if (outcome(h.state).result === "complete") assert.ok(clean && !h.state.halt, `seed ${seed}`);
+		if (outcome(h.state).result !== "complete") continue;
+		assert.ok(clean && !h.state.halt, `seed ${seed}`);
+		const { results, prompts } = h.state.audits.at(-1)!.checks ?? { results: [], prompts: [] };
+		assert.ok(results.every((x) => x.ok) && prompts.every((name) => results.some((x) => x.check === name)), `seed ${seed}`);
 	}
 });

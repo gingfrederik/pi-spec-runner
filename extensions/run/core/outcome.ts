@@ -59,9 +59,8 @@ export type LastResult = {
 };
 
 /**
- * What each check did the last time: in the baseline, before a merge, or at the end for a check that
- * is asked for there. A check that was needed there decides, also when it has no result: one without
- * `paths` always is.
+ * What each check did the last time that it was needed: in the baseline, before a merge, or at the end.
+ * The newest of these decides, also when it has no result: a check without `paths` is always needed.
  */
 export function lastResults({ setup, baseline, plans, audits }: RunState): Map<string, LastResult> {
 	const checks = setup?.checks ?? [];
@@ -70,17 +69,16 @@ export function lastResults({ setup, baseline, plans, audits }: RunState): Map<s
 		const result = baseline?.results.find((r) => r.check === name) ?? null;
 		last.set(name, { at: result && "baseline", result });
 	}
-	const take = (at: "end" | number, asked: Check[], run: CheckRun | null) => {
-		for (const { name, paths } of asked) {
+	// A halt closes no round, but what its checks found until then counts.
+	const places = [
+		...plans.flatMap((p) => (p.merged ? { at: p.n, time: p.merged.at, run: lastRun(p) } : [])),
+		...audits.flatMap((a) => (a.checks ? { at: "end" as const, time: a.steps[0].started, run: a.checks } : [])),
+	].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+	for (const { at, run } of places)
+		for (const { name, paths } of checks.filter((c) => c.at.includes(at === "end" ? "end" : "plan"))) {
 			const result = run?.results.find((r) => r.check === name) ?? null;
 			if (result || !paths.length || run?.prompts.includes(name)) last.set(name, { at, result });
 		}
-	};
-	const when = (at: string | undefined) => Date.parse(at ?? "");
-	const merged = plans.filter((p) => p.merged).sort((a, b) => when(a.merged?.at) - when(b.merged?.at));
-	for (const plan of merged) take(plan.n, checks.filter((c) => c.at.includes("plan")), lastRun(plan));
-	const round = audits.findLast((a) => a.closed);
-	if (round) take("end", checks.filter((c) => c.at.includes("end")), round.checks);
 	return last;
 }
 
