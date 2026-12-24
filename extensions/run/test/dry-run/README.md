@@ -115,6 +115,7 @@ One message is one order. It is taken when `resumed` in `run.json` has one entry
 | "What did the audit find?" | it answers, and `run.json` stays as it is |
 | "slugify should turn ß into ss" | one plan `feedback-1` with its reviews and checks, a new audit, a new report with "Feedback" under "After the report" |
 | "merge it", as the last one | one new merge commit on `main`, whose first parent is the commit in `$D/main-before`; the run's worktrees and branches are gone; the run's folder is there; the tab says "Merged into `main` as …" |
+| "merge it", when a plan is left out and another one is merged | it first names the plans left out and says that nothing more is possible after the merge; it merges when the order comes again |
 | "merge it" after `--blocked` | nothing was merged, so it is refused, and `main` stays |
 
 With `--stop` the run halts first. Look for:
@@ -141,7 +142,7 @@ orchestrator's model; the cost is what Pi recorded.
 | tmux | complete | 6 min | 8 | 10 turns, $0.03 | $0.14 |
 | tmux | complete; a step called the run's own words the owner's (5) | 5 min | 9 | 9 turns, $0.03 | $0.15 |
 | tmux | complete, but the opening was false about a fix (6) | 9 min | 12 | 12 turns, $0.03 | $0.21 |
-| tmux, the final code | complete, the opening is true | 6 min | 8 | 11 turns, $0.03 | $0.14, and $0.34 for a review by a subagent (7) |
+| tmux, the last one of these | complete, the opening is true | 6 min | 8 | 11 turns, $0.03 | $0.14, and $0.34 for a review by a subagent (7) |
 
 What they showed:
 
@@ -161,18 +162,56 @@ What they showed:
    `AGENTS.md` names, although its role says to skip it. One of 19 executors did; nothing in code prevents it, and
    the session's own cost does not contain it.
 
-What is still so, in the last run too:
+The runs of the additions: checks by a skill, a ruling, feedback and the merge. All in tmux, on the same day, with the
+same model. The time is without the waits for the owner.
 
-- "Only you can do" is long and not clean: 14 items for about three things. Each step words the same thing in its own
-  way (npm publish five times, `Straße` four times), and some items are no work for the owner: "Confirm the spec's
-  Unicode stop point …", which the run had checked, and "Spec step 2 (titleCase) … not in this plan".
-- An item can be out of date: in the run before, a step asked the owner to accept a choice that a later fix took back.
+| Run | Result | Time | Steps | Orchestrator | Whole run |
+|---|---|---|---|---|---|
+| A, feedback, "merge it" twice | plan 1 blocked by the toy's check (8), built by a gap plan (9), merged | 12 min | 21 | 12 turns, $0.04 | $0.32 |
+| B, `--stop`, a ruling, "merge it" once | halted as it should; after the ruling plan 1 was blocked (10) | 11 min | 18 | 15 turns, $0.04 | $0.29 |
+| C, `--blocked`, "merge it" | plan 1 blocked, as it should be, but two gap plans for it (9); the merge was refused | 7 min | 8 | 11 turns, $0.03 | $0.16 |
+| C2, `--blocked`, "merge it" | plan 1 blocked, plan 2 skipped, no gap; the merge was refused | 3 min | 3 | 9 turns, $0.03 | $0.08 |
+| A2, feedback, "merge it" | complete but for false open items (11), merged | 12 min | 19 | 16 turns, $0.04 | $0.28 |
+| B2, `--stop`, a ruling, a question | halted; after the ruling complete, the opening was partly false (12) | 8 min | 13 | 17 turns, $0.04 | $0.20 |
+| A3 | complete, the opening was partly false (12) | 11 min | 13 | 10 turns, $0.03 | $0.20 |
+| A4, the final code, "merge it" | complete, the opening is true, merged; two steps had stopped at a full disk (15) | 16 min | 11 | 12 turns, $0.03 | $0.18 |
+
+What they showed:
+
+8. The toy's skill said "repair nothing", so in A and B a redfix took the repair for cheating, and reported `blocked`.
+   The skill and its script now say what the repair is; every redfix after that made it.
+9. The audit was told to leave out blocked plans, and listed what they lack as gaps, "out of scope". Each such gap
+   starts a plan. The prompt now says that it is no gap; C2 has none.
+10. A planner left out `plan_path`. The refusal also called the plan file left over: "commit it or remove it", which its
+   contract forbids. It asked, moved the file away, and gave up. It is now asked only for the path.
+11. Checkers put into `not_checked` what the check never asked for, and each of those is an open item. The prompt now
+   says what belongs there; no last check after that had one.
+12. The opening or "Only you can do" told the owner to run `/skill:check-usage`, which the run had done: steps read in
+   `AGENTS.md` that it needs a session of its own. The contract now names such checks as the run's, and `finish` says
+   which of them passed; the report of A4 has none of it, though two steps still wrote it. In a halted run the opening
+   called a check red that never ran: `finish` now says which it is, and no halted run has shown that yet.
+13. "Merge it" with plans left out: when other plans were merged (A, B), the orchestrator first named the ones left out
+   and what ends with the merge, and asked for the order again; in A it came, and it merged. When nothing was merged
+   (C, C2), it called `run_integrate` at once, and that was refused. So nothing is lost, and the prompt stays as it is.
+14. In a halted run, `run_finish` was refused once each time (B, B2): the model had also numbered the open items. The
+   second call was right. No other call of the orchestrator was refused.
+15. The machine's disk ran full, and the model call of a step failed, twice. The step could not even write that it had
+   stopped, so the run waited for it. After `kill -9` of the step's pi the run opened it again, and it went on.
+
+What is still so:
+
+- The orchestrator can take its own answer for the owner's. It had told a step not to write the release word (B), and
+  its opening then said that "the owner had ruled" so.
+- After a halt it writes "then rerun plan 1" under "Only you can do" (B, B2). The owner only has to type his ruling.
+- A step gives the owner small things to confirm, such as `titleCase('Straße')`, which the spec does not settle.
+- A step that stops while the disk is full is waited for without an end (15).
 
 Not checked:
 
 - Two lanes (`--parallel`): a run of the old version was active on the machine, and then the second lane rightly
   stays closed. `two-lanes.test.ts` has them with a simulated model.
-- The decision `compare`, a sync and a red fix: no toy run came to them.
-- A stop point that is met, and an audit that finds gaps: no toy run came to them either.
+- The decision `compare` and a sync, also the one before "merge it" when `main` has moved: no toy run came to them.
+- "Merge it" on a halted run, and one that a red check or a conflict refuses.
+- A ruling, feedback and the merge in Rex.
 - A usage limit or a network drop during a run, and sleep: no run met one.
 - Another model than Haiku, and a report in another language than English.
