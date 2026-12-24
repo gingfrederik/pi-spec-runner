@@ -249,6 +249,7 @@ test("a merge that git had to stop half way names the files it changed", async (
 	const { repo, run } = await ended(t);
 	write(repo, { ".git/info/attributes": "new.txt filter=broken\n", "c.txt": "mine" });
 	git(repo, "config", "filter.broken.smudge", "false");
+	git(repo, "config", "filter.broken.clean", "cat");
 	git(repo, "config", "filter.broken.required", "true");
 	const main = tip(repo);
 	assert.match(reason(mergeMain(run)), /smudge filter broken failed.*changed during.*: a\.txt$/s);
@@ -519,14 +520,77 @@ const merging: RepoWork = { do: "merge_main" };
 test("the works of a delivery end in its events", async (t) => {
 	const { repo, run, demo, go } = await ended(t);
 	assert.deepEqual(await go(syncing), { type: "synced", moved: false });
-	assert.deepEqual(await go(verifying), { type: "checked", plan: "main", results: [], prompts: [] });
-	write(demo, { "draft.md": "mine" });
+	assert.deepEqual(await go(verifying), { type: "checked", plan: "main", results: [], prompts: [], commit: tip(repo, "demo") });
+	git(demo, "worktree", "lock", demo);
 	const delivered = await go(merging);
 	assert.ok(delivered.type === "delivered");
 	assert.deepEqual([delivered.commit, delivered.stayed.length, run.plans[0].status], [tip(repo), 1, "merged"]);
-	fs.rmSync(path.join(demo, "draft.md"));
+	git(demo, "worktree", "unlock", demo);
 	assert.deepEqual(await go(merging), { type: "delivered", commit: tip(repo), stayed: [] });
 	assert.deepEqual(await go(merging), { type: "delivered", commit: tip(repo), stayed: [] });
+});
+
+const notCommitted: Record<string, (demo: string) => void> = {
+	"an edit": (demo) => write(demo, { "a.txt": "repaired" }),
+	"a staged edit": (demo) => { write(demo, { "a.txt": "repaired" }); git(demo, "add", "a.txt"); },
+	"a new file": (demo) => write(demo, { "repair.txt": "" }),
+	"a new file that git is set not to show": (demo) => { git(demo, "config", "status.showUntrackedFiles", "no"); write(demo, { "repair.txt": "" }); },
+};
+for (const [name, repair] of Object.entries(notCommitted))
+	test(`${name} in the integration worktree cannot make a check green for the merge`, async (t) => {
+		const { repo, run, demo, go } = await ended(t);
+		run.setup!.checks = [{ name: "test", source: "AGENTS.md", at: ["plan"], paths: [], command: "grep repaired a.txt || test -e repair.txt", fresh: false, timeout_min: 1 }];
+		const main = tip(repo);
+		await go(syncing);
+		repair(demo);
+		const before = look(demo);
+		for (const work of [verifying, merging]) { // someone can also write it after the checks
+			const said = await go(work);
+			assert.equal(said.type, "refused", work.do);
+			assert.match(reason(said), /demo has files that are not committed \((a|repair)\.txt\)/);
+		}
+		assert.deepEqual([tip(repo), look(demo)], [main, before]);
+	});
+
+test("only the commit that was checked is merged", async (t) => {
+	const { repo, run, demo, go } = await ended(t);
+	await go(syncing);
+	const checked = await go(verifying);
+	assert.ok(checked.type === "checked");
+	run.deliveries[0].checks = { stage: "main", results: [], prompts: [], compared: [], after: null, commit: checked.commit };
+	const main = tip(repo);
+	commit(demo, { "late.txt": "x" });
+	const said = await go(merging);
+	assert.equal(said.type, "refused");
+	assert.match(reason(said), /demo got new commits after the checks/);
+	assert.equal(tip(repo), main);
+	git(demo, "reset", "-q", "--hard", "HEAD^");
+	assert.equal((await go(merging)).type, "delivered");
+	assert.equal((await go(merging)).type, "delivered"); // repeated, when the branch is gone
+});
+
+test("what a check of a host that died has changed is put back, and refuses nothing", async (t) => {
+	const { run, demo, go, dir } = await ended(t);
+	const began = path.join(makeTmp(t), "began");
+	const checks = (command: string): Check[] => [{ name: "test", source: "AGENTS.md", at: ["plan"], paths: [], command, fresh: false, timeout_min: 1 }];
+	run.setup!.checks = checks(`echo x > a.txt; touch ${began}; sleep 60`);
+	const from = (file: string) => JSON.stringify(new URL(`../io/${file}`, import.meta.url).href);
+	const script = `
+		import { runDir } from ${from("dir.ts")};
+		import { doWork } from ${from("work.ts")};
+		const [run, root] = JSON.parse(process.argv[1]);
+		await doWork({ do: "verify", plan: "main" }, { run, dir: runDir(root), warn() {} });
+	`;
+	const host = spawn(process.execPath, ["--input-type=module", "-e", script, JSON.stringify([run, dir.root])], { stdio: "ignore" });
+	await until(() => fs.existsSync(began) || host.exitCode !== null, "the check runs");
+	assert.equal(host.exitCode, null);
+	host.kill("SIGKILL");
+	await once(host, "exit");
+	assert.equal(read(demo, "a.txt"), "x\n");
+	run.setup!.checks = checks("grep run a.txt");
+	const checked = await go(verifying);
+	assert.ok(checked.type === "checked", reason(checked));
+	assert.deepEqual([checked.results.map((r) => r.ok), look(demo).status], [[true], ""]);
 });
 
 test("the checks for the main branch are all commands, and the prompts for a plan when the main branch moved", async (t) => {

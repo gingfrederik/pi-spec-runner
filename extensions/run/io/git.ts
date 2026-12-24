@@ -168,6 +168,12 @@ export function lacks(run: RunState, plan: Plan): Plan[] {
 	return run.plans.filter((p) => p.merged && !has(p.merged.commit));
 }
 
+/** The commit that a branch is at. */
+export function tipOf(cwd: string, branch: string): string {
+	if (!branchExists(cwd, branch)) throw new Error(`there is no branch ${branch}`);
+	return git(cwd, "rev-parse", branchRef(branch));
+}
+
 /** The branch has the commit. */
 export const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
 
@@ -300,6 +306,14 @@ export function readyToRemove(worktree: string): boolean {
 }
 
 export const NOT_COMMITTED = "the worktree has files that are not committed";
+
+/** The files in the integration worktree that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
+export function notCommitted({ integration_worktree: at }: RunInfo): string | null {
+	// Without its lock git does not write the index, which could run a hook.
+	const status = runGit(["-C", at, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"]);
+	const files = status.split("\0").filter(Boolean).map((line) => line.slice(3));
+	return files.length ? `the integration worktree ${at} has files that are not committed (${named(files)}): commit them, or take them out` : null;
+}
 
 /**
  * Removes a merged plan's worktree, whatever is in it, and its branch. Returns what stayed and why. When its removal

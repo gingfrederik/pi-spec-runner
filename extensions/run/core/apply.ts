@@ -78,7 +78,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			}
 			if (work.plan === "main") {
 				const delivery = openDelivery(s)!;
-				delivery.checks = checked("main", delivery.steps);
+				delivery.checks = { ...checked("main", delivery.steps), ...(e.commit !== undefined && { commit: e.commit }) };
 			}
 			return true;
 		}

@@ -8,9 +8,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
+import { openDelivery } from "../core/after.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
-import { branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mendHalfRemoved, mergeHere, named, NOT_COMMITTED, orNothing, readyToMerge, readyToRemove, removePlan } from "./git.ts";
+import {
+	branchOf, branchRef, commonDir, git, isIn, lockOf, lostWork, mendHalfRemoved, mergeHere, named, NOT_COMMITTED, notCommitted, orNothing,
+	readyToMerge, readyToRemove, removePlan, tipOf,
+} from "./git.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
 
@@ -42,7 +46,8 @@ export async function syncMain(
 }
 
 /**
- * Moves the main branch to a merge commit with the content of the integration branch. Safe to repeat.
+ * Moves the main branch to a merge commit with the content of the integration branch, which has to be what was checked.
+ * Safe to repeat.
  * `busy`: only another git command, which may still be running, was in the way, and nothing was tried.
  */
 export function mergeMain(run: RunState): { commit: string } | { reason: string; busy?: true } {
@@ -54,6 +59,10 @@ export function mergeMain(run: RunState): { commit: string } | { reason: string;
 	const tip = is_there ? tipOf(repo, slug) : run.head; // the clean-up removes the branch
 	if (isIn(repo, tip, main)) return { commit: broughtBy(repo, tip, main) };
 	if (!is_there) return { reason: `branch ${slug} is gone and not merged` };
+	const checked = openDelivery(run)?.checks?.commit;
+	if (checked && checked !== tip) return { reason: `${slug} got new commits after the checks; order the merge again` };
+	const files = notCommitted(run); // the last check can have seen them too
+	if (files) return { reason: files };
 	if (!isIn(repo, main, tip)) return { reason: `${main_branch} got new commits meanwhile; order the merge again` };
 	const rebase = rebaseOf(repo, main_branch);
 	if (rebase) return { reason: `${main_branch} is being rebased (${rebase}): end or abort the rebase, then order the merge again` };
@@ -120,11 +129,6 @@ function removeIntegration(run: RunState): string | null {
 const hasMore = ({ main_checkout, main_branch }: RunState, branch: string) =>
 	branchExists(main_checkout, branch) && !isIn(main_checkout, branchRef(branch), branchRef(main_branch));
 const moreThan = ({ main_branch }: RunState) => `it has commits that ${main_branch} does not have`;
-
-function tipOf(cwd: string, branch: string): string {
-	if (!branchExists(cwd, branch)) throw new Error(`there is no branch ${branch}`);
-	return git(cwd, "rev-parse", branchRef(branch));
-}
 
 /** The files in which git cannot merge `commit` into HEAD by itself. Changes nothing. */
 function conflicts(cwd: string, commit: string): string[] {

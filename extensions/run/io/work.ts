@@ -10,7 +10,7 @@ import type { CommandCheck, PromptCheck, RunState, Setup } from "../core/state.t
 import { type Place, runBaseline, runChecks, touched } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
-import { branchOf, branchRef, changedFiles, leftByGit, mergePlan, openPlan, removePlan } from "./git.ts";
+import { branchOf, branchRef, changedFiles, git, leftByGit, mergePlan, notCommitted, openPlan, removePlan } from "./git.ts";
 import { cleanUp, mergeMain, syncMain } from "./integrate.ts";
 import { laneEnv } from "./launch.ts";
 import { treeOf } from "./tree.ts";
@@ -78,10 +78,17 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		case "verify": {
 			const { commands, prompts } = checksOf(run, work);
 			const { worktree, lane, base } = whereChecked(run, work.plan);
+			const to_main = work.plan === "main";
+			if (to_main) {
+				await endLeftovers(at.dir.verify, worktree, true); // what a check of the host before has changed is nobody's work
+				const files = notCommitted(run);
+				if (files) return failed(work, files, at);
+			}
+			const commit = to_main && git(worktree, "rev-parse", "HEAD"); // before the checks: whatever comes meanwhile is not checked
 			// Before the first step the diff is empty, so checks with paths stay out.
 			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
 			const due = touched(prompts, worktree, base).map(({ name }) => name);
-			return { type: "checked", plan: work.plan, results, prompts: due };
+			return { type: "checked", plan: work.plan, results, prompts: due, ...(commit && { commit }) };
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);

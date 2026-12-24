@@ -79,8 +79,8 @@ export type RunEvent = { at: Time } & (
 	| { type: "plan_started"; plan: number; branch: string; worktree: string }
 	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
 	// results: of every command that applies, a reused green one too; none of a check whose paths the diff does not touch.
-	// prompts: the prompt checks that apply
-	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[] }
+	// prompts: the prompt checks that apply. commit: before the merge into the main branch, what was checked
+	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[]; commit?: string }
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }

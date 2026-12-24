@@ -129,6 +129,8 @@ The merge is refused, and your main branch stays where it is, when for example:
 
 - you have changes that are not committed in the same files;
 - your main branch is being rebased;
+- the run's own worktree, `.worktrees/<slug>`, has files that are not committed: the checks would see them,
+  and the merge would not bring them;
 - one of these checks is red now, or a conflict could not be resolved.
 
 The tab then says "Not merged into" and why, and the report does too. Set that right and type "merge it"

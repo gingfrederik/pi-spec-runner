@@ -110,6 +110,7 @@ export type CheckRun = {
 	prompts: string[]; // the prompt checks this run needs, by name
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
 	after: string | null; // the plan's last step when the checks ran
+	commit?: string; // before the merge into the main branch: what was checked, and nothing else may be merged
 };
 export type Plan = {
 	n: number;
