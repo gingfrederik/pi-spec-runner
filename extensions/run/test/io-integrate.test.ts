@@ -7,10 +7,11 @@ import { test } from "node:test";
 import { newPlan } from "../core/plans.ts";
 import type { Check, Delivery, Plan, RunState } from "../core/state.ts";
 import { runDir } from "../io/dir.ts";
-import { branchOf, mergePlan, openIntegration, openPlan } from "../io/git.ts";
+import { mergePlan, openIntegration, openPlan, removePlan } from "../io/git.ts";
 import { cleanUp, mergeMain, syncMain } from "../io/integrate.ts";
 import { doWork, type RepoWork, type WorkContext } from "../io/work.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, write } from "./repo.ts";
+import { until } from "./sim.ts";
 
 const anOrder = (d: number): Delivery => ({ d, moved: null, conflict: null, steps: [], checks: null, result: null });
 
@@ -265,15 +266,15 @@ test("a host that ends together with its terminal lets the merge in the owner's 
 	`;
 	const host = spawn(process.execPath, ["--input-type=module", "-e", script, JSON.stringify(run)], { detached: true, stdio: "ignore" });
 	t.after(() => write(path.dirname(began), { "began.on": "" }));
-	while (!fs.existsSync(began)) {
-		assert.equal(host.exitCode, null, "the host ended before it merged");
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
+	await until(() => fs.existsSync(began) || host.exitCode !== null, "git writes a.txt");
+	assert.equal(host.exitCode, null, "the host ended before it merged");
 	const main = tip(repo);
 	process.kill(-host.pid!, "SIGKILL"); // all that a closed terminal would end
 	await once(host, "exit");
+	assert.match(reason(mergeMain(run)), /may still be running.*index\.lock/); // the next host, while that merge goes on
+	assert.equal(tip(repo), main);
 	write(path.dirname(began), { "began.on": "" });
-	while (tip(repo) === main || fs.existsSync(path.join(repo, ".git/index.lock"))) await new Promise((resolve) => setTimeout(resolve, 10));
+	await until(() => tip(repo) !== main && !fs.existsSync(path.join(repo, ".git/index.lock")), "the merge ends");
 	assert.deepEqual([look(repo).status, read(repo, "a.txt"), read(repo, "new.txt")], ["", "run", "n"]);
 	assert.deepEqual(mergeMain(run), { commit: tip(repo) });
 	assert.equal(git(repo, "log", "-1", "--format=%s"), "Merge demo");
@@ -313,6 +314,54 @@ test("a commit on the main branch meanwhile refuses it", async (t) => {
 	assert.equal(tip(repo), theirs);
 	assert.deepEqual(await sync(), { moved: true });
 	assert.ok("commit" in mergeMain(run));
+});
+
+for (const [name, back] of [["to the main branch", "main"], ["by one plan", "HEAD^1"]])
+	test(`an integration branch that was moved back ${name} is refused, and stays with its worktree`, async (t) => {
+		const { repo, run, demo, merge, sync } = await ended(t);
+		await merge("web", { "w.txt": "w" });
+		for (const plan of run.plans) assert.equal(removePlan(run, plan), null);
+		git(demo, "reset", "-q", "--hard", back);
+		const main = commit(repo, { "c.txt": "owner" });
+		const before = tip(repo, "demo");
+		const lost = `demo no longer has the run's merged work (${run.head})`;
+		assert.deepEqual([await sync(), mergeMain(run)], [{ reason: lost }, { reason: lost }]);
+		assert.deepEqual(cleanUp(run), [`the integration branch demo and its worktree ${demo} are still there: ${lost}`]);
+		assert.deepEqual([tip(repo), tip(repo, "demo"), fs.existsSync(demo)], [main, before, true]);
+		git(demo, "merge", "-q", run.head); // it can be brought back
+		assert.deepEqual(await sync(), { moved: true });
+		assert.ok("commit" in mergeMain(run));
+	});
+
+test("a run that the owner merged and cleaned up by hand is refused as one that is in the main branch already", async (t) => {
+	const { repo, run, demo, sync } = await ended(t);
+	git(repo, "worktree", "remove", demo);
+	const gone = `the integration worktree ${demo} is gone`;
+	assert.deepEqual(await sync(), { reason: gone });
+	git(repo, "merge", "-q", "--no-ff", "demo");
+	git(repo, "branch", "-D", "demo");
+	assert.deepEqual(await sync(), { reason: `${gone}. The run's work is in main already` });
+});
+
+test("a git command that may still be at work in the owner's checkout refuses the merge", async (t) => {
+	const { repo, run } = await ended(t);
+	const lock = path.join(repo, ".git/index.lock");
+	fs.writeFileSync(lock, "");
+	const main = tip(repo);
+	assert.deepEqual(mergeMain(run), {
+		reason: `a merge or another git command may still be running in ${repo} (${lock}): order the merge again when it has ended. When no git runs there, remove that file first`,
+	});
+	assert.deepEqual([tip(repo), read(repo, "a.txt"), fs.existsSync(lock)], [main, "a\n", true]);
+	fs.rmSync(lock);
+	assert.deepEqual(mergeMain(run), { commit: tip(repo) });
+});
+
+test("a merge that another host's git ended meanwhile is the one that counts", async (t) => {
+	const { repo, run } = await ended(t);
+	const theirs = git(repo, "commit-tree", "-p", "main", "-p", "demo", "-m", "Merge demo", "demo^{tree}");
+	write(repo, { ".git/info/attributes": "a.txt filter=other\n" });
+	git(repo, "config", "filter.other.smudge", `git -C '${repo}' update-ref refs/heads/main ${theirs}; cat`);
+	assert.deepEqual([mergeMain(run), tip(repo)], [{ commit: theirs }, theirs]);
 });
 
 test("an integration branch that is gone and not merged is refused", async (t) => {

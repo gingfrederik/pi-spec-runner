@@ -181,6 +181,12 @@ export function takePlan(dir: RunDir, n: number, file: string): string {
 	return kept;
 }
 
+/** The file that says that a git is at work in a checkout, or was killed there. */
+export function lockOf(at: string): string | null {
+	const lock = git(at, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
+	return fs.existsSync(lock) ? lock : null;
+}
+
 const MERGE_LIMIT_MIN = 10; // a hook or a signing program can wait for someone
 
 /** Ends what a crash or a session left unfinished in the integration worktree. Returns what stands in the way of a merge there. */
@@ -204,8 +210,7 @@ export async function mergeHere(
 ): Promise<string | null> {
 	if (isIn(at, commit, "HEAD")) return null;
 	// Someone else's lock: git would not merge, and undoing what it did then would remove the lock.
-	const lock = git(at, "rev-parse", "--path-format=absolute", "--git-path", "index.lock");
-	if (fs.existsSync(lock)) return `${name} does not merge into ${slug}: the index of ${at} is locked`;
+	if (lockOf(at)) return `${name} does not merge into ${slug}: the index of ${at} is locked`;
 	const staged = !gitSays(at, "diff", "--cached", "--quiet"); // someone's work: git refuses to merge then
 	// --no-autostash: a crash would leave someone's changes in a stash that stands in the way of the next merge.
 	const command = ["git", "merge", "--no-ff", "--no-autostash", commit, "-m", subject].map(shellQuote).join(" ");

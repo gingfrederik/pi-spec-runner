@@ -10,7 +10,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
-import { branchOf, branchRef, commonDir, git, isIn, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
+import { branchOf, branchRef, commonDir, git, isIn, lockOf, mergeHere, named, orNothing, readyToMerge, removePlan } from "./git.ts";
 import { treeOf } from "./tree.ts";
 
 const MAX_OUTPUT = 64 << 20; // node kills a command that says more
@@ -25,9 +25,14 @@ export async function syncMain(
 	run: RunState,
 	at: { dir: RunDir; signal?: AbortSignal },
 ): Promise<{ moved: boolean } | { conflict: string } | { reason: string }> {
-	const { integration_worktree: here, main_branch, slug } = run;
+	const { main_checkout, integration_worktree: here, main_branch, slug } = run;
 	const problem = await readyToMerge(run, at.dir);
-	if (problem) return { reason: problem };
+	if (problem) {
+		const merged = isIn(main_checkout, run.head, branchRef(main_branch)); // by the owner, who may have cleaned up too
+		return { reason: merged ? `${problem}. The run's work is in ${main_branch} already` : problem };
+	}
+	const lost = lostWork(run);
+	if (lost) return { reason: lost };
 	const commit = tipOf(here, main_branch);
 	const moved = !isIn(here, commit, run.base_commit);
 	if (isIn(here, "HEAD", commit)) return { moved }; // merged already
@@ -40,6 +45,8 @@ export async function syncMain(
 /** Moves the main branch to a merge commit with the content of the integration branch. Safe to repeat. */
 export function mergeMain(run: RunState): { commit: string } | { reason: string } {
 	const { main_checkout: repo, main_branch, slug } = run;
+	const lost = lostWork(run);
+	if (lost) return { reason: lost };
 	const main = tipOf(repo, main_branch);
 	const is_there = branchExists(repo, slug);
 	const tip = is_there ? tipOf(repo, slug) : run.head; // the clean-up removes the branch
@@ -52,10 +59,17 @@ export function mergeMain(run: RunState): { commit: string } | { reason: string 
 	if (more.length) {
 		return { reason: `${main_branch} is checked out more than once, and only one checkout could follow: ${[checkout, ...more].join(", ")}` };
 	}
+	const lock = checkout && lockOf(checkout);
+	if (lock) {
+		// Also the merge of a host that died: it goes on, and still moves the main branch.
+		const busy = `a merge or another git command may still be running in ${checkout} (${lock})`;
+		return { reason: `${busy}: order the merge again when it has ended. When no git runs there, remove that file first` };
+	}
 
 	const commit = git(repo, "commit-tree", "-p", main, "-p", tip, "-m", `Merge ${slug}`, `${tip}^{tree}`);
 	const said = checkout ? fastForward(checkout, main_branch, commit) : moveBranch(repo, main_branch, commit, main);
-	if (isIn(repo, commit, branchRef(main_branch))) return { commit };
+	const now = tipOf(repo, main_branch);
+	if (isIn(repo, tip, now)) return { commit: broughtBy(repo, tip, now) }; // or such a merge ended meanwhile
 	return { reason: `${slug} does not merge into ${main_branch}: ${said || "git did not move it"}` };
 }
 
@@ -75,7 +89,8 @@ function removeIntegration(run: RunState): string | null {
 	const { main_checkout: repo, slug, integration_worktree: root, base_commit: baseSha } = run;
 	const stays = (why: string) => `the integration branch ${slug} and its worktree ${root} are still there: ${why}`;
 	try {
-		if (hasMore(run, slug)) return stays(moreThan(run));
+		const why = lostWork(run) ?? (hasMore(run, slug) ? moreThan(run) : null);
+		if (why) return stays(why);
 		const worktree = listWorktrees(repo).find((wt) => wt.path === root);
 		if (!worktree) {
 			if (branchExists(repo, slug)) git(repo, "branch", "-D", slug);
@@ -89,6 +104,12 @@ function removeIntegration(run: RunState): string | null {
 	} catch (e) {
 		return stays((e as Error).message);
 	}
+}
+
+/** Somebody moved the integration branch back. What is left would pass for the run, and only the reflog still has the rest. */
+function lostWork({ main_checkout, slug, head }: RunState): string | null {
+	const lost = branchExists(main_checkout, slug) && !isIn(main_checkout, head, branchRef(slug));
+	return lost ? `${slug} no longer has the run's merged work (${head})` : null;
 }
 
 const hasMore = ({ main_checkout, main_branch }: RunState, branch: string) =>
