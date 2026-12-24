@@ -119,8 +119,9 @@ or push.
 - It is the last order: after it no ruling and no feedback is possible, because the run's worktree is gone.
   Open items in the report do not stop it. So read them first, and give your feedback before.
 - All checks that are commands count again. A green result for the same content is taken over, unless the repo says
-  that it must not be. A skill's check runs again only when your main branch has new commits, and one for the end
-  never does: the merge goes on even when that one is red in the report.
+  that it must not be. A skill's check for plans runs again only when your main branch has new commits, or when
+  someone committed in `.worktrees/<slug>` after the last plan merged. One for the end never does: the merge goes on
+  even when that one is red in the report. No audit looks at what you commit there after the report.
 - Blocked and skipped plans are not in the merge. When there are some, or when the run halted, the
   orchestrator is told to say so first, and to merge what is there when you say it again. Only its instructions
   make it wait, so look at the plans in the report before you type it.

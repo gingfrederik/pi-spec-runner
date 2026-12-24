@@ -593,8 +593,8 @@ test("what a check of a host that died has changed is put back, and refuses noth
 	assert.deepEqual([checked.results.map((r) => r.ok), look(demo).status], [[true], ""]);
 });
 
-test("the checks for the main branch are all commands, and the prompts for a plan when the main branch moved", async (t) => {
-	const { repo, run, go } = await ended(t);
+test("the checks for the main branch are all commands, and the prompts for a plan when there is something that no plan's checks saw", async (t) => {
+	const { repo, run, demo, go } = await ended(t);
 	const notes = path.join(makeTmp(t), "notes");
 	const asked = (name: string, at: Check["at"], paths: string[]) => ({ name, source: "AGENTS.md", at, paths });
 	const command = (name: string, at: Check["at"], paths: string[] = []): Check =>
@@ -604,15 +604,22 @@ test("the checks for the main branch are all commands, and the prompts for a pla
 		command("test", ["plan"]), command("load", ["end"]), command("new", ["end"], ["new.txt"]), command("docs", ["plan"], ["c.txt"]),
 		prompt("look", ["plan"]), prompt("web", ["plan"], ["a.txt"]), prompt("shop", ["plan"], ["c.txt"]), prompt("tour", ["end"]),
 	];
-	commit(repo, { "c.txt": "owner" }); // the main branch's own change touches no check
-	await go(syncing);
-	for (const [moved, prompts] of [[true, ["look", "web"]], [false, []]] as [boolean, string[]][]) {
+	const theirs = { "c.txt": "owner" }; // the main branch's own change touches no check
+	for (const [change, moved, prompts] of [
+		[() => {}, false, []],
+		[() => commit(demo, { "owner.txt": "" }), false, ["look", "web"]], // someone did this after the last merge
+		[() => commit(repo, theirs), true, ["look", "web"]],
+		[() => {}, true, ["look", "web"]],
+	] as [() => void, boolean, string[]][]) {
+		change();
+		run.deliveries = [anOrder(1)];
+		assert.deepEqual(await go(syncing), { type: "synced", moved });
 		run.deliveries = [{ ...anOrder(1), moved }];
 		const checked = await go(verifying);
 		assert.ok(checked.type === "checked" && checked.plan === "main");
 		assert.deepEqual([checked.results.map((r) => [r.check, r.ok]), checked.prompts], [[["test", true], ["load", true], ["new", true]], prompts]);
 	}
-	assert.equal(fs.readFileSync(notes, "utf8"), "test demo\nload demo\nnew demo\n");
+	assert.equal(fs.readFileSync(notes, "utf8"), "test demo\nload demo\nnew demo\n".repeat(3)); // the same content once
 });
 
 test("a sync that brings a lock file installs before the checks, also when a session merged, and again after a failure", async (t) => {

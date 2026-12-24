@@ -10,7 +10,7 @@ import type { CommandCheck, PromptCheck, RunState, Setup } from "../core/state.t
 import { type Place, runBaseline, runChecks, touched } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
-import { branchOf, branchRef, changedFiles, git, leftByGit, mergePlan, notCommitted, openPlan, removePlan } from "./git.ts";
+import { branchOf, branchRef, changedFiles, git, leftByGit, mergePlan, notCommitted, openPlan, removePlan, tipOf } from "./git.ts";
 import { cleanUp, mergeMain, syncMain } from "./integrate.ts";
 import { laneEnv } from "./launch.ts";
 import { treeOf } from "./tree.ts";
@@ -139,11 +139,15 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 
 /**
  * The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow.
- * Before the merge into the main branch every command; the prompt checks looked at this content already, unless that branch moved.
+ * Before the merge into the main branch every command; the prompt checks looked at this content already, unless that branch
+ * moved, or someone committed to the integration branch after the last plan's merge.
  */
 function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
 	const setup = setupOf(run);
-	if (work.plan === "main") return { commands: allCommands(setup), prompts: openDelivery(run)?.moved ? promptsAt(setup, "plan") : [] };
+	if (work.plan === "main") {
+		const is_new = openDelivery(run)?.moved || tipOf(run.main_checkout, run.slug) !== run.head;
+		return { commands: allCommands(setup), prompts: is_new ? promptsAt(setup, "plan") : [] };
+	}
 	if (work.plan === "end") {
 		const every = run.audits.at(-1)?.every_check;
 		return { commands: commandsAt(setup, "end", every), prompts: promptsAt(setup, "end", every) };
