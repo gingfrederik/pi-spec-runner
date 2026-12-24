@@ -82,7 +82,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (since.every((s) => s.kind === "check")) {
 		if (checks.undecided.length) return null;
 		const due = promptDue(run, plan.steps);
-		// The owner can have committed there, for example before a ruling. A redfix is followed by the checks anyway.
+		// The owner can have worked there, for example before a ruling. A redfix is followed by the checks anyway.
 		if ((due !== null || checks.green) && facts.stale.includes(n) && mayCheckAgain(plan)) return verify;
 		if (due !== null) return launch("check", plan.steps.filter((s) => s.kind === "check").length + 1, due);
 		if (checks.green) return facts.behind.includes(n) && maySync(state, plan) ? launch("sync") : { do: "merge", plan: n };

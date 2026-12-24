@@ -207,6 +207,60 @@ test("only the commit that a plan's checks saw is merged", async (t) => {
 	assert.equal((await go(merge)).type, "merged");
 });
 
+test("files that are not committed in a plan's worktree: no check is green, and nothing merges", async (t) => {
+	const { at, go, plan } = setUp(t);
+	const verify: RepoWork = { do: "verify", plan: 1, stage: "merge" };
+	const files = /the worktree \S+demo-1-core has files that are not committed \(mine\.txt\)/;
+	await go(start);
+	const { worktree } = plan();
+	commit(worktree!, { "b.txt": "b", ".gitignore": "*.log\n" });
+	write(worktree!, { "x.log": "ignored" });
+	const before = structuredClone(at.run);
+	write(worktree!, { "mine.txt": "" });
+	const checked = await go(verify);
+	assert.deepEqual([oks(checked), "commit" in checked, stale(at.run)], [[["test", false]], false, []]); // a redfix is next
+	assert.match(fs.readFileSync("results" in checked ? checked.results[0].log : "", "utf8"), files);
+
+	at.run = before;
+	fs.rmSync(path.join(worktree!, "mine.txt"));
+	assert.deepEqual(oks(await go(verify)), [["test", true]]);
+	assert.deepEqual(stale(at.run), []);
+	write(worktree!, { "mine.txt": "" }); // someone can also write it after the checks
+	assert.deepEqual(stale(at.run), [1]);
+	const refused = await go(merge);
+	assert.deepEqual([refused.type, "stale" in refused && refused.stale, plan().status], ["merge_failed", true, "running"]);
+	assert.match(reason(refused), files);
+	fs.rmSync(path.join(worktree!, "mine.txt"));
+	assert.equal((await go(merge)).type, "merged");
+});
+
+test("without a check for its merge, files that are not committed do not hold a plan", async (t) => {
+	const { at, go, plan } = setUp(t, { checks: [] });
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	write(plan().worktree!, { "mine.txt": "" });
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merged"]);
+});
+
+test("a plan whose worktree is gone is merged when its branch is what the checks saw", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	fs.rmSync(plan().worktree!, { recursive: true });
+	assert.deepEqual([stale(at.run), (await go(merge)).type, git(repo, "show", "demo:b.txt")], [[], "merged", "b"]);
+});
+
+test("a worktree that git cannot read does not stop the look at the run, and is not merged", async (t) => {
+	const { repo, at, go, plan } = setUp(t);
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	await go({ do: "verify", plan: 1, stage: "merge" });
+	write(repo, { ".git/worktrees/demo-1-core/index": "broken" });
+	assert.deepEqual([stale(at.run), (await go(merge)).type], [[], "merge_failed"]);
+});
+
 test("the end of the run is stale when the integration branch got a commit after its checks", async (t) => {
 	const { repo, at, go } = setUp(t);
 	at.run.audits = [{

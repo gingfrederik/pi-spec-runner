@@ -181,21 +181,26 @@ export function tipOf(cwd: string, branch: string): string {
 export const isIn = (cwd: string, commit: string, branch: string) => gitSays(cwd, "merge-base", "--is-ancestor", commit, branch);
 
 /**
- * Why the plan's branch is not what its last checks saw; null when it is, or when nothing is known. What the
+ * Why the plan's worktree is not what its last checks saw; null when it is, or when nothing is known. What the
  * integration branch has already is past that: its merge is only repeated.
  */
 function unchecked(run: RunState, plan: PlanId): string | null {
 	const { main_checkout, slug } = run;
 	const branch = branchOf(slug, plan);
 	if (!branchExists(main_checkout, branch) || isIn(main_checkout, branchRef(branch), branchRef(slug))) return null;
-	const checked = lastRun(planOf(run, plan.n))?.commit;
-	return !checked || tipOf(main_checkout, branch) === checked ? null : `${branch} is no longer at the commit that the checks saw (${checked})`;
+	const known = planOf(run, plan.n);
+	const { commit, results = [], prompts = [] } = lastRun(known) ?? {};
+	if (!commit) return null;
+	if (tipOf(main_checkout, branch) !== commit) return `${branch} is no longer at the commit that the checks saw (${commit})`;
+	if (!results.length && !prompts.length) return null; // no check that a file could have made green
+	return known.worktree && gitDirOf(known.worktree) ? notCommitted(known.worktree, "the worktree") : null; // gone: git would answer for the checkout around it
 }
 
-/** Where the last checks did not see what is there now. Nothing is said of a place where work is under way. */
+/** Where the last checks did not see what is there now. Nothing is said of a place where work is under way, or that git cannot read: its merge fails, and says why. */
 export function stale(run: RunState): At[] {
 	const busy = (n: number) => run.doing.some(({ work }) => "plan" in work && work.plan === n);
-	const plans = run.plans.filter((p) => p.status === "running" && p.branch && !busy(p.n) && unchecked(run, p) !== null).map((p) => p.n);
+	const isStale = (p: Plan) => orNothing(() => [unchecked(run, p) ?? ""])[0];
+	const plans = run.plans.filter((p) => p.status === "running" && p.branch && !busy(p.n) && isStale(p)).map((p) => p.n);
 	const round = run.audits.at(-1);
 	const checked = round && !round.closed && branchExists(run.main_checkout, run.slug) && round.checks?.commit;
 	return checked && tipOf(run.main_checkout, run.slug) !== checked ? [...plans, "end"] : plans;
@@ -276,7 +281,7 @@ export function lostWork({ main_checkout, slug, head }: RunState): string | null
 /**
  * Merges a plan's branch into the integration branch. Safe to repeat: a merge that is there already
  * gives the same result, also when the branch is gone. `reason`: it did not merge, and nothing is left of the try.
- * `stale`: nothing was tried, because the branch is not what the checks saw.
+ * `stale`: nothing was tried, because the plan's worktree is not what the checks saw.
  */
 export async function mergePlan(
 	run: RunState,
@@ -338,12 +343,12 @@ export function readyToRemove(worktree: string): boolean {
 
 export const NOT_COMMITTED = "the worktree has files that are not committed";
 
-/** The files in the integration worktree that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
-export function notCommitted({ integration_worktree: at }: RunInfo): string | null {
+/** The files in a worktree of the run that are not committed, as what stands in the way of a merge. A check sees them, and a merge does not bring them. */
+export function notCommitted(at: string, name: string): string | null {
 	// Without its lock git does not write the index, which could run a hook.
 	const status = runGit(["-C", at, "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal"]);
 	const files = status.split("\0").filter(Boolean).map((line) => line.slice(3));
-	return files.length ? `the integration worktree ${at} has files that are not committed (${named(files)}): commit them, or take them out` : null;
+	return files.length ? `${name} ${at} has files that are not committed (${named(files)}): commit them, or take them out` : null;
 }
 
 /**

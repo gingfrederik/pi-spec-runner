@@ -29,7 +29,7 @@ export function lastRun(plan: Plan): CheckRun | null {
 /** Of the checks of a plan after one and the same step. */
 const MAX_RUNS = 3;
 
-/** Whether the checks run again when the plan got a commit since. A command that commits brings one each time: then the merge is refused. */
+/** Whether the checks run again when the worktree is no longer what they saw. A command that commits brings that each time: then the merge is refused. */
 export function mayCheckAgain(plan: Plan): boolean {
 	const last = lastRun(plan)!;
 	return plan.check_runs.filter((run) => run.stage === last.stage && run.after === last.after).length < MAX_RUNS;
@@ -97,7 +97,8 @@ export function blockWhenRed(s: RunState, plan: Plan): void {
 	if (!run) return;
 	const red = redNow(s, run, plan.steps);
 	if (!red.length) return;
+	const names = `${red.join(", ")}${run.not_done === undefined ? "" : `; the checks could not be done: ${run.not_done}`}`;
 	if (run.stage === "start") {
-		if (!beginsRed(s, plan)) block(s, plan, "checks", `red before its first step: ${red.join(", ")}`);
-	} else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${red.join(", ")}`);
+		if (!beginsRed(s, plan)) block(s, plan, "checks", `red before its first step: ${names}`);
+	} else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${names}`);
 }

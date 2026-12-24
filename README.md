@@ -140,8 +140,11 @@ another one that looks at it again.
 
 **What is lost, and what stays.**
 
-- A plan's worktree is removed when the plan merges, with everything in it that is not committed. So commit what
-  you change there, for example before a ruling.
+- A plan's worktree is removed when the plan merges, with the ignored files in it. So commit what you change there,
+  for example before a ruling. Other files that are not committed make the plan's checks red, because the checks
+  would see them and the merge would not bring them. The session that repairs this commits them or takes them out.
+  When the plan has had its one repair already, it does not merge, and they stay. In a repo without a check for its
+  plans they are lost.
 - "Merge it" removes the integration branch and its worktree, with the ignored files in it, such as
   `node_modules`. They stay when they have other work that is not in your main branch.
 - The branches and worktrees of plans that are not merged stay, and so does the run directory. The report names them.

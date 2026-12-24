@@ -78,13 +78,12 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		case "verify": {
 			const { commands, prompts } = checksOf(run, work);
 			const { worktree, lane, base } = whereChecked(run, work.plan);
-			const to_main = work.plan === "main";
-			if (to_main) {
+			const start = "stage" in work && work.stage === "start";
+			if (!start && work.plan !== "end" && commands.length + prompts.length) {
 				await endLeftovers(at.dir.verify, worktree, true); // what a check of the host before has changed is nobody's work
-				const files = notCommitted(run);
+				const files = notCommitted(worktree, work.plan === "main" ? "the integration worktree" : "the worktree");
 				if (files) return failed(work, files, at);
 			}
-			const start = "stage" in work && work.stage === "start";
 			const commit = start ? undefined : git(worktree, "rev-parse", "HEAD"); // before the checks: whatever comes meanwhile is not checked
 			// Before the first step the diff is empty, so checks with paths stay out.
 			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
@@ -178,7 +177,7 @@ function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): Work
 			writeAtomic(log, `the checks could not be done: ${reason}\n`);
 			const { commands, prompts } = checksOf(run, work);
 			const results = [...commands, ...prompts].map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
-			return { type: "checked", plan: work.plan, results, prompts: prompts.map(({ name }) => name) };
+			return { type: "checked", plan: work.plan, results, prompts: prompts.map(({ name }) => name), not_done: reason };
 		}
 	}
 }

@@ -111,6 +111,7 @@ export type CheckRun = {
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
 	after: string | null; // the last step of its plan, round or delivery when the checks ran
 	commit?: string; // what was checked, and nothing else may be merged
+	not_done?: string; // why the checks could not be done at all; of a plan every result is red then
 };
 export type Plan = {
 	n: number;

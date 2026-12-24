@@ -61,7 +61,7 @@ export function mergeMain(run: RunState): { commit: string } | { reason: string;
 	if (!is_there) return { reason: `branch ${slug} is gone and not merged` };
 	const checked = openDelivery(run)?.checks?.commit;
 	if (checked && checked !== tip) return { reason: `${slug} got new commits after the checks; order the merge again` };
-	const files = notCommitted(run); // the last check can have seen them too
+	const files = notCommitted(run.integration_worktree, "the integration worktree"); // the last check can have seen them too
 	if (files) return { reason: files };
 	if (!isIn(repo, main, tip)) return { reason: `${main_branch} got new commits meanwhile; order the merge again` };
 	const rebase = rebaseOf(repo, main_branch);

@@ -9,7 +9,7 @@ export type Facts = {
 	now: Time;
 	other_run_active: boolean;
 	behind: number[]; // running plans whose branch lacks the integration branch's head
-	stale: At[]; // running plans, and the end of the run, that are no longer at the commit that their last checks saw
+	stale: At[]; // running plans, and the end of the run, whose worktree is no longer what their last checks saw
 	turn_quiet_min: number | null; // minutes without an event in the running decision turn
 	owner_present: boolean; // the owner is typing or talking to the orchestrator
 };
@@ -80,8 +80,9 @@ export type RunEvent = { at: Time } & (
 	| { type: "plan_started"; plan: number; branch: string; worktree: string }
 	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
 	// results: of every command that applies, a reused green one too; none of a check whose paths the diff does not touch.
-	// prompts: the prompt checks that apply. commit: what was checked; not said at the start of a plan, nor when nothing could be checked
-	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[]; commit?: string }
+	// prompts: the prompt checks that apply. commit: what was checked; not said at the start of a plan. not_done: why nothing
+	// could be checked, and then there is no commit
+	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[]; commit?: string; not_done?: string }
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }

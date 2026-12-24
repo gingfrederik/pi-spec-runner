@@ -365,6 +365,37 @@ test("the other lane halts the run while a check works, and the owner commits th
 	assert.deepEqual([outcome(run).result, statuses(run)], ["complete", ["merged", "merged"]]);
 });
 
+test("a repair in a plan's worktree that nobody committed makes no check green, and the redfix takes it along", async (t) => {
+	const { run, repo, dir } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step, _, sim) => {
+			if (step === "p1-execute") leave(sim, step, { "health.txt": "bad\n" });
+			if (step !== "p1-review1") return {};
+			leave(sim, step, { "health.txt": "good\n" });
+			return stopAt(STOP);
+		},
+		then: [{ do: "rule", ruling: "I repaired it." }],
+	});
+	assert.deepEqual(steps(run, 1).slice(2), ["p1-review1", "p1-review1-2", "p1-redfix"]);
+	assert.match(fs.readFileSync(dir.step("p1-redfix").launch, "utf8"), /demo-1-a has files that are not committed \(health\.txt\)/);
+	assert.deepEqual([outcome(run).result, git(repo, "show", "demo:health.txt")], ["complete", "good"]);
+});
+
+test("an edit that nobody committed after the redfix blocks the plan, and stays", async (t) => {
+	const ended = await simulate(t, {
+		plans: [draft("a")],
+		checks: [look(["plan"])],
+		play: (step, _, sim) => {
+			if (step === "p1-check2") leave(sim, step, { "mine.txt": "mine\n" });
+			return step === "p1-check1" ? blockers(1) : {};
+		},
+	});
+	const { why, worktree } = planOf(ended.run, 1);
+	assert.match(why!.reason, /^still red after redfix: look; the checks could not be done: .*demo-1-a has files that are not committed \(mine\.txt\)/);
+	assert.equal(fs.readFileSync(path.join(worktree!, "mine.txt"), "utf8"), "mine\n");
+	assertKept(ended, 1);
+});
+
 test("a red end check brings a gap plan", async (t) => {
 	const { run, sim, dir } = await simulate(t, {
 		plans: [draft("a")],

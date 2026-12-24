@@ -68,7 +68,8 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!work || !finished(s, workKey(work))) return false;
 			const { results, prompts } = e;
 			const checked = (stage: CheckRun["stage"], steps: Step[]): CheckRun => ({
-				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null, ...(e.commit !== undefined && { commit: e.commit }),
+				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null,
+				...(e.commit !== undefined && { commit: e.commit }), ...(e.not_done !== undefined && { not_done: e.not_done }),
 			});
 			if ("stage" in work) {
 				const plan = planOf(s, work.plan);
