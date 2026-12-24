@@ -155,9 +155,10 @@ function reviewText(dir: RunDir, plan: Plan, round: number): StepText {
 function reviewScope(plan: Plan, to_confirm: boolean): { scope: string; start: string } {
 	const review = lastReview(plan);
 	const since = review?.report?.head;
-	if (!since) return { scope: "The review scope is `git diff @{upstream}...HEAD`.", start: "/skill:code-review high" };
-	// A fix names its commit in its answer, and models often leave `commits` empty.
 	const newer = plan.steps.slice(plan.steps.indexOf(review!) + 1);
+	// A sync also brought what is not this plan's, so a diff since the last round would show too much.
+	if (!since || newer.some((s) => s.kind === "sync")) return { scope: "The review scope is `git diff @{upstream}...HEAD`.", start: "/skill:code-review high" };
+	// A fix names its commit in its answer, and models often leave `commits` empty.
 	if (newer.some(({ report }) => report?.commits.length || report?.answers?.some((a) => a.result === "fixed")))
 		return { scope: `Look for new problems only in \`git diff ${since}..HEAD\`.`, start: `/skill:code-review high ${since}..HEAD` };
 	const nothing = "Nothing has changed since the last round";

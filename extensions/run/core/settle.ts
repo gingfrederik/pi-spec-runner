@@ -102,8 +102,9 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 		case "stop_check": // settling it records the choice
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
 		case "compare": {
-			const of = typeof decision.plan === "number" ? ` of plan ${decision.plan}` : "";
-			return settled(`The red check ${decision.check}${of} counts as a new failure.`, {
+			const { plan } = decision;
+			const where = plan === "end" ? "at the end of the run" : plan === "main" ? "at the merge into the main branch" : `of plan ${plan}`;
+			return settled(`The red check ${decision.check} ${where} counts as a new failure.`, {
 				kind: "compare", new_reason: true, why: "nobody compared it",
 			});
 		}

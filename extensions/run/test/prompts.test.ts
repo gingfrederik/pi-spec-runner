@@ -225,6 +225,19 @@ test("a round that lists only known findings is told that they are on file", () 
 	assert.doesNotMatch(role, /rechecked/);
 });
 
+test("a round after a late sync looks at the whole branch: since the last round it also got commits that are not the plan's", () => {
+	const h = after(["p1-plan", "p1-execute"]);
+	h.facts.behind = [1];
+	h.report("p1-review1", { head: "abc1234" });
+	h.facts.behind = [];
+	h.report("p1-sync"); // names no commit
+	assert.equal(launchOf(h, "p1-review2").prompt, "/skill:code-review high");
+	assert.ok(textOf(h, "p1-review2").role.includes("The review scope is `git diff @{upstream}...HEAD`."));
+	h.report("p1-review2", { head: "def5678", ...blockers(1) });
+	h.report("p1-fix2", { commits: ["abc9999"] });
+	assert.ok(launchOf(h, "p1-review3").prompt.startsWith("/skill:code-review high def5678..HEAD\n"));
+});
+
 test("a round after which nothing was committed only confirms", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.report("p1-review1", { head: "abc1234", ...blockers(1, 1) });

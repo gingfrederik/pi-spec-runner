@@ -10,6 +10,8 @@ import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Finding, Plan, RunState, StepKind } from "./state.ts";
 
 const MAX_ROUNDS = 3;
+/** Of one plan since the owner's last order. The run itself moves the integration branch under a plan at most once in that time. */
+const MAX_SYNCS = 3;
 
 export function decide(state: RunState, facts: Facts): Action[] {
 	if (state.ended) return [];
@@ -80,13 +82,13 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		if (checks.undecided.length) return null;
 		const due = promptDue(run, plan.steps);
 		if (due !== null) return launch("check", plan.steps.filter((s) => s.kind === "check").length + 1, due);
-		if (checks.green) return { do: "merge", plan: n };
+		if (checks.green) return facts.behind.includes(n) && maySync(state, plan) ? launch("sync") : { do: "merge", plan: n };
 		return checks.failing.length && !hasRedfix(plan) ? launch("redfix") : null;
 	}
-	/** After a fix or a redfix: a blocking finding brings the next review round, while one is left. */
-	const nextRound = (blocking: boolean): Work => {
+	/** The next review round, while one is left: after a sync, and after a fix or a redfix when there is a blocking finding. */
+	const nextRound = (due: boolean): Work => {
 		const round = lastReview(plan)?.round ?? 0;
-		return blocking && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
+		return due && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
 	};
 	const answeredNow = (f: Finding) => f.answer?.by === last.name;
 	switch (last.kind) {
@@ -95,7 +97,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		case "execute":
 			return facts.behind.includes(n) ? launch("sync") : launch("review", 1);
 		case "sync":
-			return launch("review", 1);
+			return nextRound(true);
 		case "review":
 			return openFindings(plan).length ? launch("fix", last.round) : verify;
 		case "fix":
@@ -106,4 +108,13 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredNow(f) && redfixes.includes(f.by)))));
 		}
 	}
+}
+
+/**
+ * A plan can stay behind: someone else commits to the integration branch, or a sync session did not merge it. After the last
+ * sync it merges all the same, and git says whether it can.
+ */
+function maySync({ started, resumed }: RunState, { steps }: Plan): boolean {
+	const since = resumed.at(-1)?.at ?? started;
+	return steps.filter((s) => s.kind === "sync" && s.started >= since).length < MAX_SYNCS;
 }

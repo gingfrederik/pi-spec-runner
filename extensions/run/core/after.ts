@@ -64,7 +64,7 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 		else if (goesOn(plan)) Object.assign(plan, { status: "running", why: null });
 	}
 	for (const plan of s.plans.filter((p) => p.status === "blocked" && p.why?.by !== "stop")) skipDependents(s, plan);
-	// It has the integration branch's head and must merge before another plan moves that.
+	// It must merge before another plan moves the integration branch. A refused delivery can have moved that already: then it syncs again.
 	s.integrating = s.plans.find((p) => p.status === "running" && p.steps.some(inTail))?.n ?? null;
 }
 

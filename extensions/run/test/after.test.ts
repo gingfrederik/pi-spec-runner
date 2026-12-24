@@ -631,6 +631,77 @@ test("merge it: after a refusal the halted run takes a ruling, and the other one
 	assert.equal(lastDelivery(h).d, 2);
 });
 
+/** Plan 1 merged. Plan 2 stopped in this review, the merge brought the main branch's commits and was refused, and the owner ruled. */
+const ruledBehind = (round: number, opts: Partial<Options> = {}) => {
+	const h = started({ plans: [draft("a"), draft("b")], ...opts });
+	merge(h, 1);
+	if (opts.prompts) h.report("p1-check1");
+	reports(h, "p2-plan", "p2-execute");
+	for (let k = 1; k < round; k++) {
+		h.report(`p2-review${k}`, blockers(1));
+		h.report(`p2-fix${k}`);
+	}
+	h.report(`p2-review${round}`, stopAt("x"));
+	h.syncs = [{ moved: true }];
+	h.red.main = ["test"];
+	h.integrate();
+	assert.equal(refusal(h), "red: test");
+	h.facts.behind = [2];
+	assert.deepEqual(h.rule(), [`p2-review${round}-2`]);
+	return h;
+};
+
+test("merge it: after a refusal, a plan that lacks the main branch's commits syncs before it merges, and that is reviewed", () => {
+	const h = ruledBehind(1);
+	assert.deepEqual(h.report("p2-review1-2"), ["verify p2 merge", "p2-sync"]);
+	h.facts.behind = [];
+	assert.deepEqual(h.report("p2-sync", blockers(1)), ["p2-review2"]); // its finding is not lost
+	assert.deepEqual(h.report("p2-review2"), ["p2-fix2"]);
+	assert.deepEqual(h.report("p2-fix2"), ["p2-review3"]);
+	assert.deepEqual(h.report("p2-review3").slice(0, 2), ["verify p2 merge", "merge p2"]);
+});
+
+test("merge it: a late sync after the last review round is followed by the checks, and its name counts on", () => {
+	const h = ruledBehind(3);
+	assert.deepEqual(h.report("p2-review3-2"), ["verify p2 merge", "p2-sync"]);
+	h.report("p2-sync", stopAt("y"));
+	assert.deepEqual(h.rule(), ["p2-sync-2"]);
+	h.facts.behind = [];
+	assert.deepEqual(h.report("p2-sync-2").slice(0, 2), ["verify p2 merge", "merge p2"]);
+});
+
+test("merge it: a late sync takes the prompt checks and the one redfix along", () => {
+	const h = ruledBehind(1, { prompts: ["look"] });
+	h.report("p2-review1-2");
+	assert.deepEqual(h.report("p2-check1"), ["p2-sync"]);
+	h.facts.behind = [];
+	h.report("p2-sync");
+	h.red["p2 merge"] = ["test"];
+	assert.deepEqual(h.report("p2-review2"), ["verify p2 merge", "p2-check2"]);
+	assert.deepEqual(h.report("p2-check2"), ["p2-redfix"]);
+	assert.deepEqual(h.report("p2-redfix"), ["verify p2 merge", "p2-check3"]);
+	assert.equal(h.report("p2-check3")[0], "merge p2");
+});
+
+test("a plan that stays behind after three syncs merges all the same, and after an order it can sync again", () => {
+	const h = started();
+	h.facts.behind = [1];
+	h.report("p1-plan");
+	assert.deepEqual(h.report("p1-execute"), ["p1-sync"]);
+	assert.deepEqual(reports(h, "p1-sync", "p1-review1"), ["verify p1 merge", "p1-sync-2"]);
+	assert.deepEqual(reports(h, "p1-sync-2", "p1-review2"), ["verify p1 merge", "p1-sync-3"]);
+	assert.deepEqual(h.report("p1-sync-3"), ["p1-review3"]);
+	const before = h.state;
+	assert.deepEqual(h.report("p1-review3").slice(0, 2), ["verify p1 merge", "merge p1"]);
+
+	const again = Object.assign(started(), { state: before, t: h.t });
+	again.facts.behind = [1];
+	again.report("p1-review3", stopAt("x"));
+	again.rule();
+	assert.deepEqual(again.report("p1-review3-2"), ["verify p1 merge", "p1-sync-4"]);
+	assert.deepEqual(again.report("p1-sync-4"), ["verify p1 merge", "p1-sync-5"]);
+});
+
 test("merge it: the outcome stays what it was", () => {
 	for (const make of [ended, haltedAfterOne])
 		for (const x of [{}, { mainFails: "in the way" }, { alwaysRed: { main: ["test"] } }]) {

@@ -183,7 +183,7 @@ test("before the end the outcome is never complete", () => {
 const random = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
 
 test("200 random runs all end, also after what the owner orders, keep every limit, merge no plan twice, and call only clean runs complete", () => {
-	const taken = { ruled: 0, fed_back: 0, merged: 0, refused: 0 };
+	const taken = { ruled: 0, fed_back: 0, merged: 0, refused: 0, late_syncs: 0 };
 	for (let seed = 1; seed <= 200; seed++) {
 		const r = random(seed);
 		const p = (chance: number) => r() < chance;
@@ -203,6 +203,19 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			if (a.kind === "stop_check") a.met = p(0.3);
 			return p(0.1) ? "none" : a;
 		};
+		let syncs: string[] = []; // since the last order
+		const work = h.work.bind(h);
+		h.work = (w) => {
+			if (w.do === "launch" && w.kind === "sync" && w.plan !== null) {
+				syncs.push(w.step);
+				if (h.plan(w.plan).steps.some((s) => s.kind === "review")) taken.late_syncs++;
+			}
+			if (w.do === "merge" && h.facts.behind.includes(w.plan)) {
+				const own = syncs.filter((step) => step.startsWith(`p${w.plan}-`));
+				assert.ok(own.length >= 3, `seed ${seed}: plan ${w.plan} merges without the integration branch's commits`);
+			}
+			work(w);
+		};
 		const reported = new Set<string>();
 		const drive = () => {
 			for (let i = 0; !h.state.ended; i++) {
@@ -211,7 +224,9 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 				const inTails = h.state.plans.filter((x) => x.status === "running" && x.steps.some(inTail));
 				assert.ok(inTails.length < 2, `seed ${seed}: two plans between review and merge`);
 				assert.ok(h.state.audits.every((a) => a.closed) || plansDone(h.state), `seed ${seed}: a plan runs beside a round`);
-				h.facts.behind = h.state.plans.filter(() => p(0.3)).map((x) => x.n);
+				// Between its review and its merge a plan can only be behind after a refused merge into the main branch.
+				const late = h.state.deliveries.length ? 0.7 : 0;
+				h.facts.behind = h.state.plans.filter((x) => p(x.steps.some(inTail) ? late : 0.3)).map((x) => x.n);
 				const step = pick(running);
 				if (p(0.1)) h.send({ type: "asked", id: `q${reported.size}-${i}`, step, text: "?" });
 				if (p(0.05)) {
@@ -244,28 +259,30 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 		h.go();
 		drive();
 		holds(0, 0);
-		for (let orders = 1; orders <= 2 && p(0.8); orders++) {
-			const gapsBefore = gapPlans();
-			taken[h.state.halt ? "ruled" : "fed_back"]++;
-			if (h.state.halt) h.rule();
-			else h.feedBack("more", p(0.5) ? ["a"] : []);
-			drive();
+		for (let orders = 1; orders <= 6 && p(0.85); orders++) {
+			const [before, gapsBefore] = [outcome(h.state), gapPlans()];
+			syncs = [];
+			if (p(0.5) && !orderProblems(h.state, { do: "integrate" }).length) {
+				h.syncs = Array.from({ length: 2 }, () => (p(0.3) ? { conflict: "a.txt" } : p(0.05) ? { reason: "git" } : { moved: p(0.5) }));
+				h.mainFails = p(0.1) ? "in the way" : null;
+				h.integrate();
+				drive();
+				assert.deepEqual([outcome(h.state), gapPlans()], [before, gapsBefore], `seed ${seed}`);
+				taken["commit" in h.state.deliveries.at(-1)!.result! ? "merged" : "refused"]++;
+			} else {
+				taken[h.state.halt ? "ruled" : "fed_back"]++;
+				if (h.state.halt) h.rule();
+				else h.feedBack("more", p(0.5) ? ["a"] : []);
+				drive();
+			}
 			holds(gapsBefore, orders);
-		}
-		for (let refused = 0; !orderProblems(h.state, { do: "integrate" }).length && refused < 3; refused++) {
-			const [before, orders] = [outcome(h.state), h.state.resumed.length];
-			h.syncs = Array.from({ length: 2 }, () => (p(0.3) ? { conflict: "a.txt" } : p(0.05) ? { reason: "git" } : { moved: p(0.5) }));
-			h.mainFails = p(0.1) ? "in the way" : null;
-			h.integrate();
-			drive();
-			holds(gapPlans(), orders + 1);
-			assert.deepEqual(outcome(h.state), before, `seed ${seed}`);
 			assert.ok(h.state.deliveries.every((x) => x.result), `seed ${seed}`);
-			const merged = h.state.deliveries.filter((x) => "commit" in x.result!);
-			assert.ok(merged.length < 2 && merged.every((x) => x === h.state.deliveries.at(-1)), `seed ${seed}`);
-			if (merged.length) assert.ok(verdict(h.state, merged[0].checks!).green, `seed ${seed}`);
-			taken[merged.length ? "merged" : "refused"]++;
+			const [merged, ...more] = h.state.deliveries.filter((x) => "commit" in x.result!);
+			assert.equal(more.length, 0, `seed ${seed}`);
+			if (!merged) continue;
+			assert.ok(merged === h.state.deliveries.at(-1) && verdict(h.state, merged.checks!).green, `seed ${seed}`);
+			break; // nothing can be ordered after it
 		}
 	}
-	assert.ok(taken.ruled > 30 && taken.fed_back > 100 && taken.merged > 80 && taken.refused > 80, JSON.stringify(taken));
+	assert.ok(taken.ruled > 30 && taken.fed_back > 100 && taken.merged > 50 && taken.refused > 50 && taken.late_syncs > 20, JSON.stringify(taken));
 });
