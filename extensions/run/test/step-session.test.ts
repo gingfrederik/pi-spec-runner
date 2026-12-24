@@ -243,7 +243,7 @@ test("a step works in its plan's worktree and lane, an audit in the integration 
 	assert.deepEqual([worktree, branch, env, base], [s.repo, "demo-1-a", { A: "1", B: "2" }, "refs/heads/demo"]);
 	const a = makeStep(t, "audit");
 	const audit = open(a).place();
-	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, a.run.base_commit]);
+	assert.deepEqual([audit.worktree, audit.branch, audit.plan, audit.base], [a.run.integration_worktree, "demo", null, "refs/heads/main"]);
 });
 test("a step of the merge into the main branch compares with that branch", (t) => {
 	const s = makeStep(t, "audit");

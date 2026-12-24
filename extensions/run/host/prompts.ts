@@ -244,7 +244,7 @@ function checkedPlace(run: RunState, step: string): { of: string; diff: string }
 	const { plan, delivery } = stepOf(run, step)!;
 	if (delivery) return { of: `the merge into \`${run.main_branch}\``, diff: `${run.main_branch}...HEAD` };
 	if (plan) return { of: `plan \`${plan.n}\``, diff: "@{upstream}...HEAD" };
-	return { of: "the finished run", diff: `${run.base_commit}...HEAD` }; // the integration branch has no upstream
+	return { of: "the finished run", diff: `${run.main_branch}...HEAD` }; // as the audit: the integration branch has no upstream
 }
 
 /** The whole prompt as pi's argument. Pi takes a skill's name only up to a space, and reads a leading - or @ as no message. */

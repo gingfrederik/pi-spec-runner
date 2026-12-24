@@ -182,6 +182,22 @@ test("a plan's checks name the prompt checks that its changes touch", async (t) 
 	assert.deepEqual(named(await doWork({ do: "verify", plan: "end" }, at)), [[], ["tour"]]);
 });
 
+test("the checks at the end leave out what only the main branch's commits touch", async (t) => {
+	const { at, go, plan, say, check } = setUp(t);
+	const atEnd = (name: string, paths: string[]) => ({ ...check, name, command: say(name), at: ["end"], paths }) as Check;
+	at.run.setup!.checks = [
+		atEnd("ours", ["b.txt"]), atEnd("theirs", ["owner.txt"]),
+		prompted("tour", { at: ["end"], paths: ["b.txt"] }), prompted("shop", { at: ["end"], paths: ["owner.txt"] }),
+	];
+	await go(start);
+	commit(plan().worktree!, { "b.txt": "b" });
+	await go(merge);
+	commit(at.run.main_checkout, { "owner.txt": "" });
+	git(at.run.integration_worktree, "merge", "-q", "--no-edit", "main"); // as a refused merge into the main branch leaves it
+	const checked = await doWork({ do: "verify", plan: "end" }, at);
+	assert.deepEqual([oks(checked), "prompts" in checked && checked.prompts], [[["ours", true]], ["tour"]]);
+});
+
 test("prompt checks that cannot be looked at are red, not left out", async (t) => {
 	const { at, go, plan } = setUp(t);
 	at.run.setup!.checks = [prompted("look", { paths: ["web"] }), prompted("call", { at: ["end"] })];

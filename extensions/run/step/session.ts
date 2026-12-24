@@ -64,7 +64,7 @@ export class StepSession {
 		const { step, plan, delivery } = found;
 		const { worktree, branch } = plan ?? { worktree: run.integration_worktree, branch: run.slug };
 		if (!worktree || !branch) throw new Error(`the plan of ${this.name} has no worktree`);
-		const base = delivery ? branchRef(run.main_branch) : plan ? branchRef(run.slug) : run.base_commit;
+		const base = branchRef(plan ? run.slug : run.main_branch);
 		return { run, step, plan, delivery, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base };
 	}
 

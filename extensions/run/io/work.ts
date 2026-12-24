@@ -149,8 +149,8 @@ function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { comma
 
 /** Where the checks of a `verify` run, and what their paths are compared with. */
 function whereChecked(run: RunState, at: At): { worktree: string; lane: number; base: string } {
-	if (at === "end") return { worktree: run.integration_worktree, lane: 0, base: run.base_commit };
-	if (at === "main") return { worktree: run.integration_worktree, lane: 0, base: branchRef(run.main_branch) };
+	// At the end too: a refused merge can have left the main branch's commits in the integration branch, and they are not the run's.
+	if (at === "end" || at === "main") return { worktree: run.integration_worktree, lane: 0, base: branchRef(run.main_branch) };
 	const { worktree, lane } = planOf(run, at);
 	if (!worktree) throw new Error(`plan ${at} has no worktree`);
 	return { worktree, lane: lane ?? 0, base: branchRef(run.slug) };

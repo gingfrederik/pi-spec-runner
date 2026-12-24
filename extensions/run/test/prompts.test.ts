@@ -448,8 +448,8 @@ test("a check's prompt is the repo's own", () => {
 	const last = launchOf(end, "end1-check1");
 	assert.deepEqual([last.prompt, last.cwd, last.lane], ["/skill:look", end.state.integration_worktree, 0]);
 	const ending = textOf(end, "end1-check1").role;
-	// The integration branch has no upstream.
-	assert.ok(ending.startsWith("Checker for the finished run. You wrote none of this code: edit nothing. The change is `git diff c0...HEAD`."), ending);
+	// The integration branch has no upstream. After a refused merge it can have the owner's commits: they are not this run's change.
+	assert.ok(ending.startsWith("Checker for the finished run. You wrote none of this code: edit nothing. The change is `git diff main...HEAD`."), ending);
 	assert.ok(ending.includes(dir.step("end1-check1").evidence), ending);
 });
 
