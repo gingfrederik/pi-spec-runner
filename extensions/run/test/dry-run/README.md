@@ -201,8 +201,8 @@ What they showed:
 13. "Merge it" with plans left out: when other plans were merged (A, B, C3), the orchestrator first named the ones
    left out and what ends with the merge, and asked for the order again; in A and C3 it came, and it merged. When
    nothing was merged (C, C2), it called `run_integrate` at once, and that was refused. So nothing is lost, and the
-   prompt stays as it is. In C4 it merged at the first order, and only then named the two plans, with the plan that
-   has their work. Its prompt asks for that before the merge.
+   prompt stays as it is. In C4 it named the two plans, with the plan that has their work, and merged in the same
+   answer. Its prompt asks it to wait until the order comes again.
 14. In a halted run, `run_finish` was refused once each time (B, B2, B3): the model had also numbered the open items. The
    second call was right. No other call of the orchestrator was refused.
 15. The machine's disk ran full, and the model call of a step failed, twice. The step could not even write that it had

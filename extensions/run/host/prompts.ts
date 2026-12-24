@@ -110,7 +110,10 @@ export const planName = (plan: Plan) => `plan ${plan.n} \`${plan.slug}\``;
 
 const leftOut = ({ plans }: RunState) => plans.filter((p) => p.status === "blocked" || p.status === "skipped");
 
-/** The plans that can have done the work of a blocked or skipped one: the owner asks for it by feedback, or it moves into a plan that has not started. */
+/**
+ * The plans that can have done the work of a blocked or skipped one: the owner asks for it by feedback, or it moves into a plan that
+ * has not started. By number: with two lanes, work that moves to a plan before the blocked one is not seen here.
+ */
 export function laterPlans(run: RunState): Plan[] {
 	const left = leftOut(run);
 	return left.length ? run.plans.filter((p) => p.n > left[0].n && !left.includes(p)) : [];
