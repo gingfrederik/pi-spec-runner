@@ -374,6 +374,23 @@ test("a merge that the main branch stands in the way of", async (t) => {
 	assert.doesNotMatch(changes, /other\.txt/);
 });
 
+test("feedback repairs what the main branch's commits made red, and the next order merges", async (t) => {
+	const { run, repo, sim, dir } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step, _, sim) => {
+			if (step === "audit1") commit(sim.run.main_checkout, { "health.txt": "bad\n" });
+			if (step === "p2-execute") leave(sim, step, { "health.txt": "good\n" });
+			return {};
+		},
+		then: [{ do: "integrate" }, { do: "feedback", scope: "Make the check health pass.", paths: [] }, { do: "integrate" }],
+	});
+	assert.deepEqual(run.deliveries.map(({ result }) => (result && "refused" in result ? result.refused : "merged")), ["red: health", "merged"]);
+	assert.deepEqual(sim.opened.slice(-4), ["p2-plan", "p2-execute", "p2-review1", "audit2"]);
+	assert.deepEqual(stages(run, 2), [["start", null, false], ["merge", "p2-review1", true]]);
+	assert.match(fs.readFileSync(dir.step("p2-plan").launch, "utf8"), /Verification fails: sh check\.sh\nLog: /);
+	assert.deepEqual([outcome(run).result, git(repo, "show", "main:health.txt"), branches(repo)], ["complete", "good", ["main"]]);
+});
+
 test("a blocked plan keeps its branch after the merge", async (t) => {
 	const ended = await simulate(t, {
 		plans: [draft("a"), draft("b")],

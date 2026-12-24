@@ -1,6 +1,6 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
 import { deliveryWork, openDelivery } from "./after.ts";
-import { hasRedfix, lastRun, promptDue, verdict } from "./checks.ts";
+import { beginsRed, hasRedfix, lastRun, promptDue, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
@@ -71,7 +71,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	const latest = plan.steps.at(-1);
 	if (!run) return { do: "verify", plan: n, stage: "start" };
 	const checks = verdict(state, run);
-	if (!latest) return checks.green ? launch("plan") : null;
+	if (!latest) return checks.green || (!checks.undecided.length && beginsRed(state, plan)) ? launch("plan") : null;
 	const { kind, round, check, report, ruling } = latest;
 	if (!report) return { ...launch(kind, round, check), step: latest.name }; // its session did not open
 	if (report.status !== "done" && ruling === null) return null;

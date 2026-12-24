@@ -631,6 +631,16 @@ test("merge it: after a refusal the halted run takes a ruling, and the other one
 	assert.equal(lastDelivery(h).d, 2);
 });
 
+test("merge it: a plan that a ruling opens after a refusal begins although the main branch's commits made a check red", () => {
+	const h = haltedAfterOne({ plans: [draft("a"), draft("b"), draft("c")] });
+	h.syncs = [{ moved: true }];
+	h.red = { main: ["test"], "p3 start": ["test"] };
+	h.integrate();
+	assert.deepEqual(h.rule(), ["p2-plan-2"]);
+	assert.equal(reports(h, "p2-plan-2", "p2-execute", "p2-review1").at(-1), "p3-plan");
+	assert.equal(h.plan(3).status, "running");
+});
+
 /** Plan 1 merged. Plan 2 stopped in this review, the merge brought the main branch's commits and was refused, and the owner ruled. */
 const ruledBehind = (round: number, opts: Partial<Options> = {}) => {
 	const h = started({ plans: [draft("a"), draft("b")], ...opts });

@@ -166,9 +166,11 @@ At the end, `npm run test:slow` has to pass.
 - A check is a command, or a prompt for a Pi session of its own, most often a skill. That session wrote none
   of the code.
 - It runs before every merge of a plan, or only at the end. You can also say for which files it is needed.
-- A plan with red checks after its work gets one repair for all of them together. When one is red after that, or
-  when one is red before the plan's first step, the plan does not merge. What is red at the end becomes a new plan,
-  together with what the audit finds missing, two times at most.
+- A plan with red checks after its work gets one repair for all of them together. When one is red after that, the
+  plan does not merge. What is red at the end becomes a new plan, together with what the audit finds missing, two
+  times at most.
+- A plan does not begin when a check is red before its first step. These begin all the same, and repair the check
+  too: feedback, the new plan for what the end found, and every plan after a "merge it" that was refused.
 - A command that was red before the run counts only when it now fails for a new reason.
 - Pi has to find the skill. Commit it in `.pi/skills/` on your main branch and trust the project in Pi, or
   install it for yourself. A missing skill ends the run at its start, and so does a command that cannot run at

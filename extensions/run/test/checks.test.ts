@@ -38,6 +38,32 @@ test("a check that is red before the first step blocks the plan", () => {
 	assert.deepEqual([h.plan(1).status, h.plan(1).steps.length], ["blocked", 0]);
 });
 
+test("a plan that repairs what the run brought begins although a check is red, and is held at its merge", () => {
+	const gap = new Host({ plans: [draft("a")] });
+	gap.red["p2 start"] = ["test"];
+	gap.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) gap.report(step);
+	assert.deepEqual(gap.report("audit1", { gaps: ["g"] }), ["start p2 lane 0", "verify p2 start", "p2-plan"]);
+
+	const feedback = new Host({ plans: [draft("a")] });
+	feedback.finish();
+	feedback.alwaysRed["p2 start"] = feedback.alwaysRed["p2 merge"] = ["test"];
+	assert.deepEqual(feedback.feedBack(), ["start p2 lane 0", "verify p2 start", "p2-plan"]);
+	feedback.report("p2-plan");
+	feedback.report("p2-execute");
+	assert.deepEqual(feedback.report("p2-review1"), ["verify p2 merge", "p2-redfix"]);
+	assert.equal(feedback.report("p2-redfix")[0], "verify p2 merge");
+	assert.deepEqual(feedback.plan(2).why, { by: "checks", reason: "still red after redfix: test" });
+});
+
+test("such a plan too waits until its red check is compared with the baseline", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.finish();
+	h.red["p2 start"] = ["test"];
+	h.answer = (d) => (d.kind === "compare" ? { kind: "compare", new_reason: true, why: "w" } : h.answerDefault(d));
+	assert.deepEqual(h.feedBack(), ["start p2 lane 0", "verify p2 start", "ask compare p2", "p2-plan"]);
+});
+
 test("red now and red in the baseline is compared; the same reason counts as green", () => {
 	const h = toReview({ checks: ["test", "lint"], baselineRed: ["lint"] });
 	h.red["p1 merge"] = ["lint"];

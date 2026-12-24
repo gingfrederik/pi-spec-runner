@@ -73,12 +73,22 @@ export function redNow(state: RunState, run: CheckRun, steps: Step[]): string[] 
 	return !undecided.length && (command || promptDue(run, steps) === null) ? failing : [];
 }
 
-/** Changes `s`: blocks a plan whose last checks are red when no redfix can follow. */
+/**
+ * Whether a plan begins although a check is red before its first step. A gap plan and feedback can be there to repair
+ * just that. So can any plan after a refused merge into the main branch: that branch's commits stay in the integration
+ * branch, and one of them can be what is red. The checks before its own merge hold it all the same.
+ */
+export function beginsRed({ deliveries }: RunState, { kind }: Plan): boolean {
+	return kind !== "split" || deliveries.length > 0;
+}
+
+/** Changes `s`: blocks a plan whose last checks are red when neither its work nor a redfix can repair that. */
 export function blockWhenRed(s: RunState, plan: Plan): void {
 	const run = lastRun(plan);
 	if (!run) return;
 	const red = redNow(s, run, plan.steps);
 	if (!red.length) return;
-	if (run.stage === "start") block(s, plan, "checks", `red before its first step: ${red.join(", ")}`);
-	else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${red.join(", ")}`);
+	if (run.stage === "start") {
+		if (!beginsRed(s, plan)) block(s, plan, "checks", `red before its first step: ${red.join(", ")}`);
+	} else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${red.join(", ")}`);
 }

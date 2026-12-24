@@ -136,6 +136,23 @@ test("the planner of a gap plan is sent to the audit's file", () => {
 	);
 });
 
+test("the planner is told of the checks that are red before its plan begins, with their logs", (t) => {
+	const log = path.join(makeTmp(t), "test.log");
+	write(path.dirname(log), { "test.log": "1 of 9 fails\n" });
+	const h = new Host({ plans: [draft("a")], checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.finish();
+	const results = h.results.bind(h);
+	h.red["p2 start"] = ["test", "lint"]; // the second one was red before the run, too, for the same reason
+	h.results = (key) => results(key).map((r) => ({ ...r, log }));
+	h.feedBack("Make it blue.");
+	const { prompt } = launchOf(h, "p2-plan");
+	const told =
+		"Red already, before this plan begins, and it cannot merge like that. So plan their repair too, without weakening tests:\n" +
+		`Verification fails: test\nLog: ${log}\n\`\`\`\n1 of 9 fails\n\`\`\``;
+	assert.ok(prompt.endsWith(`this wins.\n${told}`), prompt);
+	assert.ok(!launchOf(started(), "p1-plan").prompt.includes("Red already"));
+});
+
 test("the executor gets the plan file and the skill its planner recommended", () => {
 	const h = started();
 	h.report("p1-plan", { recommended_executor: "subagent-driven-development" });

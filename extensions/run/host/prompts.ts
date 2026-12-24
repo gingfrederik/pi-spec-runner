@@ -6,7 +6,7 @@ import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
-import type { Delivery, Finding, Plan, PromptCheck, RunState, Step } from "../core/state.ts";
+import type { CheckRun, Delivery, Finding, Plan, PromptCheck, RunState, Step } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText, type StepLaunch } from "../io/launch.ts";
 import { roleEnv } from "../role.ts";
@@ -122,6 +122,11 @@ export function laterPlans(run: RunState): Plan[] {
 function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
 	const asked = plan.kind === "feedback" ? "\nThe owner asked for this after the report. Where the spec says otherwise, this wins." : "";
 	const carried = plan.carried_over.length ? `\nCarried over from earlier plans:\n${bullets(plan.carried_over)}` : "";
+	const checked = lastRun(plan)!; // before its first step
+	const failing = verdict(run, checked).failing.map((name) => failure(run, checked, name));
+	const red = failing.length
+		? `\nRed already, before this plan begins, and it cannot merge like that. So plan their repair too, without weakening tests:\n${failing.join("\n")}`
+		: "";
 	return {
 		role:
 			`Planner for plan \`${plan.n}\` on branch \`${plan.branch}\` (base \`${run.slug}\`). Save the plan under ` +
@@ -131,7 +136,7 @@ function planText(run: RunState, dir: RunDir, plan: Plan): StepText {
 			"that cannot be narrowed under `decisions`, with the script that would have to change. Report `recommended_executor` " +
 			"(`subagent-driven-development` or `executing-plans`), your one-sentence reason as `recommended_executor_reason`, and the " +
 			"plan's path as `plan_path`.",
-		prompt: `/skill:writing-plans ${dir.spec}\nScope of this plan: ${plan.scope}${asked}${carried}`,
+		prompt: `/skill:writing-plans ${dir.spec}\nScope of this plan: ${plan.scope}${asked}${carried}${red}`,
 	};
 }
 
@@ -253,16 +258,19 @@ function checkText(run: RunState, dir: RunDir, { step, check }: Launch): StepTex
 	};
 }
 
+/** What a red check is, and what it says: its log, or for a session that did it `found`, the file with what that filed. */
+function failure(run: RunState, { results }: CheckRun, name: string, found = ""): string {
+	const check = run.setup!.checks.find((c) => c.name === name)!;
+	const { log, step } = results.find((r) => r.check === name)!;
+	const what = `Verification fails: ${isPrompt(check) ? name : check.command}`;
+	return step ? `${what}\nWhat it found: ${found}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
+}
+
 function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepText {
 	const checked = lastRun(plan)!;
-	const red = verdict(run, checked).failing.map((name) => run.setup!.checks.find((c) => c.name === name)!);
-	const blocks = red.map((check) => {
-		const { log, step: by } = checked.results.find((r) => r.check === check.name)!;
-		const what = `Verification fails: ${isPrompt(check) ? check.name : check.command}`;
-		// A session that did a check filed what it found. Anything else has a log.
-		return by ? `${what}\nWhat it found: ${findingsFile(dir, step)}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
-	});
-	const repeated = red.some(isPrompt) ? " `run_checks` cannot run a check that is a prompt: the run does it again after you." : "";
+	const red = verdict(run, checked).failing;
+	const blocks = red.map((name) => failure(run, checked, name, findingsFile(dir, step)));
+	const repeated = run.setup!.checks.some((c) => isPrompt(c) && red.includes(c.name)) ? " `run_checks` cannot run a check that is a prompt: the run does it again after you." : "";
 	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";
 	return {
 		role: `Fixer for plan \`${plan.n}\` after a red verification. Make every listed check pass without weakening tests.${repeated}${findings}`,
