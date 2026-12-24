@@ -2,7 +2,7 @@
 
 A [Pi](https://pi.dev) package that turns one approved spec into a finished integration branch
 without supervision. Code drives the run: it splits the spec into plans, runs every plan step
-(plan, execute, review, fix, merge) as its own Pi session in tmux or Rex, merges into an integration
+(plan, execute, review, fix) as its own Pi session in tmux or Rex, merges the plans into an integration
 branch, audits the result against the spec, and reports. A Pi session, the orchestrator, makes the
 judgements that the code asks it for. After the report you type to it what comes next, for example
 "merge it".
@@ -25,8 +25,9 @@ judgements that the code asks it for. After the report you type to it what comes
   `executing-plans`, `subagent-driven-development`, `receiving-code-review` and
   `systematic-debugging` skills
 - [pi-subagents](https://www.npmjs.com/package/pi-subagents), when a plan runs with `subagent-driven-development`
-- A skill named `code-review`. The review step runs `/skill:code-review high` and expects a list
-  of findings for the current branch's diff. This package does not ship one.
+- A skill named `code-review` that gives a list of findings. The first review of a plan runs
+  `/skill:code-review high`, for the current branch's diff. A later one can run
+  `/skill:code-review high <commit>..HEAD`, so the skill has to take a range. This package does not ship one.
 
 ```bash
 brew install tmux
@@ -98,7 +99,7 @@ Type into the orchestrator's tab what comes next, in your own words. When the ta
 
 | You type | What follows | Tool |
 |---|---|---|
-| your ruling on what stopped the run: "Keep the old name and go on" | the stopped plan goes on in its worktree, then the plans after it | `run_rule` |
+| your ruling on what stopped the run: "Keep the old name and go on" | the stopped plan goes on in its worktree, then the plans after it; if it was merged already, only those | `run_rule` |
 | what should be different: "slugify should turn ß into ss" | a new plan of the same run, with the same reviews and checks | `run_feedback` |
 | "merge it" | the merge into your main branch | `run_integrate` |
 | a question | an answer, and nothing else | |
@@ -106,40 +107,48 @@ Type into the orchestrator's tab what comes next, in your own words. When the ta
 A ruling and feedback end in a new report.
 
 - Only a message that you type in this tab can start one of these.
-- One message is one order. Anything more waits for the next report.
+- One message is one order. A second wish is not kept: type it again after the next report.
 - When the run halted, your ruling comes first, and feedback after it.
-- A plan that is blocked because something failed does not start again. Say in your feedback what should
-  happen with its work.
-- When the run could not start because the install command or a check cannot run, a ruling only tries the
-  same again. When the command itself is wrong, or a skill is missing, repair that in the repo and start a
-  new run: give the spec a new file name for it.
+- A plan that is blocked because something failed does not start again, and the plans that waited for it stay
+  skipped. Ask for the work of all of them in one feedback.
 
-**"Merge it"** takes in what is new on your local main branch, checks the result and merges it. It does not
-fetch or push.
+**"Merge it"** takes in what is new on your local main branch, runs checks again and merges. It does not fetch
+or push.
 
-- It is the last order. After it no ruling and no feedback is possible, because the run's worktree is gone.
-  Anything more needs a new run.
+- It is the last order: after it no ruling and no feedback is possible, because the run's worktree is gone.
+  Open items in the report do not stop it. So read them first, and give your feedback before.
+- All checks that are commands run again. A skill's check runs again only when your main branch has new commits,
+  and one for the end never does: the merge goes on even when that one is red in the report.
 - Blocked and skipped plans are not in the merge. When there are some, or when the run halted, the
   orchestrator says so first. Say it again, and it merges what is there.
-- The integration branch and its worktree are removed, and with them the ignored files in it, such as
-  `node_modules`.
-- What stays: the run directory, the branches and worktrees of plans that are not merged, and every worktree or
-  branch with work that is not in your main branch. The report names them.
-- Your own changes that are not committed stay as they are.
 
 The merge is refused, and your main branch stays where it is, when for example:
 
 - you have changes that are not committed in the same files;
 - your main branch is being rebased;
-- a check is red, or a conflict could not be resolved.
+- one of the checks that run again is red, or a conflict could not be resolved.
 
 The tab then says "Not merged into" and why, and the report does too. Set that right and type "merge it"
-again, or type feedback that repairs it.
+again, or type feedback that repairs it. In a halted run a ruling has to come before feedback.
+
+**What is lost, and what stays.**
+
+- A plan's worktree is removed when the plan merges, with everything in it that is not committed. So commit what
+  you change there, for example before a ruling.
+- "Merge it" removes the integration branch and its worktree, with the ignored files in it, such as
+  `node_modules`. They stay when they have other work that is not in your main branch.
+- The branches and worktrees of plans that are not merged stay, and so does the run directory. The report names them.
+- What you have not committed in your main checkout stays as it is.
+
+**When a new run is needed.** After a finished merge, and when a run could not start because a command is wrong or
+a skill is missing: there a ruling only tries the same again. Commit the repair on your main branch, because a run
+starts from its commits. Then give the spec a new file name. Another date or `-design` at the end is not enough.
 
 ## What the repo decides
 
 The repo's `AGENTS.md` (or `CLAUDE.md`) decides which checks run. The run takes the install command and every
-check from there, and adds none of its own. Write them like this:
+check from there, and from `package.json` or its like where those say nothing. It adds none of its own: when
+no file names a check, nothing is checked. Write them like this:
 
 ```markdown
 Before a merge, `npm test` has to pass.
@@ -150,11 +159,12 @@ At the end, `npm run test:slow` has to pass.
 - A check is a command, or a prompt for a Pi session of its own, most often a skill. That session wrote none
   of the code.
 - It runs before every merge of a plan, or only at the end. You can also say for which files it is needed.
-- When it is red, the run tries one repair. A plan that is still red does not merge. What is red at the end
-  becomes a new plan, and so does what the audit misses, two times at most.
+- A plan with red checks gets one repair for all of them together. When one is red after that, the plan does not
+  merge. What is red at the end becomes a new plan, together with what the audit finds missing, two times at most.
 - A command that was red before the run counts only when it now fails for a new reason.
-- Pi has to find the skill: commit it in the repo's `.pi/skills/` and trust the project in Pi, or install it for
-  yourself. A missing skill ends the run at its start, and so does a command that cannot run at all.
+- Pi has to find the skill. Commit it in `.pi/skills/` on your main branch and trust the project in Pi, or
+  install it for yourself. A missing skill ends the run at its start, and so does a command that cannot run at
+  all. One that is there but not committed passes the start, and then the check's session does not have it.
 
 **Reviews.** A plan gets at most three review rounds. The first one reads the whole change. The second and third
 check the repairs and what is new. Not only a review: any step of a plan can report a problem that holds the
@@ -171,6 +181,8 @@ in different places and do not end at a stop point.
 
 - When a stop point of the spec is met, or the run cannot start, the run ends with the report "halted", and
   waits for your ruling. See [After the report](#after-the-report).
+- It halts too when a plan's branch has commits of an earlier attempt. Before your ruling, remove its
+  worktree if it has one, and remove the branch, or rename it to keep the commits.
 - A step's session that dies, or in which nothing happens for a long time, is opened again, twice at
   most; then the step counts as failed. An outage or a usage limit of the model is waited out,
   for up to 8 days.

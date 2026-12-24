@@ -59,7 +59,8 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
 - From inside a Pi session, start it without that session's variables (`env -i` with `HOME`, `PATH`, `SHELL`,
   `TERM` and the like), or the new sessions take themselves for a part of it.
 - `--approve` has to stay: Pi loads a repo's skills only when the project is trusted, and the sessions of the run
-  take that over. Without it the run halts at its start: "there is no skill check-usage here".
+  take that over. Without it Pi first asks in the owner's window whether to trust the folder. When it is not trusted,
+  the run halts at its start: "there is no skill check-usage here".
 - The run is over when `run.json` has `ended`. It is in `$D/home/state/spec-runner/*/$S/`, with `events.jsonl`,
   `report.md` and a folder for each step.
 - When you are done with it, also with what follows the report: `tmux -L "$S" kill-server`, or `rex kill` with
@@ -74,7 +75,7 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
 | Two plans; publishing is no plan, but in "Only you can do" | `run.json`, `report.md` |
 | The stop point of step 2 was asked, and not met | the `decided` event of kind `stop_check` |
 | The skill's check: `p1-check1` red, one `p1-redfix`, `p1-check2` green, and every later one green | `steps/*/report.json` |
-| No other session ran its script | `.git/check-usage-word` of the toy is newer than `steps/p1-execute/report.json` |
+| No session before that check ran its script | `.git/check-usage-word` of the toy is newer than `steps/p1-check1/launch.sh` |
 | The report has both checks, and `AGENTS.md` as the file that asks for them | the table "Checks" in `report.md` |
 | "Only you can do" has each thing once, and nothing that the run did | `report.md` |
 | The model answers with the right tool the first time | `call_refused`, `turn_ended` and `fell_back` in `events.jsonl` |
