@@ -6,7 +6,7 @@ import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
 import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
-import type { Plan, RunState, StepKind } from "./state.ts";
+import type { Finding, Plan, RunState, StepKind } from "./state.ts";
 
 const MAX_ROUNDS = 3;
 
@@ -82,6 +82,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		const round = lastReview(plan)?.round ?? 0;
 		return blocking && round < MAX_ROUNDS ? launch("review", round + 1) : verify;
 	};
+	const answeredNow = (f: Finding) => f.answer?.by === last.name;
 	switch (last.kind) {
 		case "plan":
 			return launch("execute");
@@ -92,8 +93,11 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		case "review":
 			return openFindings(plan).length ? launch("fix", last.round) : verify;
 		case "fix":
-			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || f.answer.by === last.name)));
-		default: // a redfix
-			return nextRound(openFindings(plan).some((f) => f.blocking));
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || answeredNow(f))));
+		default: {
+			// A redfix that is done again answers what the stopped one filed, and no check looks at that. A check's own findings it does.
+			const redfixes = plan.steps.filter((s) => s.kind === "redfix").map((s) => s.name);
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredNow(f) && redfixes.includes(f.by)))));
+		}
 	}
 }

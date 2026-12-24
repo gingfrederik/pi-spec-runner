@@ -6,6 +6,7 @@ import { pathProblems } from "./answers.ts";
 import { MAX_GAP_PLANS } from "./end.ts";
 import { addPlan, haltAt, inTail, skipDependents } from "./plans.ts";
 import type { Plan, RunState, Time } from "./state.ts";
+import { sameStopPoint } from "./stop.ts";
 
 export type Order = { do: "rule"; ruling: string } | { do: "feedback"; scope: string; paths: string[] } | { do: "integrate" };
 
@@ -38,9 +39,13 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 	for (const plan of s.plans.filter((p) => p.why?.by === "stop")) {
 		const step = plan.steps.at(-1)!;
 		const { words = null } = step.report?.stop ?? {};
-		if (plan.n === halt.plan || (words !== null && words === halt.words)) step.ruling = ruling;
-		// In the other lane, at another stop point: the owner has not ruled on that one.
-		else haltAt(s, { why: "stop_point", plan: plan.n, words, evidence: plan.why!.reason, at });
+		if (plan.n === halt.plan || (words !== null && words === halt.words)) {
+			step.ruling = ruling;
+			// The stop point that ends the plan has its ruling now: nobody has to look at it after the merge.
+			if (words !== null && plan.stop_point !== null && sameStopPoint(words, plan.stop_point)) plan.stop_met = true;
+		} else
+			// In the other lane, at another stop point: the owner has not ruled on that one.
+			haltAt(s, { why: "stop_point", plan: plan.n, words, evidence: plan.why!.reason, at });
 	}
 	if (halt.why === "stop_point" && halt.plan === null) s.audits.at(-1)!.steps.at(-1)!.ruling = ruling;
 

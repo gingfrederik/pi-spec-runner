@@ -42,6 +42,11 @@ export function inSpec(words: string, spec: string): boolean {
 	return readings(words).some((wanted) => texts.some((text) => contains(text, wanted)));
 }
 
+/** Two quotes of the spec: either one can be the shorter. */
+export function sameStopPoint(a: string, b: string): boolean {
+	return inSpec(a, b) || inSpec(b, a);
+}
+
 function contains(spec: string, wanted: string): boolean {
 	if (letters(wanted) < MIN_LETTERS) return false;
 	// A number at either end must be the whole number: "over 20" is not in "over 200" or "over 20.5".

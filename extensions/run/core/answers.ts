@@ -101,7 +101,7 @@ function reviseProblems(state: RunState, changes: PlanChange[], spec: string): s
 	return [...problems, ...planProblems(state, plans.filter(isTouched), plans, spec)];
 }
 
-const hasTwoLanes = ({ setup }: RunState) => (setup?.lane_env.length ?? 1) > 1;
+export const hasTwoLanes = ({ setup }: RunState) => (setup?.lane_env.length ?? 1) > 1;
 
 /** The paths of a plan matter when another one can run beside it. */
 export function pathProblems(state: RunState, paths: string[], of = ""): string[] {

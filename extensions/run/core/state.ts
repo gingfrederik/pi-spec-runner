@@ -130,7 +130,7 @@ export type Plan = {
 	unresolved_blocking: string[]; // ids, set at the merge: blocking, not fixed, and no recheck accepts the answer
 	check_runs: CheckRun[];
 	merged: { commit: string; at: Time; leaked_plan_files: string[] } | null;
-	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none
+	stop_met: boolean | null; // null: its stop point is not checked yet, or it has none. true after a ruling on it, too
 	revision: "none" | "due" | "done"; // of the later plans, after this one merged
 };
 /** One round at the end of the run: the audit, and the checks for the end after it. */

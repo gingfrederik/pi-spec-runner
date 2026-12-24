@@ -187,7 +187,7 @@ export class Host {
 	report(step: string, x: Partial<StepReport> = {}): string[] {
 		const report = {
 			step, status: "done", summary: "ok", commits: [], decisions: [], manual_checks: [], notes: "",
-			...(step.endsWith("-plan") ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
+			...(/-plan(-\d+)?$/.test(step) ? { plan_path: `/plans/${step}.md`, recommended_executor: "executing-plans" } : {}),
 			...(/-(review|check)/.test(step) ? { findings: [] } : {}),
 			...(step.startsWith("audit") ? { audit_file: `/a/${step}.md`, gaps: [] } : {}),
 			...this.aboutLedger(step),

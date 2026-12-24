@@ -100,6 +100,34 @@ test("a repeated fix answers what the stopped one had left open", () => {
 	assert.deepEqual(h.report("p1-fix1-2"), ["p1-review2"]);
 });
 
+test("a blocking finding that a stopped fix or redfix filed brings a round, also when the repeated step has answered it", () => {
+	const fix = started();
+	reports(fix, "p1-plan", "p1-execute");
+	fix.report("p1-review1", blockers(0, 1)); // alone it brings no round
+	fix.report("p1-fix1", { ...stopAt("x"), ...blockers(1) });
+	fix.rule();
+	assert.deepEqual(fix.report("p1-fix1-2"), ["p1-review2"]);
+
+	for (const result of ["fixed", "rejected"] as const) {
+		const redfix = started();
+		redfix.red["p1 merge"] = ["test"];
+		reports(redfix, "p1-plan", "p1-execute", "p1-review1");
+		redfix.report("p1-redfix", { ...stopAt("x"), ...blockers(1) });
+		redfix.rule();
+		assert.deepEqual(redfix.report("p1-redfix-2", { answers: [{ id: "F1", result, detail: "abc" }] }), ["p1-review2"]);
+		assert.deepEqual(redfix.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+	}
+});
+
+test("what a repeated redfix answers for a red check brings no round: the check runs again", () => {
+	const h = started({ prompts: ["look"] });
+	reports(h, "p1-plan", "p1-execute", "p1-review1");
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-redfix"]);
+	h.report("p1-redfix", stopAt("x"));
+	h.rule();
+	assert.deepEqual(h.report("p1-redfix-2"), ["verify p1 merge", "p1-check2"]);
+});
+
 test("a repeated redfix is no second one", () => {
 	const h = started();
 	h.alwaysRed["p1 merge"] = ["test"];
@@ -182,6 +210,31 @@ test("a ruling on a merged plan's stop point goes to the notes, and the rest goe
 	assert.deepEqual(h.state.notes, ["The owner ruled on the stop point “stop when big”: big is fine"]);
 	assert.ok(h.plan(1).steps.every((s) => s.ruling === null));
 	assert.deepEqual(merge(h, 2).at(-1), "audit1");
+});
+
+const SLOW = "Stop and report when the first frame takes over 50 ms.";
+const quotes = { all: SLOW, "a part": "the first  frame takes\nover 50 ms", more: `Phase 1. ${SLOW} Then phase 2.` };
+for (const [how, words] of Object.entries(quotes))
+	test(`a ruling on a stop that quotes ${how} of the plan's own stop point settles that one: nobody is asked after the merge`, () => {
+		const h = started({ plans: [draft("a", { stop_point: SLOW })] });
+		h.report("p1-plan");
+		h.report("p1-execute", stopAt(words));
+		h.rule();
+		assert.equal(h.plan(1).stop_met, true);
+		assert.deepEqual(reports(h, "p1-execute-2", "p1-review1"), ["verify p1 merge", "merge p1", "audit1"]);
+		assert.equal(h.state.halt, null);
+	});
+
+test("a ruling on a stop without words, or at another stop point, leaves the plan's own one to be looked at", () => {
+	const other = stopAt("Stop when the bundle grows by more than 10 %.");
+	for (const stop of [other, { status: "stop" as const, summary: "too slow" }]) {
+		const h = started({ plans: [draft("a", { stop_point: SLOW })] });
+		says(h, true);
+		h.report("p1-plan", stop);
+		h.rule();
+		assert.equal(h.plan(1).stop_met, null);
+		assert.deepEqual(reports(h, "p1-plan-2", "p1-execute", "p1-review1"), ["verify p1 merge", "merge p1", "ask stop_check p1", ...over]);
+	}
 });
 
 test("a plan that waits for a blocked one stays skipped after a ruling", () => {

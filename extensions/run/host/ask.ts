@@ -1,5 +1,6 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
+import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type OpenItem, outcome } from "../core/outcome.ts";
@@ -115,7 +116,6 @@ function splitFacts(run: RunState, dir: RunDir): string {
 	].join("\n");
 }
 
-const hasTwoLanes = (run: RunState) => (run.setup?.lane_env.length ?? 1) > 1;
 const statusLine = (plan: Plan) => `- ${planName(plan)}: ${plan.status}`;
 
 /** The report files of the plan's ended steps. */
