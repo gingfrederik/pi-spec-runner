@@ -7,7 +7,7 @@ import { defaultRun } from "../../worktree/fill.ts";
 import { readJson, runDir, writeAtomic, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
-import { type Multiplexer, multiplexer } from "../io/mux.ts";
+import { type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
 import { openOrchestrator, type OrchestratorLaunch, orchestratorFile, REX_TAB } from "../io/orchestrator.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
@@ -16,7 +16,7 @@ const OLD = "200001010000"; // for `touch -t`
 type Call = { args: string[]; env: Record<string, string>; cwd: string };
 
 /** A run whose orchestrator's launch file runs under /bin/bash with stubs; `pi` ends with the next of `codes`. */
-function setUp(t: T, { codes = [] as number[], folder = "run dir", trust = true } = {}) {
+function setUp(t: T, { codes = [] as number[], folder = "run dir", trust = true, mux = "tmux" as Mux } = {}) {
 	const tmp = makeTmp(t);
 	const bin = path.join(tmp, "a bin");
 	const calls = path.join(tmp, "calls");
@@ -36,20 +36,24 @@ process.exit(${JSON.stringify(codes)}[before] ?? 0);
 	});
 	const main = path.join(tmp, `repo of ${folder}`);
 	fs.mkdirSync(main);
-	const run = aRun(main, { trust });
+	const run = aRun(main, { trust, mux });
 	const dir = runDir(path.join(tmp, folder));
 	writeJson(dir.state, run);
 	const files = dir.orchestrator;
 	const launch: OrchestratorLaunch = { session_id: "s-1", contract: "be the orchestrator", env: {}, flags: [] };
 	const at = { PATH: `${bin}:/usr/bin:/bin`, first_pause_s: 0, check_s: 0.05 };
 	const lines = () => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("\n").filter(Boolean) : []);
+	let said = "";
 	return {
 		tmp, bin, calls, stubs, main, run, dir, files, launch, at, lines,
 		pi: () => lines().map((line) => JSON.parse(line) as Call),
-		start(env: Record<string, string> = {}, change: Partial<typeof at> = {}) {
+		/** What the last start wrote to stderr. */
+		stderr: () => said,
+		start(env: Record<string, string> = {}, change: Partial<typeof at> & { hold_s?: number } = {}) {
 			writeAtomic(files.launch, orchestratorFile(run, dir, launch, { ...at, ...change }));
 			const given = { PATH: "/usr/bin:/bin", TMUX_PANE: "%1", REX_BLOCK: "block:b", ...env };
-			const { status, stdout } = spawnSync("/bin/bash", [files.launch], { env: given, timeout: 20_000 });
+			const { status, stdout, stderr } = spawnSync("/bin/bash", [files.launch], { env: given, timeout: 20_000 });
+			said = stderr.toString();
 			return { status, stdout: stdout.toString() };
 		},
 	};
@@ -162,6 +166,78 @@ test("a second tab of the same run does nothing", (t) => {
 	assert.equal(s.lines().length, 2);
 });
 
+const deadPid = () => spawnSync("true").pid;
+
+/** A process that ends by itself and is not our child. */
+const sleeper = (t: T, seconds: number): number => {
+	const pid = Number(spawnSync("/bin/sh", ["-c", `sleep ${seconds} > /dev/null 2>&1 & echo $!`]).stdout.toString());
+	t.after(() => {
+		try {
+			process.kill(pid);
+		} catch {
+			// it has ended
+		}
+	});
+	return pid;
+};
+const lease = (s: ReturnType<typeof setUp>, pid: number, boot_id = bootId()) =>
+	writeJson(s.dir.owner, { pid, boot_id, session_id: "s-old", beat: new Date().toISOString() });
+/** A pi that notes whether `pid` still runs when it starts. */
+const noting = (s: ReturnType<typeof setUp>, pid: number) => {
+	const calls = JSON.stringify(s.calls);
+	s.stubs({ pi: `#!/bin/bash\nkill -0 ${pid} 2> /dev/null && echo alive >> ${calls} || echo gone >> ${calls}\n` });
+};
+
+test("a second start in the same block runs pi with the same session and records the new pid", (t) => {
+	const s = setUp(t, { mux: "rex" });
+	assert.equal(s.start().status, 0);
+	const first = readJson<StepProcess>(s.files.process)!;
+	assert.equal(s.start().status, 0); // its first shell has ended
+	const second = readJson<StepProcess>(s.files.process)!;
+	assert.notEqual(second.pid, first.pid);
+	assert.deepEqual([first.handle, second.handle, second.session_id], ["block:b", "block:b", "s-1"]);
+	assert.deepEqual(s.pi().map(({ args }) => args.slice(0, 2)), [["--session-id", "s-1"], ["--session-id", "s-1"]]);
+});
+
+test("pi starts only when the process in the lease has ended", (t) => {
+	const s = setUp(t);
+	const pid = sleeper(t, 2);
+	lease(s, pid);
+	noting(s, pid);
+	const before = Date.now();
+	const { status, stdout } = s.start();
+	assert.deepEqual([status, s.lines(), stdout], [0, ["gone"], `Process ${pid} drove this run and is still ending. Waiting for it, 30 s at most.\n`]);
+	assert.ok(Date.now() - before >= 1000);
+});
+
+test("pi starts after the limit when the process in the lease does not end", (t) => {
+	const s = setUp(t);
+	lease(s, process.pid);
+	noting(s, process.pid);
+	const before = Date.now();
+	assert.equal(s.start({}, { hold_s: 2 }).status, 0);
+	const took = Date.now() - before;
+	assert.deepEqual(s.lines(), ["alive"]);
+	assert.ok(took >= 900 && took < 10_000, `took ${took} ms`); // bash counts whole seconds: between 1 and 2
+});
+
+for (const [what, make] of [
+	["is missing", () => {}],
+	["names a dead process", (s) => lease(s, deadPid()!)],
+	["is of an earlier boot", (s) => lease(s, process.pid, "earlier")],
+	["is empty", (s) => fs.writeFileSync(s.dir.owner, "")],
+	["is no JSON", (s) => fs.writeFileSync(s.dir.owner, "{")],
+	["is a folder", (s) => fs.mkdirSync(s.dir.owner)],
+] as [string, (s: ReturnType<typeof setUp>) => void][])
+	test(`pi starts at once when the lease ${what}`, (t) => {
+		const s = setUp(t);
+		make(s);
+		const before = Date.now();
+		assert.deepEqual(s.start(), { status: 0, stdout: "" }); // a wait would last 30 s, and `start` gives up after 20
+		assert.deepEqual([s.lines().length, s.stderr()], [1, ""]);
+		assert.ok(Date.now() - before < 10_000);
+	});
+
 test("the tab gets our environment and no status variables", (t) => {
 	const folder = `run 'd' "$q"`;
 	const s = setUp(t, { folder, trust: false });
@@ -203,8 +279,6 @@ function liveShell(t: T): number {
 	t.after(() => void shell.kill());
 	return shell.pid!;
 }
-
-const deadPid = () => spawnSync("true").pid;
 
 /** The orchestrator's record and lease, as a tab of an earlier call left them. */
 function leftBy(s: ReturnType<typeof setUp>, owner: number, shell: number): void {

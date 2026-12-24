@@ -22,7 +22,8 @@ export function orchestratorFile(
 	run: RunInfo,
 	dir: RunDir,
 	launch: OrchestratorLaunch,
-	{ PATH = process.env.PATH ?? "", first_pause_s = 5, check_s = 300 }: { PATH?: string; first_pause_s?: number; check_s?: number } = {},
+	// hold_s: whole seconds, which is what bash counts.
+	{ PATH = process.env.PATH ?? "", first_pause_s = 5, check_s = 300, hold_s = 30 }: { PATH?: string; first_pause_s?: number; check_s?: number; hold_s?: number } = {},
 ): string {
 	const q = shellQuote;
 	const files = dir.orchestrator;
@@ -55,6 +56,15 @@ watch() {
     kill -9 "$p"; return
   done
 }
+# After a restart of Rex the pi that drove this run can still be ending. It gives the lease back last, and a pi
+# that starts before that never drives the run.
+driver() { cat ${owner} 2> /dev/null | tr -d ' \\n' | sed -n 's/.*"pid":\\([0-9]*\\),"boot_id":"'"$boot"'".*/\\1/p'; }
+held=$(driver)
+if [ -n "$held" ] && kill -0 "$held" 2> /dev/null; then
+  echo "Process $held drove this run and is still ending. Waiting for it, ${hold_s} s at most."
+  SECONDS=0
+  while [ "$(driver)" = "$held" ] && kill -0 "$held" 2> /dev/null && [ "$SECONDS" -lt ${hold_s} ]; do sleep 0.2; done
+fi
 pause=${first_pause_s}
 while :; do
   begun=$(date +%s)
