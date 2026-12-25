@@ -41,7 +41,10 @@ export function orchestratorFile(
 ${launchHeader(run.mux, launch.session_id, files, PATH)}
 unset PI_HIDE_STATUS PI_PROGRAM_STATUS
 ${exportLines(launch.env)}
-old=$(sed -n 's/.*"pid":\\([0-9]*\\),"boot_id":"'"$boot"'".*/\\1/p' ${record} 2> /dev/null)
+# The pid that a record of this boot names. "pid" has to stand directly before "boot_id", as \`record\` above writes
+# them and \`beat\` in io/lease.ts, in one line or in several.
+pid_in() { cat "$1" 2> /dev/null | tr -d ' \\n' | sed -n 's/.*"pid":\\([0-9]*\\),"boot_id":"'"$boot"'".*/\\1/p'; }
+old=$(pid_in ${record})
 [ -n "$old" ] && kill -0 "$old" 2> /dev/null && { echo 'Another tab drives this run.'; exit 0; }
 record null
 cd ${q(run.main_checkout)} || exit 1
@@ -57,13 +60,12 @@ watch() {
   done
 }
 # After a restart of Rex the pi that drove this run can still be ending. It gives the lease back last, and a pi
-# that starts before that never drives the run.
-driver() { cat ${owner} 2> /dev/null | tr -d ' \\n' | sed -n 's/.*"pid":\\([0-9]*\\),"boot_id":"'"$boot"'".*/\\1/p'; }
-held=$(driver)
+# that starts before that never drives the run. Whether the process with that pid is that pi is not asked.
+held=$(pid_in ${owner})
 if [ -n "$held" ] && kill -0 "$held" 2> /dev/null; then
-  echo "Process $held drove this run and is still ending. Waiting for it, ${hold_s} s at most."
+  echo "Process $held is named as the one that drives this run. Waiting for it to end, ${hold_s} s at most."
   SECONDS=0
-  while [ "$(driver)" = "$held" ] && kill -0 "$held" 2> /dev/null && [ "$SECONDS" -lt ${hold_s} ]; do sleep 0.2; done
+  while [ "$(pid_in ${owner})" = "$held" ] && kill -0 "$held" 2> /dev/null && [ "$SECONDS" -lt ${hold_s} ]; do sleep 0.2; done
 fi
 pause=${first_pause_s}
 while :; do

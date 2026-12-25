@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { defaultRun } from "../../worktree/fill.ts";
 import { readJson, runDir, writeAtomic, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
-import { bootId } from "../io/lease.ts";
+import { bootId, takeLease } from "../io/lease.ts";
 import { type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
 import { openOrchestrator, type OrchestratorLaunch, orchestratorFile, REX_TAB } from "../io/orchestrator.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
@@ -153,6 +153,10 @@ test("a second tab of the same run does nothing", (t) => {
 	assert.equal(s.lines().length, 0);
 	assert.deepEqual(readJson(s.files.process), record);
 
+	// As `openOrchestrator` writes it back when no tab opened.
+	writeJson(s.files.process, record);
+	assert.equal(s.start().stdout, "Another tab drives this run.\n");
+
 	// The same pid before a reboot is another process.
 	writeAtomic(s.files.process, `${JSON.stringify({ ...record, boot_id: "earlier" })}\n`);
 	s.start();
@@ -206,18 +210,22 @@ test("pi starts only when the process in the lease has ended", (t) => {
 	noting(s, pid);
 	const before = Date.now();
 	const { status, stdout } = s.start();
-	assert.deepEqual([status, s.lines(), stdout], [0, ["gone"], `Process ${pid} drove this run and is still ending. Waiting for it, 30 s at most.\n`]);
+	assert.deepEqual([status, s.lines(), stdout], [0, ["gone"], `Process ${pid} is named as the one that drives this run. Waiting for it to end, 30 s at most.\n`]);
 	assert.ok(Date.now() - before >= 1000);
 });
 
-test("pi starts after the limit when the process in the lease does not end", (t) => {
+test("pi starts after the limit when the process in the lease does not end", async (t) => {
 	const s = setUp(t);
-	lease(s, process.pid);
+	// The lease as a pi takes it: the launch file reads the file that `takeLease` writes.
+	const taken = await takeLease(s.dir.owner, "s-old", () => {}, { settle_ms: 0 });
+	assert.ok("lease" in taken);
+	t.after(() => taken.lease.release());
 	noting(s, process.pid);
 	const before = Date.now();
-	assert.equal(s.start({}, { hold_s: 2 }).status, 0);
+	const { status, stdout } = s.start({}, { hold_s: 2 });
 	const took = Date.now() - before;
-	assert.deepEqual(s.lines(), ["alive"]);
+	assert.deepEqual([status, s.lines()], [0, ["alive"]]);
+	assert.equal(stdout, `Process ${process.pid} is named as the one that drives this run. Waiting for it to end, 2 s at most.\n`);
 	assert.ok(took >= 900 && took < 10_000, `took ${took} ms`); // bash counts whole seconds: between 1 and 2
 });
 
