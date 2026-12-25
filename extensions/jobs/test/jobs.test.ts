@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { formatResult, JobTable } from "../jobs.ts";
+import { formatResult, JobTable, membersLeft } from "../jobs.ts";
 import type { JobResult } from "../jobs.ts";
 
 function makeTable(): { table: JobTable; dir: string } {
@@ -202,6 +203,39 @@ test("stop of an ended job gives its result unchanged", async () => {
 	const ended = await table.wait(id, 20000);
 	assert.deepEqual(await table.stop(id), ended);
 	assert.ok(ended.state === "exited" && ended.code === 0);
+});
+
+/** A job whose leader has ended and whose member sleeps on; returns the member's pid. */
+async function leftBehind(table: JobTable, dir: string, name: string): Promise<{ id: string; member: number; ended: JobResult }> {
+	const pidFile = path.join(dir, `${name}.pid`);
+	const { id } = table.start(`sleep 611 & echo $! > ${pidFile}`, dir); // 611: no other test sleeps that long, see Step 2
+	const ended = await table.wait(id, 20000);
+	return { id, member: Number(fs.readFileSync(pidFile, "utf8").trim()), ended };
+}
+
+test("stop ends the members of a job whose leader has ended, and gives its result unchanged", async () => {
+	const { table, dir } = makeTable();
+	const { id, member, ended } = await leftBehind(table, dir, "a");
+	assert.equal(ended.state, "exited");
+	assert.doesNotThrow(() => process.kill(member, 0));
+	assert.deepEqual(await table.stop(id), ended);
+	assert.throws(() => process.kill(member, 0));
+});
+
+test("stopAll ends the members that an ended job left", async () => {
+	const { table, dir } = makeTable();
+	const { member } = await leftBehind(table, dir, "b");
+	await table.stopAll();
+	assert.throws(() => process.kill(member, 0));
+});
+
+test("a live process with the leader's id is another program, and its group is not the job's", async () => {
+	const other = spawn("sleep", ["611"], { detached: true, stdio: "ignore" }); // leads a group of its own
+	try {
+		assert.equal(membersLeft(other.pid!), false);
+	} finally {
+		process.kill(-other.pid!, "SIGKILL");
+	}
 });
 
 test("stopAll ends running jobs and leaves an ended one unchanged", async () => {

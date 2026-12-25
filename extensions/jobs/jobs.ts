@@ -68,6 +68,23 @@ function groupIsAlive(pid: number | undefined): boolean {
 	}
 }
 
+function hasProcess(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+/**
+ * Only members of the group are left: its leader has ended, and no process has the leader's id. A live process
+ * with that id is another program, which got the id after the group was gone.
+ */
+export function membersLeft(pid: number): boolean {
+	return !hasProcess(pid) && groupIsAlive(pid);
+}
+
 /** Ends a process group, also one whose leader has ended: SIGTERM, then SIGKILL for what outlives the grace period. */
 export async function endGroup(pid: number, graceMs = 2000): Promise<void> {
 	for (const signal of ["SIGTERM", "SIGKILL"] as const) {
@@ -144,13 +161,12 @@ export class JobTable {
 
 	async stop(id: string): Promise<JobResult> {
 		const job = this.lookup(id);
-		if (!job.ended && job.pid !== undefined) await endGroup(job.pid, this.graceMs);
+		if (job.pid !== undefined && (!job.ended || membersLeft(job.pid))) await endGroup(job.pid, this.graceMs);
 		return job.endedPromise;
 	}
 
 	async stopAll(): Promise<void> {
-		const running = [...this.jobs.entries()].filter(([, job]) => !job.ended);
-		await Promise.all(running.map(([id]) => this.stop(id)));
+		await Promise.all([...this.jobs.keys()].map((id) => this.stop(id)));
 	}
 
 	private lookup(id: string): Job {
