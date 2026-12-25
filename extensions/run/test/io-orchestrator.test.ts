@@ -75,13 +75,21 @@ test("a crash opens the same session again, and quitting Pi ends the loop", (t) 
 test("after the run has ended a crash is not repeated", (t) => {
 	const ended = setUp(t, { codes: [1] });
 	writeJson(ended.dir.state, { ...ended.run, ended: "2026-01-02T00:00:00Z" });
-	assert.equal(ended.start().status, 0);
+	assert.equal(ended.start().status, 1);
 	assert.equal(ended.lines().length, 1);
 
 	const under_way = setUp(t, { codes: [1] });
 	writeJson(under_way.dir.state, { ...under_way.run, plans: [{ steps: [{ ended: "x" }] }] });
 	under_way.start();
 	assert.equal(under_way.lines().length, 2);
+});
+
+test("after the run has ended, pi's exit code is preserved for rex-tab.sh", (t) => {
+	for (const code of [0, 1, 143]) {
+		const s = setUp(t, { codes: [code] });
+		writeJson(s.dir.state, { ...s.run, ended: "2026-01-02T00:00:00Z" });
+		assert.deepEqual([s.start().status, s.lines().length], [code, 1], `code ${code}`);
+	}
 });
 
 test("the pauses grow up to 30 minutes", (t) => {

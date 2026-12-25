@@ -83,6 +83,7 @@ while :; do
   sleep "$pause"
   pause=$((pause * 3 > 1800 ? 1800 : pause * 3))
 done
+exit "$code"
 `;
 }
 
