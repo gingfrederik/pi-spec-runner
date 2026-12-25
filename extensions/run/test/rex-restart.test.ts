@@ -14,14 +14,7 @@ import { readJson, runDir, writeJson } from "../io/dir.ts";
 import { closeStep, launchStep, shellOf, type StepProcess } from "../io/launch.ts";
 import { multiplexer } from "../io/mux.ts";
 import { openOrchestrator, REX_TAB } from "../io/orchestrator.ts";
-import { aRun } from "./repo.ts";
-
-async function until(what: string, ok: () => boolean | Promise<boolean>, limit_ms = 20_000): Promise<void> {
-	for (const end = Date.now() + limit_ms; !(await ok()); ) {
-		if (Date.now() >= end) throw new Error(`never happened: ${what}`);
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
-}
+import { aRun, until } from "./repo.ts";
 
 const skip = process.env.SPEC_RUNNER_TEST_OWN_REX !== "1" && "set SPEC_RUNNER_TEST_OWN_REX=1";
 test("real Rex, on a server of the test's own: after a restart the orchestrator's tab runs again, a step's tab is a shell that the engine closes, and a launch file that returned stays away", { skip, timeout: 120_000 }, async (t) => {
@@ -50,7 +43,7 @@ test("real Rex, on a server of the test's own: after a restart the orchestrator'
 		fs.closeSync(out);
 		server = started;
 		started.on("error", () => void (server = null)); // there is no rex: the wait below says so
-		await until("the test's Rex server answers", async () => (await run("rex", ["ls", "--json"], {}).catch(() => ({ code: 1 }))).code === 0);
+		await until(async () => (await run("rex", ["ls", "--json"], {}).catch(() => ({ code: 1 }))).code === 0, "the test's Rex server answers");
 	};
 	const stop = async () => {
 		const running = server!;
@@ -111,16 +104,16 @@ test("real Rex, on a server of the test's own: after a restart the orchestrator'
 	const step = { step: "p1-plan", session_id: "s-step", cwd: main, lane: 0, contract: "c", prompt: "go", env: {} };
 	const stepTab = await launchStep(state, rd, step, { mux, agent_dir: path.join(dir, "agent"), PATH });
 	const files = rd.step("p1-plan");
-	await until("the first starts", () => [piStarts(orchestrator), piStarts(stepTab), atOnce.starts(), later.starts()].every((noted) => noted.length === 1));
+	await until(() => [piStarts(orchestrator), piStarts(stepTab), atOnce.starts(), later.starts()].every((noted) => noted.length === 1), "the first starts");
 	const first = readJson<StepProcess>(rd.orchestrator.process)!;
 	assert.equal(first.handle, orchestrator);
-	await until("Rex has the command of the orchestrator's tab", async () => (await records(orchestrator)).length > 0);
+	await until(async () => (await records(orchestrator)).length > 0, "Rex has the command of the orchestrator's tab");
 	assert.deepEqual((await records(orchestrator)).map(({ trusted, command }) => ({ trusted, command })), [{ trusted: true, command: [REX_TAB, rd.orchestrator.launch] }]);
 	assert.deepEqual(await records(stepTab), []);
 
 	await stop();
 	await start();
-	await until("the second starts", () => [piStarts(orchestrator), atOnce.starts(), later.starts()].every((noted) => noted.length === 2));
+	await until(() => [piStarts(orchestrator), atOnce.starts(), later.starts()].every((noted) => noted.length === 2), "the second starts");
 	// The orchestrator's tab: the same block, the same session, a new shell, and no token for pi.
 	const second = readJson<StepProcess>(rd.orchestrator.process)!;
 	assert.deepEqual([second.handle, second.session_id], [orchestrator, first.session_id]);
@@ -131,16 +124,16 @@ test("real Rex, on a server of the test's own: after a restart the orchestrator'
 	assert.deepEqual([piStarts(stepTab).length, shellOf(files), await mux.alive(stepTab)], [1, null, true]);
 	const typed = path.join(dir, "typed");
 	await mux.send(stepTab, `echo shell > ${shellQuote(typed)}`);
-	await until("the shell of the step's tab reads what is typed", () => fs.existsSync(typed));
+	await until(() => fs.existsSync(typed), "the shell of the step's tab reads what is typed");
 	await closeStep(files, mux);
 	assert.equal(await mux.alive(stepTab), false);
 	// The two launch files have returned: Rex has forgotten their commands.
-	await until("no record of the two that returned", async () => (await records(tabs.atOnce)).length + (await records(tabs.later)).length === 0);
+	await until(async () => (await records(tabs.atOnce)).length + (await records(tabs.later)).length === 0, "no record of the two that returned");
 	assert.equal((await records(orchestrator)).length, 1);
 
 	await stop();
 	await start();
-	await until("the third start of the orchestrator's pi", () => piStarts(orchestrator).length === 3);
+	await until(() => piStarts(orchestrator).length === 3, "the third start of the orchestrator's pi");
 	await new Promise((resolve) => setTimeout(resolve, 3000)); // after the first restart all three started within one second
 	assert.deepEqual([atOnce.starts().length, later.starts().length], [2, 2]);
 	assert.deepEqual([await mux.alive(tabs.atOnce), await mux.alive(tabs.later)], [true, true]); // they stay, as shells

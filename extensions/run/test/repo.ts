@@ -40,6 +40,14 @@ export function endRex(label: string): void {
 	if (Array.isArray(windows) && !windows.length) rex("kill", own.session_id);
 }
 
+/** Waits until `ok` holds, and looks every 10 ms. Throws after `limit_ms`. */
+export async function until(ok: () => boolean | Promise<boolean>, what: string, limit_ms = 20_000): Promise<void> {
+	for (const end = Date.now() + limit_ms; !(await ok()); ) {
+		if (Date.now() > end) throw new Error(`never happened: ${what}`);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+}
+
 export function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" }).toString().trim();
 }

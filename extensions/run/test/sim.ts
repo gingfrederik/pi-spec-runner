@@ -18,7 +18,7 @@ import type { Multiplexer, Mux } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
 import { ask } from "../step/wait.ts";
 import { draft, finishAll } from "./host.ts";
-import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, write } from "./repo.ts";
+import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, until, write } from "./repo.ts";
 
 /** What a fake step does. A report's fields; "silent": it never reports; "gone": its pi ends without a report. */
 export type Play = Partial<StepReport> | "silent" | "gone";
@@ -349,10 +349,3 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 /** After all microtasks, in which a work begins, and before any I/O, which could already end it. */
 const begun = () => new Promise<void>((resolve) => queueMicrotask(() => process.nextTick(resolve)));
 const filesIn = (folder: string) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
-
-export async function until(ok: () => boolean, what: string, limit_ms = 20_000): Promise<void> {
-	for (const end = Date.now() + limit_ms; !ok(); ) {
-		if (Date.now() > end) throw new Error(`never happened: ${what}`);
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-}

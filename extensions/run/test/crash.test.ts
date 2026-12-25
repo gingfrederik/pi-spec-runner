@@ -5,7 +5,8 @@ import { outcome } from "../core/outcome.ts";
 import { stepOf } from "../core/plans.ts";
 import { type RunName, runInThread } from "./crash-run.ts";
 import { draft } from "./host.ts";
-import { simulate, type Simulated, until } from "./sim.ts";
+import { until } from "./repo.ts";
+import { simulate, type Simulated } from "./sim.ts";
 
 /** Runs it with a stop after the event `n`, which has to be the one that the run without a stop has there. */
 async function stopAfter(name: RunName, n: number, events: string[], x: Pick<Simulated, "then"> = {}) {

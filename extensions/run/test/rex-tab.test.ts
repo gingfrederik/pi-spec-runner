@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { shellQuote } from "../../worktree/rewrite.ts";
-import { makeTmp, type T, write } from "./repo.ts";
+import { makeTmp, type T, until, write } from "./repo.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "../../..");
 const SCRIPT = path.join(ROOT, "extensions/run/bin/rex-tab.sh");
@@ -70,13 +70,6 @@ function aLaunch(t: T, body: string, folder = "run") {
 
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 
-async function until(what: string, ok: () => boolean, limit_ms = 5000): Promise<void> {
-	for (const end = Date.now() + limit_ms; !ok(); ) {
-		if (Date.now() >= end) throw new Error(`never happened: ${what}`);
-		await new Promise((resolve) => setTimeout(resolve, 20));
-	}
-}
-
 function runs(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
@@ -90,7 +83,7 @@ function runs(pid: number): boolean {
 async function looping(t: T) {
 	const { tmp, launch, noted } = aLaunch(t, "while :; do sleep 0.1; done");
 	const ended = inTerminal([SCRIPT, launch], { env: WITH, cwd: tmp });
-	await until("the launch file runs", () => noted().length > 0);
+	await until(() => noted().length > 0, "the launch file runs", 5000);
 	const [launchPid, scriptPid] = noted().map(Number);
 	return { ended, launchPid, scriptPid };
 }
@@ -169,7 +162,7 @@ for (const signal of ["SIGHUP", "SIGTERM"] as const)
 	test(`${signal} to the script itself ends it at once, with no clear=1`, { skip }, async (t) => {
 		const { ended, launchPid, scriptPid } = await looping(t);
 		process.kill(scriptPid, signal);
-		await until("the script has ended", () => !runs(scriptPid), 2000);
+		await until(() => !runs(scriptPid), "the script has ended", 2000);
 		// Under util-linux script the launch file lives on, and holds the terminal.
 		try {
 			process.kill(launchPid, "SIGKILL");

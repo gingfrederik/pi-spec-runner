@@ -14,8 +14,8 @@ import { bootId, isAlive } from "../io/lease.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { blockers, draft } from "./host.ts";
-import { aDraft, commit, git, makeTmp, type T, write } from "./repo.ts";
-import { atEnd, isOpen, Sim, simRun, until } from "./sim.ts";
+import { aDraft, commit, git, makeTmp, type T, until, write } from "./repo.ts";
+import { atEnd, isOpen, Sim, simRun } from "./sim.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const TICK = 30;

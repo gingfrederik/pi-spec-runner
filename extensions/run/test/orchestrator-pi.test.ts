@@ -10,8 +10,8 @@ import { readJson, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { closeStep, type StepProcess } from "../io/launch.ts";
 import { bootId, isAlive, type Owner } from "../io/lease.ts";
 import { FAUX_FLAGS, type Look, muxOf, type Orchestrator, runOrchestrator, runStep, type Say, skip } from "./pi.ts";
-import { aDraft, makeStep, makeTmp, ownTmux, SPEC, type T, write } from "./repo.ts";
-import { aCheck, until } from "./sim.ts";
+import { aDraft, makeStep, makeTmp, ownTmux, SPEC, type T, until, write } from "./repo.ts";
+import { aCheck } from "./sim.ts";
 
 const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish"];
 const OWN = [...DECIDING, "run_note", "run_status", "run_rule", "run_feedback", "run_integrate"];

@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
 import { currentMux, type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
-import { endRex, makeTmp, ownTmux, type T } from "./repo.ts";
+import { endRex, makeTmp, ownTmux, type T, until } from "./repo.ts";
 
 /** out: a string, or an object sent as JSON; dies: the runner rejects. */
 type Reply = { code?: number; out?: unknown; dies?: true };
@@ -169,14 +169,6 @@ test("an unknown handle calls nothing", async () => {
 	assert.deepEqual(calls, []);
 });
 
-async function until(what: string, ok: () => Promise<boolean>): Promise<void> {
-	for (let i = 0; i < 50; i++) {
-		if (await ok()) return;
-		await new Promise((resolve) => setTimeout(resolve, 100));
-	}
-	assert.fail(`not within 5 s: ${what}`);
-}
-
 /** Opens, types into and closes real windows of a session made for the test. `gone`: that session does not exist. */
 async function useReal(t: T, mux: Multiplexer, kind: Mux, session: string, gone: () => Promise<boolean>): Promise<void> {
 	const dir = makeTmp(t);
@@ -187,17 +179,17 @@ async function useReal(t: T, mux: Multiplexer, kind: Mux, session: string, gone:
 		assert.equal(new Set(handles).size, 3);
 		for (const text of ["-it's (b);", "a\\;"]) {
 			await mux.send(handles[0], text);
-			await until(`${text} arrives`, async () => (await mux.tail(handles[0])).includes(text));
+			await until(async () => (await mux.tail(handles[0])).includes(text), `${text} arrives`, 5000);
 		}
 		await mux.close(handles[0]);
-		await until("the window is gone", async () => !(await mux.alive(handles[0])));
+		await until(async () => !(await mux.alive(handles[0])), "the window is gone", 5000);
 		assert.equal(await mux.alive(handles[1]), true);
 		if (kind === "rex") endRex(session);
 		assert.equal(await gone(), false);
 	} finally {
 		for (const handle of handles) await mux.close(handle);
 	}
-	await until("the windows are gone", async () => !(await Promise.all(handles.map(mux.alive))).includes(true));
+	await until(async () => !(await Promise.all(handles.map(mux.alive))).includes(true), "the windows are gone", 5000);
 	if (kind === "rex") endRex(session);
 	assert.equal(await gone(), true);
 }
