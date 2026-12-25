@@ -47,8 +47,46 @@ ${exportLines(launch.env)}
 # The pid that a record of this boot names. "pid" has to stand directly before "boot_id", as \`record\` above writes
 # them and \`beat\` in io/lease.ts, in one line or in several.
 pid_in() { cat "$1" 2> /dev/null | tr -d ' \\n' | sed -n 's/.*"pid":\\([0-9]*\\),"boot_id":"'"$boot"'".*/\\1/p'; }
+handle_in() { cat "$1" 2> /dev/null | tr -d ' \\n' | sed -n 's/.*"handle":"\\([^"]*\\)".*/\\1/p'; }
+etime_s() {
+  local t d=0 h=0 m=0 s=0
+  t=$(ps -o etime= -p "$1" 2> /dev/null | tr -d ' \\t\\r\\n') || return 1
+  case $t in ""|*[!:0-9-]*) return 1 ;; esac
+  case $t in *-*) d=\${t%%-*}; t=\${t#*-} ;; esac
+  case $t in *:*:*) h=\${t%%:*}; t=\${t#*:} ;; esac
+  case $t in [0-9]*:[0-9]*) ;; *) return 1 ;; esac
+  m=\${t%%:*}; s=\${t#*:}
+  echo $((10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s))
+}
+mtime_s() { stat -f %m "$1" 2> /dev/null || stat -c %Y "$1" 2> /dev/null; }
+same_shell() {
+  kill -0 "$1" 2> /dev/null || return 1
+  local e m now
+  e=$(etime_s "$1") && m=$(mtime_s "$2") && now=$(date +%s) || { kill -0 "$1" 2> /dev/null; return; }
+  [ $((now - e - m)) -le 5 ]
+}
+is_ancestor() {
+  local p=$$ pp
+  while [ -n "$p" ] && [ "$p" -gt 1 ]; do
+    [ "$p" = "$1" ] && return 0
+    pp=$(ps -o ppid= -p "$p" 2> /dev/null | tr -d ' \\t\\r\\n') || return 1
+    [ -n "$pp" ] && [ "$pp" != "$p" ] || return 1
+    p=$pp
+  done
+  return 1
+}
 old=$(pid_in ${record})
-[ -n "$old" ] && kill -0 "$old" 2> /dev/null && { echo 'Another tab drives this run.'; exit 0; }
+if [ -n "$old" ] && same_shell "$old" ${record}; then
+  case $handle in
+    block:*)
+      if [ "$(handle_in ${record})" = "$handle" ] && ! is_ancestor "$old"; then
+        SECONDS=0
+        while same_shell "$old" ${record} && [ "$SECONDS" -lt ${hold_s} ]; do sleep 0.2; done
+      fi
+      ;;
+  esac
+  same_shell "$old" ${record} && { echo 'Another tab drives this run.'; exit 0; }
+fi
 record null
 cd ${q(run.main_checkout)} || exit 1
 rm -f ${stuck}

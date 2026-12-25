@@ -239,6 +239,39 @@ test("a second start in the same block runs pi with the same session and records
 	assert.deepEqual(s.pi().map(({ args }) => args.slice(0, 2)), [["--session-id", "s-1"], ["--session-id", "s-1"]]);
 });
 
+test("a reused pid in an old process.json does not stop the tab from starting", (t) => {
+	const s = setUp(t, { mux: "rex" });
+	const pid = sleeper(t, 30);
+	const record = { pid, boot_id: bootId(), session_id: "s-1", handle: "block:old", exit_code: null };
+	writeJson(s.files.process, record);
+	const earlier = new Date(Date.now() - 3600_000);
+	fs.utimesSync(s.files.process, earlier, earlier);
+	assert.deepEqual(s.start(), { status: 0, stdout: "" });
+	assert.equal(s.lines().length, 1);
+	assert.notEqual(readJson<StepProcess>(s.files.process)!.pid, pid);
+});
+
+test("on a Rex restart in the same block, launch.sh waits for the previous shell to finish exiting, but a nested call still exits at once", (t) => {
+	const s = setUp(t, { mux: "rex" });
+	const pid = sleeper(t, 2);
+	writeJson(s.files.process, { pid, boot_id: bootId(), session_id: "s-1", handle: "block:b", exit_code: null });
+	noting(s, pid);
+	const before = Date.now();
+	const { status, stdout } = s.start({}, { hold_s: 5 });
+	assert.deepEqual([status, s.lines(), stdout], [0, ["gone"], ""]);
+	assert.ok(Date.now() - before >= 1000);
+
+	// Nested invocation inside the same Rex block must not deadlock waiting for its own ancestor.
+	fs.rmSync(s.calls, { force: true });
+	fs.rmSync(s.files.process, { force: true });
+	const [calls, launch] = [s.calls, s.files.launch].map((file) => JSON.stringify(file));
+	s.stubs({ pi: `#!/bin/bash\necho x >> ${calls}\n[ -n "$SECOND" ] || SECOND=1 /bin/bash ${launch}\n` });
+	const nestedBefore = Date.now();
+	assert.match(s.start({}, { hold_s: 5 }).stdout, /Another tab drives this run\./);
+	assert.equal(s.lines().length, 1);
+	assert.ok(Date.now() - nestedBefore < 3000);
+});
+
 test("pi starts only when the process in the lease has ended", (t) => {
 	const s = setUp(t);
 	const pid = sleeper(t, 2);
