@@ -180,7 +180,10 @@ function ctrlC(scriptPid: number): () => void {
 	return () => process.kill(-group, "SIGINT");
 }
 
-test("Ctrl-C ends the launch file, and the script clears and exits with 130", { skip }, async (t) => {
+/** For the tests that wait for Ctrl-C to end the launch file: when it ends nothing, node would wait without end. */
+const limited = { skip, timeout: 20_000 };
+
+test("Ctrl-C ends the launch file, and the script clears and exits with 130", limited, async (t) => {
 	const { ended, scriptPid } = await looping(t);
 	ctrlC(scriptPid)();
 	const { code, reports } = await ended;
@@ -188,7 +191,7 @@ test("Ctrl-C ends the launch file, and the script clears and exits with 130", { 
 	assert.equal(fieldsOf(reports[1]).clear, "1");
 });
 
-test("more Ctrl-C while the script clears leave the clear=1 whole", { skip }, async (t) => {
+test("more Ctrl-C while the script clears leave the clear=1 whole", limited, async (t) => {
 	const { ended, scriptPid } = await looping(t);
 	const press = ctrlC(scriptPid);
 	press();
