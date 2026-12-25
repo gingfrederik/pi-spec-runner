@@ -261,7 +261,9 @@ conversation, and closes their old tabs, which Rex restores as empty shells.
   back after you quit Pi in it, or pressed Ctrl-C while it waited to start Pi again.
 - **When it does not go on.** The tab says "Another tab drives this run." or "Process N drives this run. Use its
   tab.": another program had the old shell's process id, or the old Pi took more than 30 seconds to end.
-  `/skill:spec-runner <spec>` opens the run as before.
+  `/skill:spec-runner <spec>` opens the run as before. A tab also waits when a startup file of your shell asks
+  something before its first prompt, as oh-my-zsh does when an update is due: Rex starts the tab's command from
+  your login shell, after its startup files.
 
 ## Updating
 
