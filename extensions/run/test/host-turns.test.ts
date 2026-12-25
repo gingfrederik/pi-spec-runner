@@ -10,8 +10,8 @@ import { type HostOptions, type Model, RunHost } from "../host/host.ts";
 import { loadState, writeJson } from "../io/dir.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { draft as planDraft, stopAt } from "./host.ts";
-import { aDraft, type T } from "./repo.ts";
-import { atEnd, Sim, SimModel, simRun, until } from "./sim.ts";
+import { aDraft, type T, until } from "./repo.ts";
+import { atEnd, Sim, SimModel, simRun } from "./sim.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const TICK = 20;

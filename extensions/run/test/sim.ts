@@ -14,11 +14,11 @@ import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJs
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
-import type { Multiplexer } from "../io/mux.ts";
+import type { Multiplexer, Mux } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
 import { ask } from "../step/wait.ts";
 import { draft, finishAll } from "./host.ts";
-import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, write } from "./repo.ts";
+import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, until, write } from "./repo.ts";
 
 /** What a fake step does. A report's fields; "silent": it never reports; "gone": its pi ends without a report. */
 export type Play = Partial<StepReport> | "silent" | "gone";
@@ -42,6 +42,8 @@ export function atEnd(t: T, fn: () => unknown): void {
 
 export class Sim implements Multiplexer {
 	readonly dir: RunDir;
+	/** "rex": the handles are block ids. */
+	kind: Mux = "tmux";
 	opened: string[] = []; // the steps in the order in which their windows opened
 	windows = new Map<string, Window>(); // the open ones, by handle
 	play: (step: string, time: number, sim: Sim) => Play | Promise<Play> = () => ({}); // time: 1 for its first window
@@ -65,7 +67,7 @@ export class Sim implements Multiplexer {
 	}
 
 	async open(_mux: string, _session: string, step: string, cwd: string): Promise<string> {
-		const handle = `@${this.opened.push(step)}`;
+		const handle = `${this.kind === "rex" ? "block:" : "@"}${this.opened.push(step)}`;
 		const time = this.opened.filter((name) => name === step).length;
 		const shell = spawn("sleep", ["600"], { stdio: "ignore" });
 		const window: Window = { step, shell, play: undefined };
@@ -152,6 +154,18 @@ export class Sim implements Multiplexer {
 		const ended = once(shell, "exit");
 		shell.kill("SIGKILL");
 		await ended;
+	}
+
+	/** As after a restart of Rex: every window is still there, its shell has ended, and nothing plays in it. */
+	async restart(): Promise<void> {
+		const ended = [...this.windows.values()].map(({ shell, play }) => {
+			clearTimeout(play);
+			if (shell.exitCode !== null || shell.signalCode !== null) return null;
+			const exit = once(shell, "exit");
+			shell.kill("SIGKILL");
+			return exit;
+		});
+		await Promise.all(ended);
 	}
 
 	async send(): Promise<void> {}
@@ -335,10 +349,3 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 /** After all microtasks, in which a work begins, and before any I/O, which could already end it. */
 const begun = () => new Promise<void>((resolve) => queueMicrotask(() => process.nextTick(resolve)));
 const filesIn = (folder: string) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
-
-export async function until(ok: () => boolean, what: string, limit_ms = 20_000): Promise<void> {
-	for (const end = Date.now() + limit_ms; !ok(); ) {
-		if (Date.now() > end) throw new Error(`never happened: ${what}`);
-		await new Promise((resolve) => setTimeout(resolve, 10));
-	}
-}

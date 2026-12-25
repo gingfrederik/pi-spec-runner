@@ -7,7 +7,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { orchestratorText } from "../host/ask.ts";
 import { stepLaunch } from "../host/prompts.ts";
-import { runDir } from "../io/dir.ts";
+import { runDir, runsRoot } from "../io/dir.ts";
+import { REX_TAB } from "../io/orchestrator.ts";
 import { draft, Host } from "./host.ts";
 import { aRun, git, makeTmp, type T } from "./repo.ts";
 
@@ -91,6 +92,18 @@ test("the README names every tool that the owner's word can start, and both kind
 	const example = /```markdown\n([\s\S]*?)```/.exec(readme)?.[1] ?? "";
 	assert.match(example, /`npm test`/);
 	assert.match(example, /`\/skill:[a-z-]+`/);
+});
+
+test("the README's section Rex restarts has the rule with the script's place and the folder of all runs", () => {
+	const section = /\n## Rex restarts\n([\s\S]*?)\n## /.exec(read("README.md"))?.[1] ?? "";
+	const rule = /```lua\n([\s\S]*?)```/.exec(section)?.[1] ?? "";
+	assert.match(rule, /^rex\.set\("resume\.trust\.spec_runner", \{$/m);
+	const [, script] = /home \.\. "\/\.pi\/agent\/git\/github\.com\/gingfrederik\/pi-spec-runner\/([^"]+)",/.exec(rule) ?? [];
+	assert.equal(path.join(ROOT, script ?? ""), REX_TAB);
+	assert.ok(rule.includes(`rex.match.under(home .. "${runsRoot("/.pi/agent")}"),`));
+	for (const said of ["`start_run`", "`rex config check`", "`rex config reload`", "Rex 1.0.1", "`orchestrator/launch.sh`", "`/new`", "`/fork`"])
+		assert.ok(section.includes(said), said);
+	assert.match(read("README.md"), /In Rex with the rule of \[Rex restarts\]\(#rex-restarts\)/);
 });
 
 test("the toy's check fails once, then passes when the word is in `docs/usage.md`", async (t) => {

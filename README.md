@@ -219,11 +219,51 @@ in different places and do not end at a stop point.
   most; then the step counts as failed. An outage or a usage limit of the model is waited out,
   for up to 8 days.
 - A crash of the orchestrator's Pi: its tab starts it again, with the same session.
-- After a reboot, or when tmux or Rex ended, the run waits on disk. Run `/skill:spec-runner <spec>`
-  again: it reopens the orchestrator, which goes on where the run was.
+- After a reboot, or when tmux or Rex ended, the run waits on disk. In Rex with the rule of [Rex restarts](#rex-restarts)
+  it goes on by itself once Rex runs again; a restart uses one of a running step's two reopenings. Otherwise run
+  `/skill:spec-runner <spec>` again: it reopens the orchestrator, which goes on where the run was.
 - Quitting Pi in the orchestrator's tab stops the driving, and so does leaving its session with `/new` or
   `/fork`; Pi then says so. The same command goes on, in another tab while that one is open. `/resume` of the
   session does too.
+
+## Rex restarts
+
+With this rule in your Rex configuration, a run in Rex goes on by itself after an update of Rex, a restart of
+its server, or a reboot once Rex runs again:
+
+```lua
+-- pi-spec-runner: after a restart, start the orchestrator's tab of a run again
+local home = os.getenv("HOME")
+rex.set("resume.trust.spec_runner", {
+  command = {
+    home .. "/.pi/agent/git/github.com/gingfrederik/pi-spec-runner/extensions/run/bin/rex-tab.sh",
+    rex.match.under(home .. "/.pi/agent/state/spec-runner"),
+  },
+})
+```
+
+The orchestrator's tab starts its session again in the same tab, with the same session, contract, model, flags
+and environment. The run then opens the sessions of the steps that were running again, each with its
+conversation, and closes their old tabs, which Rex restores as empty shells.
+
+- **What does not happen.** A step's tab does not start again by itself: only the run reopens a step, and a
+  restart uses one of a running step's two reopenings. tmux has nothing like this. The package does not write
+  the rule and does not check that it is there.
+- **The paths.** They are those of a default install; `start_run` prints the two for this computer.
+  `rex config check` checks the file, and `rex config reload` puts the rule in force for tabs that are already
+  open. Tested with Rex 1.0.1.
+- **What the rule trusts.** This one script, with one argument, a path below the folder of the runs. Every
+  program in a Rex tab can register such a command for its own tab, and the script then runs the file
+  `orchestrator/launch.sh` that the path names. So the rule trusts whoever can write below the folder of the runs.
+- **Which tabs come back.** Every orchestrator's tab whose Pi ran when Rex went away. That includes the tab of a
+  run that has ended, which stays open for what you type next, and the tab in which you left the orchestrator's
+  session with `/new` or `/fork`: in both, Pi starts with the orchestrator's session again. A tab does not come
+  back after you quit Pi in it, or pressed Ctrl-C while it waited to start Pi again.
+- **When it does not go on.** The tab says "Another tab drives this run." or "Process N drives this run. Use its
+  tab.": another program had the old shell's process id, or the old Pi took more than 30 seconds to end.
+  `/skill:spec-runner <spec>` opens the run as before. A tab also waits when a startup file of your shell asks
+  something before its first prompt, as oh-my-zsh does when an update is due: Rex starts the tab's command from
+  your login shell, after its startup files.
 
 ## Updating
 

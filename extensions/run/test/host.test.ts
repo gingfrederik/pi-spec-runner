@@ -14,8 +14,8 @@ import { bootId, isAlive } from "../io/lease.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { blockers, draft } from "./host.ts";
-import { aDraft, commit, git, makeTmp, type T, write } from "./repo.ts";
-import { atEnd, isOpen, Sim, simRun, until } from "./sim.ts";
+import { aDraft, commit, git, makeTmp, type T, until, write } from "./repo.ts";
+import { atEnd, isOpen, Sim, simRun } from "./sim.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN;
 const TICK = 30;
@@ -270,6 +270,80 @@ test("a window that does not close when its pi has ended holds up nothing", asyn
 	assert.deepEqual([s.host.state.warnings.length, s.shown], [1, s.host.state.warnings]);
 	assert.match(s.shown[0], /p1-plan.*@1 stays open/);
 	s.sim.close = close;
+});
+
+/**
+ * Rex restarts after each open of `step`, before the host has the handle: it sees that window only as a restored one.
+ * closes: the handles that `close` got. stuck: the windows of `step` do not close. close: the real one.
+ */
+function restarting(s: ReturnType<typeof setUp>, step: string, before = () => {}) {
+	const [open, close] = [s.sim.open.bind(s.sim), s.sim.close.bind(s.sim)];
+	const made = { closes: [] as string[], stuck: false, close };
+	s.sim.open = async (...args) => {
+		const handle = await open(...args);
+		if (args[2] !== step) return handle;
+		before();
+		await s.sim.restart();
+		return handle;
+	};
+	s.sim.close = async (handle) => {
+		made.closes.push(handle);
+		if (made.stuck && s.sim.windows.get(handle)?.step === step) throw new Error(`window ${handle} stays open`);
+		await close(handle);
+	};
+	return made;
+}
+
+// When plan 1 ends the run goes on and opens other windows: these tests name the step's own.
+test("a Rex tab that came back as a shell is closed before its step is opened again, and when the step is given up", async (t) => {
+	const s = setUp(t);
+	s.sim.kind = "rex";
+	const { closes } = restarting(s, "p1-plan");
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	assert.deepEqual(closes.slice(0, 3), ["block:1", "block:2", "block:3"]);
+	assert.deepEqual([s.openings("p1-plan"), isOpen(s.sim, "p1-plan"), s.report("p1-plan")!.status], [3, false, "failed"]);
+});
+
+test("a Rex tab that came back as a shell is closed when its step's report is taken", async (t) => {
+	const s = setUp(t);
+	s.sim.kind = "rex";
+	const { closes } = restarting(s, "p1-execute", () => s.say("p1-execute"));
+	s.host.start();
+	await until(() => s.sim.opened.includes("p1-review1"), "the step after it");
+	assert.ok(closes.includes("block:2"), `closed: ${closes}`);
+	assert.deepEqual([isOpen(s.sim, "p1-execute"), s.step("p1-execute")!.reopened], [false, 0]);
+});
+
+test("a Rex tab that cannot be closed stops none of this: the reopening and the giving up", async (t) => {
+	const s = setUp(t);
+	s.sim.kind = "rex";
+	const made = restarting(s, "p1-plan");
+	made.stuck = true;
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	assert.deepEqual([s.openings("p1-plan"), s.host.state.warnings], [3, []]);
+	s.sim.close = made.close;
+});
+
+test("a Rex tab that cannot be closed stops none of this: the report", async (t) => {
+	const s = setUp(t);
+	s.sim.kind = "rex";
+	const made = restarting(s, "p1-execute", () => s.say("p1-execute"));
+	made.stuck = true;
+	s.host.start();
+	await until(() => s.sim.opened.includes("p1-review1"), "the step after it");
+	assert.deepEqual([s.step("p1-execute")!.reopened, s.host.state.warnings], [0, []]);
+	s.sim.close = made.close;
+});
+
+test("a tmux window whose shell has ended is left alone when its step is opened again", async (t) => {
+	const s = setUp(t);
+	const { closes } = restarting(s, "p1-plan");
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	const own = ["@1", "@2", "@3"];
+	assert.deepEqual([own.filter((handle) => closes.includes(handle)), own.filter((handle) => s.sim.windows.has(handle))], [[], own]);
 });
 
 test("a step whose window does not open is failed the second time", async (t) => {

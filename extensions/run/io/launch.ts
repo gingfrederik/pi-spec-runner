@@ -20,7 +20,8 @@ export type StepLaunch = {
 };
 /**
  * `process.json`, written by the launch file. `handle` is its window while the shell runs (`shellOf`);
- * afterwards a tmux id can be another window. The shell lives a moment longer than a window that is
+ * afterwards a tmux id can be another window. A Rex block id is given only once, so its tab can be closed
+ * also after the shell has ended (`closeRestored`). The shell lives a moment longer than a window that is
  * closed, so only the multiplexer knows whether it is open. pi itself runs while `exit_code` is null.
  */
 export type StepProcess = Proc & { session_id: string; handle: string; exit_code: number | null };
@@ -127,6 +128,7 @@ export async function launchStep(
 		if (old.session_id === launch.session_id && old.exit_code === null) return old.handle;
 		await mux.close(old.handle);
 	}
+	if (!old) await closeRestored(files, mux); // before the record goes: nothing else names the tab
 	fs.rmSync(files.process, { force: true });
 	writeAtomic(files.contract, launch.contract);
 	writeAtomic(files.launch, text);
@@ -157,10 +159,42 @@ export async function sessionRuns(files: StepDir, mux: Multiplexer): Promise<boo
 	return record !== null && record.exit_code === null && (await mux.alive(record.handle));
 }
 
-/** Closes the step's window and returns when its pi is gone; ends that pi by its id after `wait_ms`. */
+/**
+ * Closes the step's window, as `closeRunning`. When the shell of its record has ended, it closes the tab
+ * that Rex restored for the step.
+ */
 export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
 	const record = shellOf(files);
-	if (!record) return; // a tmux id can be another window by now
+	if (record) await closeShell(record, mux, wait_ms);
+	else await closeRestored(files, mux);
+}
+
+/**
+ * After a restart Rex has a step's tab still, as an empty shell with the block id of the record. That tab is
+ * the run's, whatever runs in it by now, and it is closed. Never rejects: a tab that stays open keeps no step
+ * from being opened and no report from being taken.
+ */
+async function closeRestored(files: StepDir, mux: Multiplexer): Promise<void> {
+	const handle = readIntact<StepProcess>(files.process)?.handle;
+	// Not a tmux id, and not the empty handle of a record that was written where REX_BLOCK was not set.
+	if (typeof handle !== "string" || !handle.startsWith("block:")) return;
+	try {
+		if (await mux.alive(handle)) await mux.close(handle);
+	} catch {
+		// it stays open, as a shell
+	}
+}
+
+/**
+ * Closes the window of a shell that runs and returns when its pi is gone; ends that pi by its id after `wait_ms`.
+ * For the orchestrator's tab, too: its old tab stays once its shell has ended, because the owner may work in it.
+ */
+export async function closeRunning(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
+	const record = shellOf(files);
+	if (record) await closeShell(record, mux, wait_ms); // not without it: a tmux id can be another window by now
+}
+
+async function closeShell(record: StepProcess, mux: Multiplexer, wait_ms: number): Promise<void> {
 	const children = await childrenOf(record.pid); // asked now: without its shell a process has another parent
 	await mux.close(record.handle);
 	const limit = Date.now() + wait_ms;

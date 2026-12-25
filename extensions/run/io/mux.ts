@@ -6,8 +6,8 @@ import type { RunInfo } from "../core/state.ts";
 export type Mux = RunInfo["mux"];
 /** A handle is a tmux window id (`@12`) or a Rex block id (`block:<uuid>`), and tells which of the two it is. */
 export type Multiplexer = {
-	/** Runs `file` in a new window and returns the window's handle. */
-	open(mux: Mux, session: string, step: string, cwd: string, file: string): Promise<string>;
+	/** Runs `command`, a program and its arguments, in a new window and returns the window's handle. */
+	open(mux: Mux, session: string, step: string, cwd: string, ...command: [string, ...string[]]): Promise<string>;
 	alive(handle: string): Promise<boolean>;
 	/** "" when it cannot be read. */
 	tail(handle: string): Promise<string>;
@@ -60,12 +60,12 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 	};
 
 	// A new session starts with the step as its only window: an idle first one would keep it alive after the run.
-	const openNow: Multiplexer["open"] = async (mux, session, step, cwd, file) => {
+	const openNow: Multiplexer["open"] = async (mux, session, step, cwd, ...command) => {
 		let handle: string | undefined;
 		if (mux === "tmux") {
 			const target = tmuxTarget(session);
 			const print = ["-d", "-P", "-F", "#{window_id}"];
-			const what = ["-c", cwd, shellQuote(file)]; // tmux gives its last argument to a shell
+			const what = ["-c", cwd, command.map(shellQuote).join(" ")]; // tmux gives its last argument to a shell
 			const exists = (await call("tmux", "has-session", "-t", target)).code === 0;
 			handle = (exists
 				? await output("tmux", "new-window", ...print, "-t", target, ...what)
@@ -73,8 +73,8 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 		} else {
 			const id = await rexSession(session);
 			handle = id
-				? JSON.parse(await output("rex", "window", "new", "-s", id, step, "-c", cwd, "--focus=false", "--json", "--", file)).block_ids?.[0]
-				: JSON.parse(await output("rex", "new", session, "-c", cwd, "--window", step, "--json", "--", file)).initial_windows?.[0]?.block_ids?.[0];
+				? JSON.parse(await output("rex", "window", "new", "-s", id, step, "-c", cwd, "--focus=false", "--json", "--", ...command)).block_ids?.[0]
+				: JSON.parse(await output("rex", "new", session, "-c", cwd, "--window", step, "--json", "--", ...command)).initial_windows?.[0]?.block_ids?.[0];
 		}
 		if (!handle) throw new Error(`${mux} opened no window for ${step} in session ${session}`);
 		return handle;

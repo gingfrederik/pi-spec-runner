@@ -12,6 +12,8 @@ import { bootId, isAlive } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
+/** Of a process that has just ended. Taken where a record is written: seconds later another program can have it. */
+const deadPid = () => spawnSync("true").pid!;
 const template = "Step `{{STEP}}`. {{ROLE}}\nAsk {{ORCHESTRATOR}}, {{ORCHESTRATOR}}.\n";
 const values = { STEP: "p1-plan", ROLE: "a/b & c \\1 $& $x `y` {{STEP}} 's' \"q\"", ORCHESTRATOR: "demo-orchestrator" };
 
@@ -81,6 +83,12 @@ test("a step's session gets its arguments and environment byte for byte", async 
 	assert.deepEqual(Object.fromEntries(Object.keys(expected).map((key) => [key, env[key]])), expected);
 });
 
+test("a step in Rex gets its launch file alone", async (t) => {
+	const s = setUp(t, { mux: "rex" });
+	await launchStep(s.run, s.dir, s.launch, s.tools);
+	assert.deepEqual(s.calls, [["open", "rex", "demo", "p1-plan", s.launch.cwd, s.files.launch]]);
+});
+
 test("the session is trusted only when the owner's was, and the repo can replace PATH", async (t) => {
 	const s = setUp(t, { trust: false });
 	const PATH = `${s.tools.PATH}:/own`;
@@ -137,6 +145,11 @@ test("nothing opens without the worktree or for a lane the run does not have", a
 /** Makes the record three days old, so that the process with its id is a younger one, another program. */
 const makeOld = (file: string) => fs.utimesSync(file, new Date(), new Date(Date.now() - 3 * 86_400_000));
 const open3 = (): StepProcess => ({ pid: process.pid, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
+/** The record of a tab that Rex restored: the tab is there, and the shell that wrote the record has ended. */
+const restored = (x: Partial<StepProcess> = {}): StepProcess => ({ ...open3(), pid: deadPid(), handle: "block:3", ...x });
+const stays = async (handle: string) => {
+	throw new Error(`window ${handle} stays open`);
+};
 
 for (const [name, change, does, handle, gone] of [
 	["the same session runs already", {}, [], "@3"],
@@ -144,11 +157,13 @@ for (const [name, change, does, handle, gone] of [
 	["its pi has exited", { exit_code: 1 }, ["close @3", "open"], "@7"],
 	["another session of the step is open", { session_id: "s-0" }, ["close @3", "open"], "@7"],
 	["the window is from an earlier boot", { boot_id: "earlier" }, ["open"], "@7"],
-] as [string, Partial<StepProcess>, string[], string, string?][])
+	["its Rex tab came back as a shell", restored, ["close block:3", "open"], "@7"],
+	["its Rex tab is gone", restored, ["open"], "@7", "block:3"],
+] as [string, Partial<StepProcess> | (() => StepProcess), string[], string, string?][])
 	test(`launching again: ${name}`, async (t) => {
 		const s = setUp(t);
 		if (gone) s.gone.push(gone);
-		writeJson(s.files.process, { ...open3(), ...change });
+		writeJson(s.files.process, typeof change === "function" ? change() : { ...open3(), ...change });
 		assert.equal(await launchStep(s.run, s.dir, s.launch, s.tools), handle);
 		assert.deepEqual(s.calls.map(([what, arg]) => (what === "close" ? `close ${arg}` : what)), does);
 	});
@@ -223,6 +238,52 @@ test("closeStep closes nothing without a live record", async (t) => {
 	writeJson(s.files.process, { ...open3(), boot_id: "earlier" });
 	await closeStep(s.files, s.tools.mux);
 	assert.deepEqual(s.calls, []);
+});
+
+test("closeStep closes a Rex tab whose shell has ended", async (t) => {
+	const s = setUp(t);
+	for (const [record, old] of [[restored(), false], [restored({ boot_id: "earlier" }), false], [restored({ pid: process.pid }), true]] as const) {
+		writeJson(s.files.process, record);
+		if (old) makeOld(s.files.process); // another program has the shell's id
+		await closeStep(s.files, s.tools.mux);
+		assert.deepEqual(s.calls.splice(0), [["close", "block:3"]]);
+	}
+});
+
+test("closeStep leaves a Rex tab alone that Rex no longer has", async (t) => {
+	const s = setUp(t);
+	writeJson(s.files.process, restored());
+	s.gone.push("block:3");
+	await closeStep(s.files, s.tools.mux);
+	assert.deepEqual(s.calls, []);
+});
+
+test("closeStep goes on when a Rex tab does not close", async (t) => {
+	const s = setUp(t);
+	writeJson(s.files.process, restored());
+	await closeStep(s.files, { ...s.tools.mux, close: stays });
+});
+
+test("closeStep leaves a tmux window whose shell has ended alone", async (t) => {
+	const s = setUp(t);
+	writeJson(s.files.process, restored({ handle: "@3" }));
+	await closeStep(s.files, s.tools.mux);
+	assert.deepEqual(s.calls, []);
+});
+
+test("a record without a block id closes nothing", async (t) => {
+	const s = setUp(t);
+	writeJson(s.files.process, restored({ handle: "" })); // written where REX_BLOCK was not set
+	await closeStep(s.files, s.tools.mux);
+	assert.deepEqual(s.calls, []);
+	assert.equal(await launchStep(s.run, s.dir, s.launch, s.tools), "@7");
+	assert.deepEqual(s.calls.map(([what]) => what), ["open"]);
+});
+
+test("launchStep opens the step when its Rex tab does not close", async (t) => {
+	const s = setUp(t);
+	writeJson(s.files.process, restored());
+	assert.equal(await launchStep(s.run, s.dir, s.launch, { ...s.tools, mux: { ...s.tools.mux, close: stays } }), "@7");
 });
 
 test("closeStep leaves another program alone that has the shell's id by now", async (t) => {

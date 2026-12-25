@@ -9,8 +9,8 @@ import { stepOf } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import type { CheckRun, Delivery, PromptCheck, Step } from "../core/state.ts";
 import { blockers, draft } from "./host.ts";
-import { commit, git } from "./repo.ts";
-import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated, until } from "./sim.ts";
+import { commit, git, until } from "./repo.ts";
+import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated } from "./sim.ts";
 
 /** Only plan 1 needs it, and each round at the end. */
 const look = (at: PromptCheck["at"]): PromptCheck => ({ name: "look", source: "AGENTS.md", at, paths: ["p1-*"], prompt: "/skill:look" });

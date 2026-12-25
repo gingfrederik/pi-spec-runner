@@ -10,8 +10,7 @@ import { runDir } from "../io/dir.ts";
 import { mergePlan, openIntegration, openPlan, removePlan } from "../io/git.ts";
 import { beforeMerge, cleanUp, mergeMain, syncMain } from "../io/integrate.ts";
 import { doWork, type RepoWork, type WorkContext } from "../io/work.ts";
-import { aRun, commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
-import { until } from "./sim.ts";
+import { aRun, commit, git, makeRepo, makeTmp, type T, undone, until, write } from "./repo.ts";
 
 const anOrder = (d: number): Delivery => ({ d, moved: null, conflict: null, steps: [], checks: null, result: null });
 

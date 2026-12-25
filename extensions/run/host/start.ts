@@ -4,12 +4,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
 import { newRun, type RunState } from "../core/state.ts";
-import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
+import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, runsRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
 import { mainBranch, openIntegration } from "../io/git.ts";
 import { shellOf } from "../io/launch.ts";
 import { holds, type Owner } from "../io/lease.ts";
 import { type Multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
-import { openOrchestrator } from "../io/orchestrator.ts";
+import { openOrchestrator, REX_TAB } from "../io/orchestrator.ts";
 import { roleEnv } from "../role.ts";
 import { orchestratorText } from "./ask.ts";
 import { bullets } from "./prompts.ts";
@@ -59,7 +59,7 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 	await openTab(run, dir, caller).catch((e: Error) => {
 		throw new Error(`The run ${slug} is prepared, but its tab did not open: ${e.message}\nCall start_run again to open it.`);
 	});
-	return [`Run \`${slug}\` has started.`, ...whereIs(run, dir), "", "Handed over:", ...handedOver(run, references)].join("\n");
+	return [`Run \`${slug}\` has started.`, ...whereIs(run, dir, caller.agent_dir), "", "Handed over:", ...handedOver(run, references)].join("\n");
 }
 
 function mainCheckout(cwd: string): string {
@@ -196,15 +196,19 @@ async function showRun(run: RunState, spec: string, hand: HandOver, dir: RunDir,
 	const { how } = await openTab(run, dir, caller);
 	return [
 		`The run \`${run.slug}\` exists; its tab was ${how === "shown" ? "shown" : "reopened"}.`,
-		...whereIs(run, dir),
+		...whereIs(run, dir, caller.agent_dir),
 		...(run.ended ? [`It has ended. Its report: ${dir.report}`] : []),
 		...(hand.notes.length || hand.references.length ? ["The notes and references of this call were not taken."] : []),
 	].join("\n");
 }
 
-function whereIs({ mux, slug }: RunState, dir: RunDir): string[] {
+function whereIs({ mux, slug }: RunState, dir: RunDir, agent_dir: string): string[] {
 	const tab = mux === "tmux" ? `\`tmux attach -t '${tmuxTarget(slug)}'\`` : `Rex session \`${slug}\`, tab \`orchestrator\``;
-	return [`Watch it: ${tab}`, `Run directory: ${dir.root}`];
+	const where = [`Watch it: ${tab}`, `Run directory: ${dir.root}`];
+	if (mux === "tmux") return where;
+	// The rule is the owner's to write, and its two paths differ from computer to computer. Nobody checks that it is there.
+	const rule = `your Rex configuration trusts \`${REX_TAB}\` for paths under \`${runsRoot(agent_dir)}\``;
+	return [...where, `Rex restarts: the run goes on by itself when ${rule}. The rule is in the README, under "Rex restarts".`];
 }
 
 /** `references`: the files themselves; the run names its copies of them. */

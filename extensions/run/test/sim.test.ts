@@ -10,8 +10,8 @@ import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
 import { blockers, draft, stopAt } from "./host.ts";
-import { commit, git, write } from "./repo.ts";
-import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated, until } from "./sim.ts";
+import { commit, git, until, write } from "./repo.ts";
+import { aCheck, isOpen, LONG_MS, type Sim, simulate, type Simulated } from "./sim.ts";
 
 const STOP = "Stop and report when the price is over 200 dollars.";
 type Ended = Awaited<ReturnType<typeof simulate>>;
