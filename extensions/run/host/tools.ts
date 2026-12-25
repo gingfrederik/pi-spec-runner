@@ -10,6 +10,7 @@ import { loadState, readIntact, type RunDir, runDir } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
 import { holds, type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
+import { leftFile } from "../io/orchestrator.ts";
 import { textResult } from "../step/tools.ts";
 import { orderedText, statusText } from "./ask.ts";
 import { RunHost } from "./host.ts";
@@ -32,6 +33,7 @@ const driven = globalThis as { [LAST]?: string };
 /** For a session without a role: the owner may have left the orchestrator's with /new or /fork, and pi goes on, so nothing drives the run. */
 export function tellLeft(ctx: ExtensionContext): void {
 	const dir = driven[LAST] ? runDir(driven[LAST]) : null;
+	if (dir && fs.existsSync(dir.orchestrator.root)) fs.writeFileSync(leftFile(dir), "");
 	const run = dir && loadState(dir);
 	if (!run || run.ended) return;
 	const driver = readIntact<Owner>(dir.owner);
@@ -87,6 +89,7 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 		unmark();
 		return ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
 	}
+	fs.rmSync(leftFile(dir), { force: true });
 
 	/** The launch file opens the session again after an error. Nothing that hangs here may keep this pi from its end. */
 	const endPi = () => {

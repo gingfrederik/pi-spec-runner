@@ -18,17 +18,20 @@ export type OrchestratorLaunch = { session_id: string; contract: string; env: Re
  */
 export const REX_TAB = fileURLToPath(new URL("../bin/rex-tab.sh", import.meta.url));
 
+/** Marker written when the owner intentionally leaves the orchestrator session (e.g. /new, /fork) so the watchdog does not kill it. */
+export const leftFile = (dir: RunDir): string => path.join(dir.orchestrator.root, "left");
+
 export function orchestratorFile(
 	run: RunInfo,
 	dir: RunDir,
 	launch: OrchestratorLaunch,
-	// hold_s: whole seconds, which is what bash counts.
-	{ PATH = process.env.PATH ?? "", first_pause_s = 5, check_s = 300, hold_s = 30 }: { PATH?: string; first_pause_s?: number; check_s?: number; hold_s?: number } = {},
+	// hold_s, stale_s: whole seconds, which is what bash counts.
+	{ PATH = process.env.PATH ?? "", first_pause_s = 5, check_s = 300, hold_s = 30, stale_s = 600 }: { PATH?: string; first_pause_s?: number; check_s?: number; hold_s?: number; stale_s?: number } = {},
 ): string {
 	const q = shellQuote;
 	const files = dir.orchestrator;
 	const [record, state, owner] = [files.process, dir.state, dir.owner].map(q);
-	const [pid, stuck] = ["pi.pid", "stuck"].map((name) => q(path.join(files.root, name)));
+	const [pid, stuck, left] = ["pi.pid", "stuck", "left"].map((name) => q(path.join(files.root, name)));
 	const pi = [
 		"--session-id", launch.session_id, "--model", run.model, "--thinking", run.thinking,
 		run.trust ? "--approve" : "--no-approve", // so no tab waits at pi's trust prompt
@@ -50,7 +53,13 @@ record null
 cd ${q(run.main_checkout)} || exit 1
 rm -f ${stuck}
 over() { grep -q '^  "ended": "' ${state}; } # the top level of writeJson
-stale() { [ -n "$(find ${owner} -mmin +10 2> /dev/null)" ]; } # every beat writes the file
+stale() {
+  if [ -e ${owner} ]; then
+    [ -n "$(find ${owner} -mmin +10 2> /dev/null)" ] # every beat writes the file
+  else
+    [ -e ${state} ] && [ ! -e ${left} ] && [ $(($(date +%s) - begun)) -ge ${stale_s} ]
+  fi
+}
 watch() {
   while sleep ${check_s}; do
     stale && sleep ${check_s} && stale || continue
@@ -69,6 +78,7 @@ if [ -n "$held" ] && kill -0 "$held" 2> /dev/null; then
 fi
 pause=${first_pause_s}
 while :; do
+  rm -f ${left}
   begun=$(date +%s)
   watch & watcher=$!
   /bin/sh -c 'echo $$ > "$0"; exec "$@"' ${pid} pi ${pi.map(q).join(" ")}

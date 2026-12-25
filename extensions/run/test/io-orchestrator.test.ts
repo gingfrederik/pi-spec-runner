@@ -8,7 +8,7 @@ import { readJson, runDir, writeAtomic, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId, takeLease } from "../io/lease.ts";
 import { type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
-import { openOrchestrator, type OrchestratorLaunch, orchestratorFile, REX_TAB } from "../io/orchestrator.ts";
+import { leftFile, openOrchestrator, type OrchestratorLaunch, orchestratorFile, REX_TAB } from "../io/orchestrator.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
 const OLD = "200001010000"; // for `touch -t`
@@ -49,7 +49,7 @@ process.exit(${JSON.stringify(codes)}[before] ?? 0);
 		pi: () => lines().map((line) => JSON.parse(line) as Call),
 		/** What the last start wrote to stderr. */
 		stderr: () => said,
-		start(env: Record<string, string> = {}, change: Partial<typeof at> & { hold_s?: number } = {}) {
+		start(env: Record<string, string> = {}, change: Partial<typeof at> & { hold_s?: number; stale_s?: number } = {}) {
 			writeAtomic(files.launch, orchestratorFile(run, dir, launch, { ...at, ...change }));
 			const given = { PATH: "/usr/bin:/bin", TMUX_PANE: "%1", REX_BLOCK: "block:b", ...env };
 			const { status, stdout, stderr } = spawnSync("/bin/bash", [files.launch], { env: given, timeout: 20_000 });
@@ -151,6 +151,34 @@ test("no lease file is not stuck", (t) => {
 	s.stubs({ pi: `#!/bin/bash\necho x >> ${JSON.stringify(s.calls)}\nsleep 0.25\n` });
 	assert.deepEqual(s.start(), { status: 0, stdout: "" }); // no line about a pi that ended and starts again
 	assert.equal(s.lines().length, 1);
+});
+
+test("a pi that hangs before writing owner.json is restarted after stale_s", (t) => {
+	const s = setUp(t);
+	const calls = JSON.stringify(s.calls);
+	s.stubs({
+		pi: `#!/bin/bash
+echo $$ >> ${calls}
+if [ "$(wc -l < ${calls})" -eq 1 ]; then exec sleep 60; fi
+`,
+	});
+	const { status, stdout } = s.start({}, { check_s: 0.2, stale_s: 2 });
+	assert.deepEqual([status, stdout], [0, "[pi ended with 1 and starts again in 0 s]\n"]);
+	const pids = s.lines().map(Number);
+	assert.equal(pids.length, 2);
+	assert.throws(() => process.kill(pids[0], 0), { code: "ESRCH" });
+});
+
+test("missing owner.json is not stale when the owner left the session or run.json is gone", (t) => {
+	for (const [what, setupPi] of [
+		["owner left via /new", (s: ReturnType<typeof setUp>) => `touch ${JSON.stringify(leftFile(s.dir))}`],
+		["run.json was removed", (s: ReturnType<typeof setUp>) => `rm -f ${JSON.stringify(s.dir.state)}`],
+	] as const) {
+		const s = setUp(t);
+		s.stubs({ pi: `#!/bin/bash\necho x >> ${JSON.stringify(s.calls)}\n${setupPi(s)}\nsleep 2.8\n` });
+		assert.deepEqual(s.start({}, { check_s: 0.2, stale_s: 2 }), { status: 0, stdout: "" }, what);
+		assert.equal(s.lines().length, 1, what);
+	}
 });
 
 test("a second tab of the same run does nothing", (t) => {

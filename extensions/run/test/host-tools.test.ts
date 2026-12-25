@@ -5,6 +5,7 @@ import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { runDir, saveState, writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
+import { leftFile } from "../io/orchestrator.ts";
 import { aRun, makeTmp, write } from "./repo.ts";
 
 const PEERS = new Set(["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]);
@@ -84,4 +85,24 @@ test("session_shutdown does not reject when takeLease rejects, and tellLeft hand
 	const { ctx: leftCtx, notifications } = fakePi();
 	assert.doesNotThrow(() => tellLeft(leftCtx));
 	assert.match(notifications[0] ?? "", /Nobody drives the run/);
+});
+
+test("tellLeft writes leftFile even after the run has ended, and startOrchestrator removes it", async (t) => {
+	const dir = runDir(makeTmp(t));
+	fs.mkdirSync(dir.orchestrator.root, { recursive: true });
+	saveState(dir, { ...aRun(makeTmp(t)), ended: "2026-01-02T00:00:00Z" });
+	const LAST = Symbol.for("pi-spec-runner.last-run");
+	const prev = (globalThis as Record<symbol, unknown>)[LAST];
+	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
+	(globalThis as Record<symbol, unknown>)[LAST] = dir.root;
+
+	const { ctx, notifications } = fakePi();
+	tellLeft(ctx);
+	assert.equal(fs.existsSync(leftFile(dir)), true);
+	assert.deepEqual(notifications, []);
+
+	const { pi, ctx: resumeCtx, shutdown } = fakePi();
+	t.after(() => shutdown());
+	await startOrchestrator(pi, { run: dir.root }, resumeCtx);
+	assert.equal(fs.existsSync(leftFile(dir)), false);
 });
