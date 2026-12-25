@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
 import type { RunState, Time } from "../core/state.ts";
-import { readJson, runDir, runsRoot, writeJson } from "./dir.ts";
+import { readIntact, readJson, runDir, runsRoot, writeJson } from "./dir.ts";
 
 export type Proc = { pid: number; boot_id: string };
 export type Owner = Proc & { session_id: string; beat: Time };
@@ -74,18 +74,18 @@ export async function takeLease(
 	// pid directly before boot_id: the orchestrator's launch file reads the two with sed (`pid_in` in orchestrator.ts).
 	const beat = () => writeJson(file, { pid: process.pid, boot_id: bootId(), session_id, beat: new Date().toISOString() });
 
-	const holder = readJson<Owner>(file);
+	const holder = readIntact<Owner>(file);
 	if (holder && !isMine(holder) && holds(holder)) return { held_by: holder };
 	beat();
 	// Two processes can both have found it free. The one that wrote last is in the file.
 	await new Promise((resolve) => setTimeout(resolve, settle_ms));
-	const winner = readJson<Owner>(file);
+	const winner = readIntact<Owner>(file);
 	if (winner && !isMine(winner)) return { held_by: winner };
 
 	const timer = setInterval(() => {
 		let taker: Owner | null = null;
 		try {
-			const owner = readJson<Owner>(file);
+			const owner = readIntact<Owner>(file);
 			if (!owner || isMine(owner)) return beat();
 			taker = owner;
 		} catch {
@@ -99,7 +99,7 @@ export async function takeLease(
 		lease: {
 			release() {
 				clearInterval(timer);
-				const owner = readJson<Owner>(file);
+				const owner = readIntact<Owner>(file);
 				if (owner && isMine(owner)) fs.rmSync(file, { force: true });
 			},
 		},
@@ -110,7 +110,7 @@ export async function takeLease(
 export async function otherRunActive(agent_dir: string, own_root: string, run: Runner = defaultRun): Promise<boolean> {
 	const roots = foldersIn(runsRoot(agent_dir)).flatMap(foldersIn);
 	const isActive = (root: string) => {
-		const owner = readJson<Owner>(runDir(root).owner);
+		const owner = readIntact<Owner>(runDir(root).owner);
 		return owner !== null && holds(owner) && !hasEnded(root);
 	};
 	if (roots.some((root) => root !== own_root && isActive(root))) return true;

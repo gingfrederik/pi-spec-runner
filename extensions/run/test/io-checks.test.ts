@@ -382,3 +382,15 @@ test("a baseline command that cannot run at all ends the baseline", async (t) =>
 	const done = await runBaseline([check("lint", "exit 1"), check("test", "no-such-tool-x --all")], place);
 	assert.match("reason" in done ? done.reason : "", /test.*no-such-tool-x --all/s);
 });
+
+test("a corrupt check cache file counts as a miss and is rewritten", async (t) => {
+	const { place, run, ran, count } = setUp(t);
+	const unit = check("test", ran);
+	await run(unit);
+	assert.equal(count(), 1);
+	const [cache] = fs.readdirSync(place.dir.verify).filter((name) => name.endsWith(".json"));
+	fs.writeFileSync(path.join(place.dir.verify, cache), "{bad");
+	const again = await run(unit);
+	assert.deepEqual([again.map((r) => r.ok), count()], [[true], 2]);
+	assert.doesNotThrow(() => JSON.parse(fs.readFileSync(path.join(place.dir.verify, cache), "utf8")));
+});

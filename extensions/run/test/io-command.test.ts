@@ -160,3 +160,12 @@ test("a host that died before its command had an id leaves nothing to end", asyn
 	await endLeftovers(verify, cwd, false);
 	assert.deepEqual(fs.readdirSync(verify), []);
 });
+
+test("a running folder with empty or corrupt running.json is skipped and left alone", async (t) => {
+	const { cwd } = setUp(t);
+	const verify = path.join(cwd, "verify");
+	const half = path.join(verify, "running-half");
+	write(half, { "running.json": "" });
+	await endLeftovers(verify, cwd, true);
+	assert.equal(fs.existsSync(half), true);
+});

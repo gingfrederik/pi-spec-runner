@@ -436,3 +436,12 @@ test("what was handed over is in the text", async (t) => {
 	assert.deepEqual(rex.calls, [["open", "rex", "my-feature", "orchestrator", rex.main, REX_TAB, rex.dir.orchestrator.launch]]);
 	assert.equal((await startRun(rex.hand, rex.caller)).split("\n")[3], line); // the run exists now
 });
+
+test("a truncated owner.json does not block opening an existing run", async (t) => {
+	const s = setUp(t);
+	await startRun(s.hand, s.caller);
+	write(s.dir.root, { "owner.json": "" });
+	s.calls.length = 0;
+	await startRun(s.hand, s.caller);
+	assert.deepEqual(s.calls, [opened(s)]);
+});

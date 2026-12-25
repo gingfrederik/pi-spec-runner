@@ -4,7 +4,7 @@ import path from "node:path";
 import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { Time } from "../core/state.ts";
-import { readJson, writeJson } from "./dir.ts";
+import { readIntact, writeJson } from "./dir.ts";
 import { bootId, isAlive, isThisBoot, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import { type PutBack, putBack } from "./tree.ts";
 
@@ -97,7 +97,7 @@ export async function endLeftovers(folder: string, worktree: string, put_back: b
 	const names = fs.readdirSync(folder).filter((name) => name.startsWith("running-"));
 	const leftovers = names.flatMap((name) => {
 		const own = path.join(folder, name);
-		const left = readJson<Running>(path.join(own, RUNNING));
+		const left = readIntact<Running>(path.join(own, RUNNING));
 		return left && left.worktree === realPath(worktree) && !hostLives(left) ? [{ own, left }] : [];
 	});
 	for (const { own, left } of leftovers) {

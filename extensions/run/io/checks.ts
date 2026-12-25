@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Check, CheckResult, CommandCheck, Time } from "../core/state.ts";
 import { type CommandRun, endLeftovers, runCommand } from "./command.ts";
-import { readJson, type RunDir, writeJson } from "./dir.ts";
+import { readIntact, type RunDir, writeJson } from "./dir.ts";
 import { touches, treeOf } from "./tree.ts";
 
 export type Place = {
@@ -52,7 +52,7 @@ async function runCheck(check: CommandCheck, limit_min: number, place: Place): P
 	const tree = treeOf(worktree);
 	const key = createHash("sha256").update(JSON.stringify([tree, check.command, Object.entries(env).sort()])).digest("hex").slice(0, 32);
 	const file = path.join(dir.verify, `${key}.json`);
-	const stored = tree && !check.fresh ? readJson<Stored>(file) : null;
+	const stored = tree && !check.fresh ? readIntact<Stored>(file) : null;
 	if (stored) return { result: { check: check.name, ok: true, timed_out: false, log: stored.log, limit_min: longer(stored.limit_min) }, run: null };
 
 	const log = path.join(dir.verify, `${key}-${randomUUID().slice(0, 8)}.log`); // a new one each time: two red logs get compared

@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { RunInfo } from "../core/state.ts";
-import { readIntact, readJson, type RunDir, writeAtomic, writeJson } from "./dir.ts";
+import { readIntact, type RunDir, writeAtomic, writeJson } from "./dir.ts";
 import { closeRunning, exportLines, launchHeader, type StepProcess } from "./launch.ts";
 import { holds, type Owner } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
@@ -95,7 +95,7 @@ export async function openOrchestrator(
 	at?: Parameters<typeof orchestratorFile>[3],
 ): Promise<{ handle: string; how: "opened" | "shown" }> {
 	const files = dir.orchestrator;
-	const driver = readJson<Owner>(dir.owner);
+	const driver = readIntact<Owner>(dir.owner);
 	const old = readIntact<StepProcess>(files.process);
 	if (driver && holds(driver)) {
 		if (!old) throw new Error(`process ${driver.pid} drives the run, and its window is not known`);

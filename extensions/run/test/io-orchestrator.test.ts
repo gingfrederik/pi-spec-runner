@@ -384,6 +384,15 @@ test("a record that is no JSON does not keep the tab from opening", async (t) =>
 	assert.deepEqual(calls, [opened(s)]);
 });
 
+test("openOrchestrator opens the tab when owner.json is empty", async (t) => {
+	const s = setUp(t);
+	write(s.dir.root, { "owner.json": "" });
+	const calls: string[][] = [];
+	const mux = { open: async (...a: string[]) => (calls.push(a), "@9") } as unknown as Multiplexer;
+	assert.deepEqual(await openOrchestrator(s.run, s.dir, s.launch, mux, s.at), { handle: "@9", how: "opened" });
+	assert.equal(calls.length, 1);
+});
+
 test("a run whose driver has no known window gets no second one", async (t) => {
 	const s = setUp(t);
 	leftBy(s, process.pid, deadPid());

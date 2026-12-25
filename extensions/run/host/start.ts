@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
 import { newRun, type RunState } from "../core/state.ts";
-import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, runsRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
+import { loadState, readIntact, type RunDir, runDir, runRoot, runsRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
 import { branchRef, git, mainBranch, openIntegration } from "../io/git.ts";
 import { shellOf } from "../io/launch.ts";
 import { holds, type Owner } from "../io/lease.ts";
@@ -102,7 +102,7 @@ function inMain(file: string, main: string): string {
 
 /** Opening the tab closes the old one of a run that nobody drives, and with it a caller that runs in there. */
 function refuseOwnTab(dir: RunDir, slug: string): void {
-	const driver = readJson<Owner>(dir.owner);
+	const driver = readIntact<Owner>(dir.owner);
 	const tab = shellOf(dir.orchestrator);
 	if ((driver && holds(driver)) || !tab || !runsUnder(tab.pid)) return;
 	throw new Error(

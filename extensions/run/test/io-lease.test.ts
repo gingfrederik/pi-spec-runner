@@ -105,3 +105,19 @@ test("another run is active: a live lease, or a watchdog of the old version", as
 	write(other.root, { "run.json": "" });
 	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), true);
 });
+
+test("an empty or corrupt owner.json is treated as missing, while non-JSON I/O errors still throw", async (t) => {
+	const agent = makeTmp(t);
+	const pgrep = async () => ({ code: 1, stdout: "", stderr: "" });
+	const [own, other] = ["/code/app", "/code/service"].map((repo) => runDir(runRoot(agent, repo, "demo")));
+	write(own.root, { "owner.json": "" });
+	write(other.root, { "owner.json": "{bad" });
+	assert.equal(await otherRunActive(agent, own.root, pgrep), false);
+	const got = await takeLease(own.owner, "me", never, quick);
+	assert.ok("lease" in got);
+	write(own.root, { "owner.json": "" });
+	assert.doesNotThrow(() => got.lease.release());
+	const broken = runDir(makeTmp(t));
+	fs.mkdirSync(broken.owner, { recursive: true });
+	await assert.rejects(takeLease(broken.owner, "me", never, quick), { code: "EISDIR" });
+});

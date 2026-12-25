@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import type { Order } from "../core/after.ts";
 import type { Answer } from "../core/protocol.ts";
 import type { Choice } from "../core/state.ts";
-import { loadState, readJson, type RunDir, runDir } from "../io/dir.ts";
+import { loadState, readIntact, type RunDir, runDir } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
 import { holds, type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
@@ -34,7 +34,7 @@ export function tellLeft(ctx: ExtensionContext): void {
 	const dir = driven[LAST] ? runDir(driven[LAST]) : null;
 	const run = dir && loadState(dir);
 	if (!run || run.ended) return;
-	const driver = readJson<Owner>(dir.owner);
+	const driver = readIntact<Owner>(dir.owner);
 	if (driver && holds(driver)) return;
 	const back = `Go back to its session, ${run.slug}-orchestrator, with /resume, or run \`/skill:spec-runner ${run.spec}\` in another tab.`;
 	ctx.ui.notify(`Nobody drives the run ${run.slug} now. ${back}`, "warning");
