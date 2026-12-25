@@ -28,7 +28,7 @@ export function closeRound(s: RunState): void {
 	if (isOvertaken(s, round)) return void Object.assign(round, { closed: true, overtaken: true });
 	if (round.closed || roundWork(s, round)) return;
 	round.closed = true;
-	const red = round.checks ? verdict(s, round.checks).failing : [];
+	const red = round.checks && round.checks.not_done === undefined ? verdict(s, round.checks).failing : [];
 	if ((!round.gaps?.length && !red.length) || !s.gap_plans_left) return;
 	s.gap_plans_left--;
 	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });

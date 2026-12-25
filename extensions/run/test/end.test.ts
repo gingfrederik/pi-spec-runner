@@ -348,3 +348,21 @@ test("a round is closed once", () => {
 	closeRound(s);
 	assert.deepEqual([s.plans.length, s.gap_plans_left], [2, 1]);
 });
+
+test("when verify end could not be done (not_done with red results), no gap plan is spawned for the checks", () => {
+	const h = toAudit({ endChecks: ["load"] });
+	h.work = (w) => {
+		if (w.do === "verify" && w.plan === "end") {
+			h.send({
+				type: "checked",
+				plan: "end",
+				results: [{ check: "load", ok: false, timed_out: false, log: "err.log", limit_min: null }],
+				prompts: [],
+				not_done: "there is no lane 0",
+			});
+		}
+	};
+	assert.deepEqual(h.report("audit1"), ["verify end", ...over]);
+	assert.deepEqual([h.state.plans.length, h.state.audits[0].gap_plan, h.state.gap_plans_left], [1, null, 2]);
+	assert.deepEqual(items(h), ["check: load"]);
+});
