@@ -75,7 +75,7 @@ function taskProblems(state: RunState, { owner_tasks = [], no_tasks = [] }: Extr
 	];
 }
 
-function setupProblems({ checks, lane_env }: Pick<Setup, "lane_env"> & { checks: CheckDraft[] }): string[] {
+function setupProblems({ checks, env, lane_env }: Pick<Setup, "env" | "lane_env"> & { checks: CheckDraft[] }): string[] {
 	const problems: string[] = [];
 	if (new Set(checks.map((c) => c.name)).size < checks.length) problems.push("Check names must be unique.");
 	for (const { name, source, command = "", prompt = "", at, timeout_min } of checks) {
@@ -88,6 +88,9 @@ function setupProblems({ checks, lane_env }: Pick<Setup, "lane_env"> & { checks:
 	}
 	if (lane_env.length < 1 || lane_env.length > 2 || Object.keys(lane_env[0]).length)
 		problems.push("lane_env needs one object per lane, 1 or 2, and the first must be {}.");
+	for (const name of [env, ...lane_env].flatMap(Object.keys))
+		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+			problems.push(`The variable name "${name}" cannot be exported: use letters, digits and _, and no digit first.`);
 	return problems;
 }
 

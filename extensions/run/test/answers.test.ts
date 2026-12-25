@@ -151,6 +151,9 @@ test("a bad setup is answered with what to change", () => {
 	assert.match(setup({ checks: [{ ...check, timeout_min: 0 }] }), /timeout/);
 	assert.match(setup({ checks: [{ ...check, at: [] }] }), /at/);
 	for (const lane_env of [[], [{ A: "1" }], [{}, {}, {}]]) assert.match(setup({ lane_env }), /lane_env/);
+	for (const bad of [{ env: { "MY-VAR": "1" } }, { env: { "": "1" } }, { env: { "1A": "1" } }, { lane_env: [{}, { "A B": "1" }] }])
+		assert.match(setup(bad), /^The variable name ".*" cannot be exported: use letters, digits and _, and no digit first\.$/);
+	assert.equal(setup({ env: { _A1: "1" }, lane_env: [{}, { PORT: "2" }] }), "");
 });
 
 test("a check is a command or a prompt, and a blank one counts as left out", () => {
