@@ -16,7 +16,7 @@ export function withSwallowed(args: unknown, fields: string[]): unknown {
 		found[name] = valueOf(value.slice(0, value.lastIndexOf(`</${name}>`, marks[0].from)));
 		marks.forEach(({ field, to }, i) => {
 			const written = value.slice(to, marks[i + 1]?.from);
-			found[field] = valueOf(written.replace(new RegExp(`\\s*(</(parameter|${field})>\\s*)?$`), ""));
+			found[field] = valueOf(written.replace(new RegExp(`\\s*(</(parameter|invoke|${field})>\\s*)*$`), ""));
 		});
 	}
 	return found;

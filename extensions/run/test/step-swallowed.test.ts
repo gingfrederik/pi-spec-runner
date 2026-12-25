@@ -27,6 +27,15 @@ test("a list that held the other fields is a list again", () => {
 	assert.deepEqual(withSwallowed({ decisions }, FIELDS), { decisions: ["a"], commits: ["efccbfa"] });
 });
 
+test("the end of the call that followed the last field is not part of it", () => {
+	const notes = 'see</notes>\n<parameter name="commits">["efccbfa"]</parameter>\n</invoke>';
+	assert.deepEqual(withSwallowed({ notes }, FIELDS), { notes: "see", commits: ["efccbfa"] });
+	const summary = 'Fixed.</summary>\n<parameter name="notes">42 is left</parameter>\n</invoke>\n';
+	assert.deepEqual(withSwallowed({ summary }, FIELDS), { summary: "Fixed.", notes: "42 is left" });
+	const only_talks = { summary: "The call ends with </parameter>\n</invoke>" };
+	assert.deepEqual(withSwallowed(only_talks, FIELDS), only_talks);
+});
+
 test("markup that is only quoted inside a swallowed field stays in it", () => {
 	const summary = 'Fixed.</summary>\n<parameter name="notes">The text `<parameter name="commits">` is kept.';
 	assert.deepEqual(withSwallowed({ summary }, FIELDS), { summary: "Fixed.", notes: 'The text `<parameter name="commits">` is kept.' });
