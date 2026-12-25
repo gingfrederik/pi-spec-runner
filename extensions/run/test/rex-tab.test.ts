@@ -113,6 +113,15 @@ for (const code of [0, 7])
 		assert.deepEqual(last, { pid: scriptPid, time: last.time, clear: "1" });
 	});
 
+test("the launch file gets the token under no name, also when the tab has a variable named as one of the script's", { skip }, async (t) => {
+	const { tmp, launch } = aLaunch(t, 'env > "$0.env"');
+	// bash keeps the export of a variable that it was given.
+	const own = Object.fromEntries(["token", "launch", "code", "body", "mac"].map((name) => [name, "x"]));
+	const { reports } = await inTerminal([SCRIPT, launch], { env: { ...WITH, ...own }, cwd: tmp });
+	assert.equal(reports.length, 2);
+	assert.doesNotMatch(fs.readFileSync(`${launch}.env`, "utf8"), new RegExp(TOKEN));
+});
+
 test("without a token nothing is sent", { skip }, async (t) => {
 	const { tmp, launch, noted } = aLaunch(t, "exit 7");
 	const { code, reports } = await inTerminal([SCRIPT, launch], { cwd: tmp });

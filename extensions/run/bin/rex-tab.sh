@@ -11,6 +11,7 @@ esac
 [ -f "$launch" ] || { echo "rex-tab.sh: there is no $launch: the run's folder was removed" >&2; exit 1; }
 
 # Not in the environment of the launch file: with the token its pi would register itself, as a bare pi.
+unset token # a variable of this name that the tab has would stay exported, with the token as its value
 token=$OSC7577_TOKEN
 unset OSC7577_TOKEN
 if command -v shasum > /dev/null 2>&1; then sha() { shasum -a 256; }
