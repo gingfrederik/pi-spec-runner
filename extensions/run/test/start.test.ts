@@ -117,9 +117,9 @@ test("the command to watch a run reaches a session with a dot in its name", { sk
 	const target = /`tmux attach -t '?([^'`]*)'?`/.exec(text)![1];
 	const own = ownTmux(t);
 	const tmux = (...args: string[]) => spawnSync("tmux", [...own, ...args]).stdout.toString().trim();
-	tmux("new-session", "-d", "-s", "v1.2-port", "sleep 60");
+	tmux("new-session", "-d", "-s", "v1_2-port", "sleep 60");
 	// Without a terminal nothing can attach; this command reads its target in the same way.
-	assert.equal(tmux("list-panes", "-t", target, "-F", "#{session_name}"), "v1.2-port");
+	assert.equal(tmux("list-panes", "-t", target, "-F", "#{session_name}"), "v1_2-port");
 });
 
 test("a second call shows the run or opens it again", async (t) => {

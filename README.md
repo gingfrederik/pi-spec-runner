@@ -71,9 +71,10 @@ A branch `<slug>` that is checked out nowhere is not refused: the run uses it as
 
 ## What you see
 
-A tmux session named after the spec (`2026-11-01-my-feature-design.md` gives `my-feature`), or a Rex
-session of that name when you started from a Rex terminal outside tmux. It has a tab for the
-orchestrator and one for each running step; in Rex they are named `orchestrator` and after the step.
+A tmux session named after the spec (`2026-11-01-my-feature-design.md` gives `my-feature`; a dot in the
+name is a `_` in tmux), or a Rex session of that name when you started from a Rex terminal outside tmux.
+It has a tab for the orchestrator and one for each running step; in Rex they are named `orchestrator` and
+after the step.
 The report appears in the orchestrator's tab, which stays open.
 
 The integration branch is the result, in `.worktrees/<slug>`. The run never merges into your main

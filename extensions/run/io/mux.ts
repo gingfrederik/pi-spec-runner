@@ -25,9 +25,12 @@ export function currentMux(env: NodeJS.ProcessEnv = process.env): Mux {
 	return env.REX_BLOCK && !env.TMUX ? "rex" : "tmux";
 }
 
-/** For `-t`. "=" matches the whole name, not its start. Without the colon tmux reads `v1.2` as a session and a pane. */
+/** tmux 3.2 to 3.7 turn a dot of a new session's name into `_`, and then no look-up by the name with the dot finds it. */
+const tmuxName = (session: string) => session.replaceAll(".", "_");
+
+/** For `-t`. "=" matches the whole name, not its start. */
 export function tmuxTarget(session: string): string {
-	return `=${session}:`;
+	return `=${tmuxName(session)}:`;
 }
 
 function kindOf(handle: string): Mux {
@@ -69,7 +72,7 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 			const exists = (await call("tmux", "has-session", "-t", target)).code === 0;
 			handle = (exists
 				? await output("tmux", "new-window", ...print, "-t", target, ...what)
-				: await output("tmux", "new-session", ...print, "-s", session, ...what)).trim();
+				: await output("tmux", "new-session", ...print, "-s", tmuxName(session), ...what)).trim();
 		} else {
 			const id = await rexSession(session);
 			handle = id

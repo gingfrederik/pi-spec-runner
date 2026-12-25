@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { defaultRun, type Runner } from "../../worktree/fill.ts";
-import { currentMux, type Multiplexer, multiplexer, type Mux } from "../io/mux.ts";
+import { currentMux, type Multiplexer, multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
 import { endRex, makeTmp, ownTmux, type T, until } from "./repo.ts";
 
 /** out: a string, or an object sent as JSON; dies: the runner rejects. */
@@ -43,6 +43,16 @@ test("tmux: without a session the step is the only window of a new one", async (
 	const { calls, mux } = fake({ "tmux has-session": { code: 1 }, "tmux new-session": { out: "@41\n" } });
 	assert.equal(await open(mux, "tmux"), "@41");
 	assert.deepEqual(calls, [LOOK, ["tmux", "new-session", "-d", "-P", "-F", "#{window_id}", "-s", "demo", "-c", "/w", "'/r/launch.sh'"]]);
+});
+
+test("tmux: every dot of a session's name is a _, in the look-up and in the new session", async () => {
+	const { calls, mux } = fake({ "tmux has-session": { code: 1 }, "tmux new-session": { out: "@41\n" } });
+	await mux.open("tmux", "v1.2.3-port", "p1-plan", "/w", "/r/launch.sh");
+	assert.deepEqual(calls, [
+		["tmux", "has-session", "-t", "=v1_2_3-port:"],
+		["tmux", "new-session", "-d", "-P", "-F", "#{window_id}", "-s", "v1_2_3-port", "-c", "/w", "'/r/launch.sh'"],
+	]);
+	assert.equal(tmuxTarget("v1.2.3-port"), "=v1_2_3-port:");
 });
 
 test("rex: a label that only starts with the session's name is another session", async () => {
@@ -200,7 +210,7 @@ test("real tmux, on a server of its own; the session's name has a dot", { skip: 
 	const own = ownTmux(t);
 	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
 	const session = "run-io-1.2";
-	await useReal(t, mux, "tmux", session, async () => spawnSync("tmux", [...own, "has-session", "-t", `=${session}:`]).status !== 0);
+	await useReal(t, mux, "tmux", session, async () => spawnSync("tmux", [...own, "has-session", "-t", tmuxTarget(session)]).status !== 0);
 });
 
 const rex = process.env.SPEC_RUNNER_TEST_REX === "1" && has("rex");
