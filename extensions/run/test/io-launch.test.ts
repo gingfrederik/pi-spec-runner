@@ -318,3 +318,37 @@ test("closeStep ends a pi that outlives its window", { skip: noTmux }, async (t)
 	assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 	assert.equal(await mux.alive(handle), false);
 });
+
+test("closeStep returns after its SIGKILL grace period when a child remains a zombie", { timeout: 5_000 }, async (t) => {
+	const s = setUp(t);
+	// Parent keeps the child unreaped so SIGKILL leaves a zombie that `kill(pid, 0)` still reports alive.
+	const parent = spawn(
+		"python3",
+		["-c", "import subprocess, sys, time; p = subprocess.Popen(['sleep', '60']); print(p.pid, flush=True); time.sleep(60)"],
+		{ stdio: ["ignore", "pipe", "ignore"] },
+	);
+	t.after(() => void parent.kill("SIGKILL"));
+	const [line] = await once(parent.stdout, "data");
+	const child = Number(line);
+	assert.ok(child > 1);
+	writeJson(s.files.process, { pid: parent.pid!, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
+
+	const before = Date.now();
+	await closeStep(s.files, s.tools.mux, 50, 100);
+	const took = Date.now() - before;
+	assert.ok(took >= 140 && took < 1500, `took ${took} ms`);
+	assert.deepEqual(s.calls, [["close", "@3"]]);
+});
+
+test("closeStep with zero wait and zero kill grace still sends SIGKILL to a live child", { timeout: 5_000 }, async (t) => {
+	const s = setUp(t);
+	const parent = spawn("/bin/bash", ["-c", "sleep 60 & echo $!; wait"], { stdio: ["ignore", "pipe", "ignore"] });
+	t.after(() => void parent.kill("SIGKILL"));
+	const [line] = await once(parent.stdout, "data");
+	const child = Number(line);
+	writeJson(s.files.process, { pid: parent.pid!, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
+
+	await closeStep(s.files, s.tools.mux, 0, 0);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(isAlive({ pid: child, boot_id: bootId() }), false);
+});

@@ -163,9 +163,9 @@ export async function sessionRuns(files: StepDir, mux: Multiplexer): Promise<boo
  * Closes the step's window, as `closeRunning`. When the shell of its record has ended, it closes the tab
  * that Rex restored for the step.
  */
-export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
+export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000, kill_ms = KILL_WAIT_MS): Promise<void> {
 	const record = shellOf(files);
-	if (record) await closeShell(record, mux, wait_ms);
+	if (record) await closeShell(record, mux, wait_ms, kill_ms);
 	else await closeRestored(files, mux);
 }
 
@@ -189,20 +189,25 @@ async function closeRestored(files: StepDir, mux: Multiplexer): Promise<void> {
  * Closes the window of a shell that runs and returns when its pi is gone; ends that pi by its id after `wait_ms`.
  * For the orchestrator's tab, too: its old tab stays once its shell has ended, because the owner may work in it.
  */
-export async function closeRunning(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
+export async function closeRunning(files: StepDir, mux: Multiplexer, wait_ms = 10_000, kill_ms = KILL_WAIT_MS): Promise<void> {
 	const record = shellOf(files);
-	if (record) await closeShell(record, mux, wait_ms); // not without it: a tmux id can be another window by now
+	if (record) await closeShell(record, mux, wait_ms, kill_ms); // not without it: a tmux id can be another window by now
 }
 
-async function closeShell(record: StepProcess, mux: Multiplexer, wait_ms: number): Promise<void> {
+const KILL_WAIT_MS = 2_000;
+
+async function closeShell(record: StepProcess, mux: Multiplexer, wait_ms: number, kill_ms = KILL_WAIT_MS): Promise<void> {
 	const children = await childrenOf(record.pid); // asked now: without its shell a process has another parent
 	await mux.close(record.handle);
-	const limit = Date.now() + wait_ms;
 	const running = () => children.filter((pid) => isAlive({ pid, boot_id: record.boot_id }));
-	for (let left = running(); left.length; left = running()) {
-		if (Date.now() >= limit) left.forEach(endProcess);
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	}
+	const waitUntil = async (deadline: number) => {
+		while (running().length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+	};
+	await waitUntil(Date.now() + wait_ms);
+	const left = running();
+	if (!left.length) return;
+	left.forEach(endProcess);
+	await waitUntil(Date.now() + kill_ms);
 }
 
 async function childrenOf(parent: number): Promise<number[]> {
