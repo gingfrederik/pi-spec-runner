@@ -43,15 +43,17 @@ export class StepSession {
 		this.dir = runDir(root);
 		this.name = name;
 		const { worktree, step } = this.place();
-		if (step.kind === "check") fs.mkdirSync(this.dir.step(name).evidence, { recursive: true }); // its prompt sends the model there
 		const old = readIntact<StepState>(this.dir.step(name).state);
 		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, told: [] };
+		const done = this.reported || step.ended !== null;
+		if (!done && step.kind === "check") fs.mkdirSync(this.dir.step(name).evidence, { recursive: true }); // its prompt sends the model there
+		const start = old?.start ?? (done ? { head: "", dirty: "" } : snapshot(worktree));
 		this.state = {
 			// fresh first: an older state file does not have every field
-			...(old?.session_id === who.session_id ? { ...fresh, ...old } : { ...fresh, start: old?.start ?? snapshot(worktree) }),
-			...who, at: "", busy: false, tools: [],
+			...(old?.session_id === who.session_id ? { ...fresh, ...old } : { ...fresh, start }),
+			...who, at: done ? (old?.at ?? "") : "", busy: false, tools: [],
 		};
-		this.seen();
+		if (!done) this.seen();
 	}
 
 	/** Read anew each time. base: what the engine's checks compare with. */

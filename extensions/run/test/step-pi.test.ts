@@ -161,6 +161,17 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 		assert.deepEqual([ran.exit, ran.report, ran.seen], [null, null, ["go"]]);
 	});
 
+	it("the owner can talk to a step that already reported, and its tools are not blocked", async (t) => {
+		const s = makeStep(t, "execute");
+		writeJson(s.dir.step(s.name).report, { step: s.name, ...aDraft() });
+		s.run.plans[0].steps[0].ended = "2026-01-01T01:00:00Z";
+		saveState(s.dir, s.run);
+		const ran = await runStep(t, s, [[bash("echo reopened-ok")], "done"], { until: (now) => now.seen.length === 2 });
+		assert.match(ran.seen[1], /reopened-ok/);
+		assert.doesNotMatch(ran.seen[1], /This step has reported/);
+		assert.equal(ran.state, null); // state.json was not written
+	});
+
 	it("what a step starts has no role", async (t) => {
 		const ran = await runStep(t, makeStep(t, "execute"), [[bash("echo role=[$SPEC_RUNNER_ROLE]")], report()]);
 		assert.match(ran.seen[1], /role=\[\]/);

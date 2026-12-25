@@ -301,3 +301,24 @@ test("a run or a step that is not there", (t) => {
 	assert.throws(() => new StepSession(s.dir.root, "p9-plan", who()), /p9-plan/);
 	assert.throws(() => new StepSession(makeTmp(t), "p1-plan", who()), /p1-plan/);
 });
+
+test("reopening an already-reported or ended step leaves state.json untouched, even after its worktree is gone", (t) => {
+	for (const kind of ["reported", "givenUp"] as const) {
+		const s = makeStep(t, "check");
+		const first = open(s);
+		if (kind === "reported") assert.equal(first.report(aDraft({ findings: [] })), null);
+		else {
+			s.run.plans[0].steps[0].ended = "2026-01-01T01:00:00Z";
+			saveState(s.dir, s.run);
+		}
+		const before = fs.readFileSync(s.dir.step(s.name).state, "utf8");
+		fs.rmSync(s.repo, { recursive: true, force: true }); // as after the plan merged
+		const reopened = open(s, "s2");
+		assert.deepEqual([reopened.reported, reopened.givenUp], [kind === "reported", kind === "givenUp"]);
+		assert.equal(fs.readFileSync(s.dir.step(s.name).state, "utf8"), before);
+		// Also works without state.json when the worktree is gone.
+		fs.rmSync(s.dir.step(s.name).state);
+		assert.doesNotThrow(() => open(s, "s3"));
+		assert.equal(fs.existsSync(s.dir.step(s.name).state), false);
+	}
+});

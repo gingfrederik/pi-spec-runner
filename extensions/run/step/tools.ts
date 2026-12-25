@@ -15,7 +15,7 @@ export const textResult = (text: string) => ({ content: [{ type: "text" as const
 export function startStep(pi: ExtensionAPI, role: { run: string; step: string }, ctx: ExtensionContext): void {
 	const session_id = ctx.sessionManager.getSessionId();
 	const step = new StepSession(role.run, role.step, { session_id, session_file: ctx.sessionManager.getSessionFile() ?? null });
-	if (step.givenUp) return; // the owner has opened it, to see what happened: nobody waits for its report
+	if (step.reported || step.givenUp) return; // the owner has opened it, to see what happened: nobody waits for its report
 	const checks = new Checks(step);
 	let judged = false; // the running report_step call was looked at, and counted when it was refused
 	let unread = new Map<string, string>(); // by call: what the model wrote, when that was no JSON and Pi made {} of it
