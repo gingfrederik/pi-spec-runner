@@ -6,7 +6,7 @@ A Pi extension that lets an agent run a long command in the background and wait 
 - `job_wait` returns when the job ends, with its exit code and the end of its output. When `max_seconds` (default 900) passes first, or the call is aborted, the job keeps running.
 - `job_stop` ends the job and everything it started: SIGTERM to the process group, SIGKILL after a grace period.
 - A `bash` call with a `sleep` of 60 seconds or more is blocked, and the reason points at `job_start` and `job_wait`.
-- When the session shuts down, every job still running is stopped.
+- When the session shuts down, every job still running is stopped, and so is what an ended job left running.
 
 Nothing starts when the extension loads; the job table is created at the first `job_start`.
 
