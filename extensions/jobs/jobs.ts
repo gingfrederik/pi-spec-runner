@@ -125,6 +125,8 @@ export class JobTable {
 				child.on("error", (error) => end({ state: "failed", message: error.message }));
 				child.on("exit", (code, signal) => {
 					const tail = tailOf(log, ENDED_TAIL_LINES);
+					// Nothing is left to stop, and the id can later be that of another program's group.
+					if (!groupIsAlive(job.pid)) job.pid = undefined;
 					end(signal ? { state: "signaled", signal, tail } : { state: "exited", code: code ?? 0, tail });
 				});
 			} catch (error) {

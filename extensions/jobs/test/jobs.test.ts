@@ -205,6 +205,19 @@ test("stop of an ended job gives its result unchanged", async () => {
 	assert.ok(ended.state === "exited" && ended.code === 0);
 });
 
+/** A process that was ended still has its id until the system has taken note of its end. */
+async function assertGone(pid: number): Promise<void> {
+	const isThere = (): boolean => {
+		try {
+			return process.kill(pid, 0);
+		} catch {
+			return false;
+		}
+	};
+	for (let i = 0; i < 100 && isThere(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.equal(isThere(), false, `process ${pid} still runs`);
+}
+
 /** A job whose leader has ended and whose member sleeps on; returns the member's pid. */
 async function leftBehind(table: JobTable, dir: string, name: string): Promise<{ id: string; member: number; ended: JobResult }> {
 	const pidFile = path.join(dir, `${name}.pid`);
@@ -219,14 +232,14 @@ test("stop ends the members of a job whose leader has ended, and gives its resul
 	assert.equal(ended.state, "exited");
 	assert.doesNotThrow(() => process.kill(member, 0));
 	assert.deepEqual(await table.stop(id), ended);
-	assert.throws(() => process.kill(member, 0));
+	await assertGone(member);
 });
 
 test("stopAll ends the members that an ended job left", async () => {
 	const { table, dir } = makeTable();
 	const { member } = await leftBehind(table, dir, "b");
 	await table.stopAll();
-	assert.throws(() => process.kill(member, 0));
+	await assertGone(member);
 });
 
 test("a live process with the leader's id is another program, and its group is not the job's", async () => {
@@ -236,6 +249,22 @@ test("a live process with the leader's id is another program, and its group is n
 	} finally {
 		process.kill(-other.pid!, "SIGKILL");
 	}
+});
+
+test("a job that left nothing behind is never signalled again, whoever has its id by then", async (t) => {
+	const { table, dir } = makeTable();
+	const { id, pid } = table.start("echo done", dir);
+	await table.wait(id, 20000);
+	// The id now names a group of another program whose leader has ended: only its members answer.
+	const signals: unknown[] = [];
+	t.mock.method(process, "kill", (to: number, signal: unknown) => {
+		if (to !== -pid!) throw Object.assign(new Error("no such process"), { code: "ESRCH" });
+		if (signal !== 0) signals.push(signal);
+		return true;
+	});
+	await table.stop(id);
+	await table.stopAll();
+	assert.deepEqual(signals, []);
 });
 
 test("stopAll ends running jobs and leaves an ended one unchanged", async () => {
