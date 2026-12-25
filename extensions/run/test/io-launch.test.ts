@@ -12,7 +12,8 @@ import { bootId, isAlive } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
 
-const dead = spawnSync("true").pid!; // of a process that has ended
+/** Of a process that has just ended. Taken where a record is written: seconds later another program can have it. */
+const deadPid = () => spawnSync("true").pid!;
 const template = "Step `{{STEP}}`. {{ROLE}}\nAsk {{ORCHESTRATOR}}, {{ORCHESTRATOR}}.\n";
 const values = { STEP: "p1-plan", ROLE: "a/b & c \\1 $& $x `y` {{STEP}} 's' \"q\"", ORCHESTRATOR: "demo-orchestrator" };
 
@@ -145,7 +146,7 @@ test("nothing opens without the worktree or for a lane the run does not have", a
 const makeOld = (file: string) => fs.utimesSync(file, new Date(), new Date(Date.now() - 3 * 86_400_000));
 const open3 = (): StepProcess => ({ pid: process.pid, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
 /** The record of a tab that Rex restored: the tab is there, and the shell that wrote the record has ended. */
-const restored = (x: Partial<StepProcess> = {}): StepProcess => ({ ...open3(), pid: dead, handle: "block:3", ...x });
+const restored = (x: Partial<StepProcess> = {}): StepProcess => ({ ...open3(), pid: deadPid(), handle: "block:3", ...x });
 const stays = async (handle: string) => {
 	throw new Error(`window ${handle} stays open`);
 };
@@ -156,13 +157,13 @@ for (const [name, change, does, handle, gone] of [
 	["its pi has exited", { exit_code: 1 }, ["close @3", "open"], "@7"],
 	["another session of the step is open", { session_id: "s-0" }, ["close @3", "open"], "@7"],
 	["the window is from an earlier boot", { boot_id: "earlier" }, ["open"], "@7"],
-	["its Rex tab came back as a shell", { pid: dead, handle: "block:3" }, ["close block:3", "open"], "@7"],
-	["its Rex tab is gone", { pid: dead, handle: "block:3" }, ["open"], "@7", "block:3"],
-] as [string, Partial<StepProcess>, string[], string, string?][])
+	["its Rex tab came back as a shell", restored, ["close block:3", "open"], "@7"],
+	["its Rex tab is gone", restored, ["open"], "@7", "block:3"],
+] as [string, Partial<StepProcess> | (() => StepProcess), string[], string, string?][])
 	test(`launching again: ${name}`, async (t) => {
 		const s = setUp(t);
 		if (gone) s.gone.push(gone);
-		writeJson(s.files.process, { ...open3(), ...change });
+		writeJson(s.files.process, typeof change === "function" ? change() : { ...open3(), ...change });
 		assert.equal(await launchStep(s.run, s.dir, s.launch, s.tools), handle);
 		assert.deepEqual(s.calls.map(([what, arg]) => (what === "close" ? `close ${arg}` : what)), does);
 	});
