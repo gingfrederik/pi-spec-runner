@@ -62,24 +62,31 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 	const taking = takeLease(dir.owner, ctx.sessionManager.getSessionId(), lost);
 	const letGo = async () => {
 		await host?.stop();
-		const taken = await taking;
-		if ("lease" in taken) taken.lease.release();
+		const taken = await taking.catch(() => null);
+		if (taken && "lease" in taken) taken.lease.release();
 	};
 	let closed = false;
+	let drove = false;
 	const unmark = markSignal();
 	// The owner can reload or leave the session while the lease is still being taken. Then `pi` and `ctx` are of no use
 	// after the wait, and that is no error. Pi waits for this handler, so the next session finds the lease free.
 	pi.on("session_shutdown", () => {
 		closed = true;
 		unmark();
-		driven[LAST] = dir.root;
+		if (drove) driven[LAST] = dir.root;
 		return letGo();
 	});
 	const taken = await taking.catch((e) => {
-		if (!closed) throw e;
+		if (!closed) {
+			unmark();
+			throw e;
+		}
 	});
 	if (closed || !taken) return;
-	if ("held_by" in taken) return ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
+	if ("held_by" in taken) {
+		unmark();
+		return ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
+	}
 
 	/** The launch file opens the session again after an error. Nothing that hangs here may keep this pi from its end. */
 	const endPi = () => {
@@ -90,7 +97,9 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 	};
 	try {
 		host = drive(pi, ctx, dir, endPi);
+		drove = true;
 	} catch (e) {
+		unmark();
 		taken.lease.release();
 		throw e;
 	}
