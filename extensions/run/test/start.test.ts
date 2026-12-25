@@ -197,6 +197,29 @@ test("a start that broke off is repeated", async (t) => {
 	assert.deepEqual(fs.readdirSync(s.dir.references), ["1-b.png"]);
 });
 
+const TAKEN = "Branch `my-feature` was there already and is used as it is. Commits in it that `main` does not have: 2. A merge of the run brings them into `main`.";
+
+test("a branch of the run's name with commits of its own is used, and the answer counts them", async (t) => {
+	const s = setUp(t);
+	git(s.main, "switch", "-q", "-c", "my-feature");
+	commit(s.main, { "wip.txt": "x" }, "wip");
+	const tip = commit(s.main, { "wip.txt": "y" }, "more wip");
+	git(s.main, "switch", "-q", "main");
+	commit(s.main, { "c.txt": "c" }, "main goes on");
+	const lines = (await startRun(s.hand, s.caller)).split("\n");
+	assert.equal(loadState(s.dir)!.base_commit, tip);
+	assert.deepEqual(lines.slice(3, 5), [TAKEN, ""]); // after "Watch it" and "Run directory", before "Handed over:"
+});
+
+test("a branch of the run's name without a main branch starts the run, and nothing is counted", async (t) => {
+	const s = setUp(t);
+	git(s.main, "branch", "my-feature");
+	git(s.main, "branch", "-m", "trunk");
+	const text = await startRun(s.hand, s.caller);
+	assert.match(text, /has started/);
+	assert.doesNotMatch(text, /was there already/);
+});
+
 for (const [where, names] of [["x", true], ["my-feature", false]] as const)
 	test(`a run of the old version in .worktrees/${where} is refused`, async (t) => {
 		const s = setUp(t);

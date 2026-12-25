@@ -67,6 +67,7 @@ never asks you anything.
 - it is called from the orchestrator's own tab of a run that nobody drives.
 
 A branch `<slug>` that is checked out nowhere is not refused: the run uses it as it is, with its commits.
+`start_run` then says how many of them the main branch does not have; a merge of the run brings them along.
 
 ## What you see
 

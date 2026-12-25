@@ -5,7 +5,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
 import { newRun, type RunState } from "../core/state.ts";
 import { loadState, readIntact, readJson, type RunDir, runDir, runRoot, runsRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
-import { mainBranch, openIntegration } from "../io/git.ts";
+import { branchRef, git, mainBranch, openIntegration } from "../io/git.ts";
 import { shellOf } from "../io/launch.ts";
 import { holds, type Owner } from "../io/lease.ts";
 import { type Multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
@@ -59,7 +59,14 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 	await openTab(run, dir, caller).catch((e: Error) => {
 		throw new Error(`The run ${slug} is prepared, but its tab did not open: ${e.message}\nCall start_run again to open it.`);
 	});
-	return [`Run \`${slug}\` has started.`, ...whereIs(run, dir, caller.agent_dir), "", "Handed over:", ...handedOver(run, references)].join("\n");
+	return [
+		`Run \`${slug}\` has started.`,
+		...whereIs(run, dir, caller.agent_dir),
+		...takenOver(run),
+		"",
+		"Handed over:",
+		...handedOver(run, references),
+	].join("\n");
 }
 
 function mainCheckout(cwd: string): string {
@@ -209,6 +216,17 @@ function whereIs({ mux, slug }: RunState, dir: RunDir, agent_dir: string): strin
 	// The rule is the owner's to write, and its two paths differ from computer to computer. Nobody checks that it is there.
 	const rule = `your Rex configuration trusts \`${REX_TAB}\` for paths under \`${runsRoot(agent_dir)}\``;
 	return [...where, `Rex restarts: the run goes on by itself when ${rule}. The rule is in the README, under "Rex restarts".`];
+}
+
+/** The run's branch was there before the run, with commits that the main branch does not have: a merge of the run brings them along. */
+function takenOver({ main_checkout, slug, main_branch, base_commit }: RunState): string[] {
+	if (!branchExists(main_checkout, main_branch)) return [];
+	const count = git(main_checkout, "rev-list", "--count", `${branchRef(main_branch)}..${base_commit}`);
+	if (count === "0") return [];
+	return [
+		`Branch \`${slug}\` was there already and is used as it is. Commits in it that \`${main_branch}\` does not have: ${count}. ` +
+			`A merge of the run brings them into \`${main_branch}\`.`,
+	];
 }
 
 /** `references`: the files themselves; the run names its copies of them. */
