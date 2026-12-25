@@ -164,7 +164,8 @@ export async function sessionRuns(files: StepDir, mux: Multiplexer): Promise<boo
  * that Rex restored for the step.
  */
 export async function closeStep(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
-	if (shellOf(files)) await closeRunning(files, mux, wait_ms);
+	const record = shellOf(files);
+	if (record) await closeShell(record, mux, wait_ms);
 	else await closeRestored(files, mux);
 }
 
@@ -190,7 +191,10 @@ async function closeRestored(files: StepDir, mux: Multiplexer): Promise<void> {
  */
 export async function closeRunning(files: StepDir, mux: Multiplexer, wait_ms = 10_000): Promise<void> {
 	const record = shellOf(files);
-	if (!record) return; // a tmux id can be another window by now
+	if (record) await closeShell(record, mux, wait_ms); // not without it: a tmux id can be another window by now
+}
+
+async function closeShell(record: StepProcess, mux: Multiplexer, wait_ms: number): Promise<void> {
 	const children = await childrenOf(record.pid); // asked now: without its shell a process has another parent
 	await mux.close(record.handle);
 	const limit = Date.now() + wait_ms;
