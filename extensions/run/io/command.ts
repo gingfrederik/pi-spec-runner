@@ -61,7 +61,7 @@ export async function runCommand(
 		}
 		const timed_out = result.state === "running";
 		if (timed_out) result = await jobs.stop(job.id);
-		else if (job.pid) await endGroup(job.pid);
+		else await jobs.stop(job.id);
 		signal?.throwIfAborted();
 
 		const ending = timed_out ? `stopped after ${limit_min} minutes` : endingOf(result);

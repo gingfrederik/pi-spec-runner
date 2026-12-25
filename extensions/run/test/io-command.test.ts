@@ -92,6 +92,21 @@ test("time that the computer sleeps does not count: the limit is a number of sho
 	assert.equal((await runCommand("x", { ...o, jobs })).ok, true);
 });
 
+test("a finished command cleans up through jobs.stop, never by signaling a recycled pid directly", async (t) => {
+	const { o } = setUp(t);
+	const bystander = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+	t.after(() => void bystander.kill("SIGKILL"));
+	const stopped: string[] = [];
+	const jobs: Jobs = {
+		start: () => ({ id: "job-1", log: "/no/such.log", pid: bystander.pid }),
+		wait: async () => ({ state: "exited", code: 0, tail: "" }),
+		stop: async (id) => (stopped.push(id), { state: "exited", code: 0, tail: "" }),
+	};
+	const result = await runCommand("x", { ...o, jobs });
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	assert.deepEqual([result.ok, stopped, isRunning(bystander.pid!)], [true, ["job-1"], true]);
+});
+
 test("a command's group is recorded before it begins: its host can die at any moment", async (t) => {
 	const { cwd, o } = setUp(t);
 	const seen = path.join(cwd, "seen");
