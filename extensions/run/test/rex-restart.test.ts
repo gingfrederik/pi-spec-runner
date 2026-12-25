@@ -20,7 +20,12 @@ const skip = process.env.SPEC_RUNNER_TEST_OWN_REX !== "1" && "set SPEC_RUNNER_TE
 test("real Rex, on a server of the test's own: after a restart the orchestrator's tab runs again, a step's tab is a shell that the engine closes, and a launch file that returned stays away", { skip, timeout: 120_000 }, async (t) => {
 	// Short: the path of a socket has a limit of about 100 bytes.
 	const dir = fs.mkdtempSync(path.join(fs.existsSync("/private/tmp") ? "/private/tmp" : "/tmp", "sr-rex-"));
-	const env = { ...process.env };
+	// zsh in a restored tab reads these startup files, and none of the owner's: one that waits for a key, as
+	// oh-my-zsh does when an update is due, holds the tab, and Rex never runs its command.
+	const zsh = path.join(dir, "zsh");
+	fs.mkdirSync(zsh);
+	fs.writeFileSync(path.join(zsh, ".zshrc"), ""); // with none, zsh asks a new user what to set up
+	const env = { ...process.env, ZDOTDIR: zsh };
 	for (const name of ["REX_BLOCK", "REX_SERVER", "REX_CLIENT"]) delete env[name]; // they are of the owner's server
 	const socket = `unix://${dir}/server.sock`;
 	/** Every rex command goes to the test's own server, and starts none. */
@@ -60,8 +65,11 @@ test("real Rex, on a server of the test's own: after a restart the orchestrator'
 	const keep = path.join(dir, "keep");
 	const waiting = `while [ -e ${shellQuote(keep)} ]; do sleep 0.2; done`;
 	let failed = true;
+	const opened: string[] = [];
 	t.after(async () => {
 		fs.rmSync(keep, { force: true });
+		// What each tab shows: a shell that never came to its prompt says why here.
+		if (failed && server) for (const tab of opened) console.log(`${tab}:\n${await mux.tail(tab)}`);
 		if (server) await stop();
 		if (failed && fs.existsSync(log)) console.log(fs.readFileSync(log, "utf8").trimEnd().split("\n").slice(-30).join("\n"));
 		fs.rmSync(dir, { recursive: true, force: true });
@@ -104,6 +112,7 @@ test("real Rex, on a server of the test's own: after a restart the orchestrator'
 	const step = { step: "p1-plan", session_id: "s-step", cwd: main, lane: 0, contract: "c", prompt: "go", env: {} };
 	const stepTab = await launchStep(state, rd, step, { mux, agent_dir: path.join(dir, "agent"), PATH });
 	const files = rd.step("p1-plan");
+	opened.push(orchestrator, tabs.atOnce, tabs.later, stepTab);
 	await until(() => [piStarts(orchestrator), piStarts(stepTab), atOnce.starts(), later.starts()].every((noted) => noted.length === 1), "the first starts");
 	const first = readJson<StepProcess>(rd.orchestrator.process)!;
 	assert.equal(first.handle, orchestrator);
