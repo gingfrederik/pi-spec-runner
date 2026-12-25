@@ -251,6 +251,39 @@ test("a reused pid in an old process.json does not stop the tab from starting", 
 	assert.notEqual(readJson<StepProcess>(s.files.process)!.pid, pid);
 });
 
+test("same_shell works with GNU stat where -f prints filesystem info to stdout and exits 1", (t) => {
+	const s = setUp(t);
+	// GNU coreutils / BusyBox `stat`: `-f` is `--file-system` (no format arg), so `stat -f %m <file>`
+	// prints multi-line info for <file> to stdout and exits 1; `-c %Y <file>` prints epoch mtime.
+	const realStat = fs.existsSync("/usr/bin/stat") ? "/usr/bin/stat" : "/bin/stat";
+	s.stubs({
+		stat: `#!/bin/bash
+if [ "$1" = "-f" ]; then
+  echo '  File: "'"$3"'"'
+  echo '    ID: 1234 Namelen: 255 Type: ext4'
+  exit 1
+fi
+if [ "$1" = "-c" ] && [ "$2" = "%Y" ]; then
+  exec ${realStat} -f %m "$3" 2> /dev/null || exec ${realStat} -c %Y "$3"
+fi
+exit 1
+`,
+	});
+	const live = { pid: process.pid, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null };
+	writeJson(s.files.process, live);
+	assert.deepEqual(s.start(), { status: 0, stdout: "Another tab drives this run.\n" });
+	assert.equal(s.stderr(), "");
+	assert.equal(s.lines().length, 0);
+
+	const reused = sleeper(t, 30);
+	writeJson(s.files.process, { pid: reused, boot_id: bootId(), session_id: "s-1", handle: "@3", exit_code: null });
+	const earlier = new Date(Date.now() - 3600_000);
+	fs.utimesSync(s.files.process, earlier, earlier);
+	assert.deepEqual(s.start(), { status: 0, stdout: "" });
+	assert.equal(s.stderr(), "");
+	assert.equal(s.lines().length, 1);
+});
+
 test("on a Rex restart in the same block, launch.sh waits for the previous shell to finish exiting, but a nested call still exits at once", (t) => {
 	const s = setUp(t, { mux: "rex" });
 	const pid = sleeper(t, 2);

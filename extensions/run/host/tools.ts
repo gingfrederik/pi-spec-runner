@@ -43,10 +43,14 @@ export function tellLeft(ctx: ExtensionContext): void {
 }
 
 /** Pi ends with 0 after a SIGTERM too, and to the launch file 0 means that the owner quit it. Returns what undoes this. */
-function markSignal(): () => void {
-	const mark = () => void process.on("exit", () => void (process.exitCode = 143)); // 128 + SIGTERM, as a shell has it
+function markSignal(): { unmark: () => void; signaled: () => boolean } {
+	let got = false;
+	const mark = () => {
+		got = true;
+		process.on("exit", () => void (process.exitCode = 143)); // 128 + SIGTERM, as a shell has it
+	};
 	process.on("SIGTERM", mark);
-	return () => void process.off("SIGTERM", mark);
+	return { unmark: () => void process.off("SIGTERM", mark), signaled: () => got };
 }
 
 /** Drives the run from this session, unless another process does or the run is gone. Throws when it could drive it, but not now. */
@@ -56,27 +60,32 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 	if (!loadState(dir)) return ctx.ui.notify(`There is no run in ${dir.root}.`, "warning");
 
 	let host: RunHost | null = null;
+	let lostLease = false;
 	const lost = (by: Owner) => {
+		lostLease = true;
 		void host?.stop();
 		ctx.ui.notify(`Process ${by.pid} drives this run now. Use its tab.`, "warning");
 	};
 	// Also for a run that has ended: the launch file takes a pi without a fresh lease for one that hangs.
 	const taking = takeLease(dir.owner, ctx.sessionManager.getSessionId(), lost);
-	const letGo = async () => {
+	const letGo = async (): Promise<boolean> => {
 		await host?.stop();
 		const taken = await taking.catch(() => null);
-		if (taken && "lease" in taken) taken.lease.release();
+		if (!taken || !("lease" in taken)) return false;
+		taken.lease.release();
+		return true;
 	};
 	let closed = false;
 	let drove = false;
-	const unmark = markSignal();
+	const { unmark, signaled } = markSignal();
 	// The owner can reload or leave the session while the lease is still being taken. Then `pi` and `ctx` are of no use
 	// after the wait, and that is no error. Pi waits for this handler, so the next session finds the lease free.
-	pi.on("session_shutdown", () => {
+	pi.on("session_shutdown", async () => {
 		closed = true;
 		unmark();
-		if (drove) driven[LAST] = dir.root;
-		return letGo();
+		const released = await letGo();
+		if (drove || released) driven[LAST] = dir.root;
+		if (released && !signaled() && !lostLease && fs.existsSync(dir.orchestrator.root)) fs.writeFileSync(leftFile(dir), "");
 	});
 	const taken = await taking.catch((e) => {
 		if (!closed) {

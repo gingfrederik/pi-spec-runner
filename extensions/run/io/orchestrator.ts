@@ -58,7 +58,12 @@ etime_s() {
   m=\${t%%:*}; s=\${t#*:}
   echo $((10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s))
 }
-mtime_s() { stat -f %m "$1" 2> /dev/null || stat -c %Y "$1" 2> /dev/null; }
+mtime_s() {
+  local m
+  m=$(stat -c %Y "$1" 2> /dev/null || stat -f %m "$1" 2> /dev/null) || return 1
+  case $m in ""|*[!0-9]*) return 1 ;; esac
+  echo "$m"
+}
 same_shell() {
   kill -0 "$1" 2> /dev/null || return 1
   local e m now

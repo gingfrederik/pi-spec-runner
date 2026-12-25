@@ -106,3 +106,44 @@ test("tellLeft writes leftFile even after the run has ended, and startOrchestrat
 	await startOrchestrator(pi, { run: dir.root }, resumeCtx);
 	assert.equal(fs.existsSync(leftFile(dir)), false);
 });
+
+test("session_shutdown writes leftFile when leaving via /resume (without tellLeft) or during settle, but not when lease was held by another", async (t) => {
+	const LAST = Symbol.for("pi-spec-runner.last-run");
+	const prev = (globalThis as Record<symbol, unknown>)[LAST];
+	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
+
+	// 1. Leaving an active orchestrator via /resume to a step session (tellLeft is not called):
+	const dir = runDir(makeTmp(t));
+	fs.mkdirSync(dir.orchestrator.root, { recursive: true });
+	saveState(dir, aRun(makeTmp(t)));
+	const first = fakePi();
+	await startOrchestrator(first.pi, { run: dir.root }, first.ctx);
+	assert.equal(fs.existsSync(leftFile(dir)), false);
+	await first.shutdown();
+	assert.equal(fs.existsSync(leftFile(dir)), true);
+
+	// Resuming the orchestrator removes leftFile again:
+	const resumed = fakePi();
+	await startOrchestrator(resumed.pi, { run: dir.root }, resumed.ctx);
+	assert.equal(fs.existsSync(leftFile(dir)), false);
+	await resumed.shutdown();
+	assert.equal(fs.existsSync(leftFile(dir)), true);
+
+	// 2. Leaving during takeLease's settle window (before drive() sets drove = true):
+	fs.rmSync(leftFile(dir), { force: true });
+	const settling = fakePi();
+	const starting = startOrchestrator(settling.pi, { run: dir.root }, settling.ctx);
+	await settling.shutdown();
+	await starting;
+	assert.equal(fs.existsSync(leftFile(dir)), true);
+
+	// 3. Another process holds the lease -> session_shutdown must NOT write leftFile:
+	const other = runDir(makeTmp(t));
+	fs.mkdirSync(other.orchestrator.root, { recursive: true });
+	saveState(other, aRun(makeTmp(t)));
+	writeJson(other.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	const blocked = fakePi();
+	await startOrchestrator(blocked.pi, { run: other.root }, blocked.ctx);
+	await blocked.shutdown();
+	assert.equal(fs.existsSync(leftFile(other)), false);
+});
