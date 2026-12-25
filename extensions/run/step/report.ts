@@ -63,8 +63,12 @@ export function checkReport(sent: Draft, at: StepPlace): { report: Draft; proble
 	const report = { ...draft, commits: said(draft.commits), decisions: said(draft.decisions), manual_checks: said(draft.manual_checks) };
 	if (draft.not_checked) report.not_checked = said(draft.not_checked);
 	if (draft.evidence) report.evidence = said(draft.evidence).map((file) => realPath(at.worktree, file));
-	if (draft.plan_path !== undefined) report.plan_path = realPath(at.worktree, draft.plan_path);
-	if (draft.audit_file !== undefined) report.audit_file = realPath(at.worktree, draft.audit_file);
+	for (const name of ["plan_path", "audit_file"] as const) {
+		const value = draft[name];
+		if (value === undefined) continue;
+		if (SAYS_NOTHING.test(value)) delete report[name];
+		else report[name] = realPath(at.worktree, value);
+	}
 	if (draft.status === "stop") {
 		if (report.evidence) report.evidence = report.evidence.filter((file) => isFile(file) && isReadable(file)); // a stop is not held back over a file
 		return { report, problems: [...aboutStop(draft.stop, at.spec), ...aboutFindings(report)], told: at.told };

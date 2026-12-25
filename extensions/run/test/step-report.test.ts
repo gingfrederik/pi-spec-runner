@@ -155,11 +155,34 @@ test("a planner that does not name its plan is asked for it, and not to commit o
 	assert.deepEqual(problems, ["plan_path: name the plan file you wrote."]);
 	const outside = path.join(makeTmp(t), "a.md");
 	fs.writeFileSync(outside, "x");
-	for (const plan_path of ["", "docs", "no.md", outside]) {
+	for (const plan_path of ["", "none"]) {
+		assert.deepEqual(
+			checkReport(aDraft({ plan_path, recommended_executor: "executing-plans" }), at(repo, "plan")).problems,
+			["plan_path: name the plan file you wrote."],
+			plan_path,
+		);
+	}
+	for (const plan_path of ["docs", "no.md", outside]) {
 		const wrong = checkReport(aDraft({ plan_path, recommended_executor: "executing-plans" }), at(repo, "plan")).problems;
 		assert.equal(wrong.length, 1, plan_path);
 		assert.match(wrong[0], /^plan_path: (there is no file|.* is not in this worktree)/);
 	}
+});
+test("blank or placeholder plan_path and audit_file are ignored when not done, and asked for when done", (t) => {
+	const repo = makeRepo(t);
+	for (const blank of ["", " ", "none", "N/A", "null"]) {
+		for (const status of ["blocked", "failed"] as const) {
+			const plan = checkReport(aDraft({ status, plan_path: blank }), at(repo, "plan"));
+			assert.deepEqual([plan.problems, plan.report.plan_path], [[], undefined], `plan ${status} ${JSON.stringify(blank)}`);
+			const audit = checkReport(aDraft({ status, audit_file: blank }), at(repo, "audit"));
+			assert.deepEqual([audit.problems, audit.report.audit_file], [[], undefined], `audit ${status} ${JSON.stringify(blank)}`);
+		}
+		refuses(aDraft({ plan_path: blank, recommended_executor: "executing-plans" }), at(repo, "plan"), /^plan_path: name the plan file you wrote\.$/);
+		refuses(aDraft({ audit_file: blank, gaps: [] }), at(repo, "audit"), /^audit_file: name the file you wrote the audit to\.$/);
+	}
+	const stop = { words: "the price is over 200 dollars", evidence: "250" };
+	const stopped = checkReport(aDraft({ status: "stop", stop, plan_path: "" }), at(repo, "plan"));
+	assert.deepEqual([stopped.problems, stopped.report.plan_path], [[], undefined]);
 });
 test("named files exist, and a plan is in the worktree", (t) => {
 	const repo = makeRepo(t);
