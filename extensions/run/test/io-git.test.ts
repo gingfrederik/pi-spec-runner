@@ -85,6 +85,41 @@ test("a start that is repeated finds its worktree; commits of an earlier attempt
 	assert.equal(git(repo, "rev-parse", "demo-1-core"), head);
 });
 
+test("a leftover plan branch behind the integration branch with no commits ahead is advanced to it", (t) => {
+	const { repo, run } = withPlans(t);
+	const plan = { n: 1, slug: "core" };
+	git(repo, "branch", "demo-1-core", "demo"); // old branch, no worktree
+	const head = commit(run.integration_worktree, { "earlier.txt": "from plan 0\n" });
+
+	const opened = openPlan(run, plan);
+	assert.deepEqual(opened, { branch: "demo-1-core", worktree: path.join(repo, ".worktrees/demo-1-core") });
+	assert.equal(git(opened.worktree, "rev-parse", "HEAD"), head);
+	assert.equal(fs.readFileSync(path.join(opened.worktree, "earlier.txt"), "utf8"), "from plan 0\n");
+
+	// With an existing worktree (e.g., retry after install failed while another plan merged):
+	write(opened.worktree, { "draft.md": "keep me" });
+	const next = commit(run.integration_worktree, { "later.txt": "from plan 2\n" });
+	assert.deepEqual(openPlan(run, plan), opened);
+	assert.equal(git(opened.worktree, "rev-parse", "HEAD"), next);
+	assert.equal(fs.readFileSync(path.join(opened.worktree, "later.txt"), "utf8"), "from plan 2\n");
+	assert.equal(fs.readFileSync(path.join(opened.worktree, "draft.md"), "utf8"), "keep me");
+
+	// A dirty edit that conflicts with the integration branch's new commit is refused, not discarded:
+	write(opened.worktree, { "later.txt": "local edit\n" });
+	commit(run.integration_worktree, { "later.txt": "merged edit\n" });
+	assert.throws(() => openPlan(run, plan));
+	assert.equal(fs.readFileSync(path.join(opened.worktree, "later.txt"), "utf8"), "local edit\n");
+});
+
+test("a diverged leftover plan branch still reports leftover and stays untouched", (t) => {
+	const { repo, run, worktrees: [worktree] } = withPlans(t, "core");
+	const head = commit(worktree, { "mine.txt": "mine\n" });
+	commit(run.integration_worktree, { "other.txt": "other\n" });
+	const again = openPlan(run, run.plans[0]);
+	assert.match("leftover" in again ? again.leftover : "", /demo-1-core has 1 commit/);
+	assert.equal(git(repo, "rev-parse", "demo-1-core"), head);
+});
+
 /** Kills git, and the git that started that one, the first time that git runs this. Then `began` exists. */
 const killOnce = (began: string) =>
 	`if [ ! -e ${began} ]; then touch ${began}; p=$PPID; all=; while ps -o comm= -p $p | grep -q 'git$'; do all="$p $all"; p=$(ps -o ppid= -p $p); done; kill -9 $all; fi`;

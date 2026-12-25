@@ -150,7 +150,17 @@ export function openPlan(run: RunInfo, plan: PlanId): { branch: string; worktree
 		if (count) return { leftover: `branch ${branch} has ${count} commit${count > 1 ? "s" : ""} of an earlier attempt` };
 	}
 	clearHalfMade(main_checkout, branch);
+	// A leftover branch with no commits ahead can still lag behind the integration branch (e.g., an earlier plan merged
+	// since it was left behind). Advance it before opening or fast-forward its existing worktree without discarding edits.
+	if (
+		branchExists(main_checkout, branch) &&
+		tipOf(main_checkout, branch) !== tipOf(main_checkout, run.slug) &&
+		!listWorktrees(main_checkout).some((wt) => wt.branch === branch)
+	) {
+		git(main_checkout, "branch", "-f", branch, base);
+	}
 	const { root } = ensureWorktree(main_checkout, branch, base);
+	if (tipOf(main_checkout, branch) !== tipOf(main_checkout, run.slug)) git(root, "merge", "--ff-only", base);
 	git(main_checkout, "branch", `--set-upstream-to=${base}`, branch); // `@{upstream}...HEAD` is the plan's own diff
 	return { branch, worktree: root };
 }
