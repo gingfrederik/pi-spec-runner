@@ -211,6 +211,20 @@ test("a branch of the run's name with commits of its own is used, and the answer
 	assert.deepEqual(lines.slice(3, 5), [TAKEN, ""]); // after "Watch it" and "Run directory", before "Handed over:"
 });
 
+test("the commits of a branch that was there are named also when the tab does not open", async (t) => {
+	const s = setUp(t);
+	git(s.main, "switch", "-q", "-c", "my-feature");
+	commit(s.main, { "wip.txt": "x" }, "wip");
+	commit(s.main, { "wip.txt": "y" }, "more wip");
+	git(s.main, "switch", "-q", "main");
+	s.mux.open = () => Promise.reject(new Error("no server"));
+	await assert.rejects(startRun(s.hand, s.caller), (e: Error) => {
+		assert.match(e.message, /its tab did not open: no server\nCall start_run again to open it\./);
+		assert.ok(e.message.endsWith(`\n${TAKEN}`), e.message);
+		return true;
+	});
+});
+
 test("a branch of the run's name without a main branch starts the run, and nothing is counted", async (t) => {
 	const s = setUp(t);
 	git(s.main, "branch", "my-feature");

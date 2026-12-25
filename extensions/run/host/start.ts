@@ -55,14 +55,16 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 		owner_session: caller.session_file, trust: caller.trust, main_checkout: main, main_branch, ...integration,
 		mux: caller.kind, model: caller.model, thinking: caller.thinking, started: new Date().toISOString(),
 	});
+	const taken = takenOver(run); // before run.json: with it, a second call only shows the run
 	saveState(dir, run);
 	await openTab(run, dir, caller).catch((e: Error) => {
-		throw new Error(`The run ${slug} is prepared, but its tab did not open: ${e.message}\nCall start_run again to open it.`);
+		const failed = `The run ${slug} is prepared, but its tab did not open: ${e.message}\nCall start_run again to open it.`;
+		throw new Error([failed, ...taken].join("\n"));
 	});
 	return [
 		`Run \`${slug}\` has started.`,
 		...whereIs(run, dir, caller.agent_dir),
-		...takenOver(run),
+		...taken,
 		"",
 		"Handed over:",
 		...handedOver(run, references),
