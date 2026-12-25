@@ -35,6 +35,8 @@ report "argv=$(b64 "$0"),$(b64 "$launch"):cwd=$(b64 "$PWD")"
 trap : INT
 "$launch" # not exec: the pid of the report has to stay this script's
 code=$?
+# From here on Ctrl-C does nothing: it would end date or shasum, and Rex refuses a clear=1 without them.
+trap '' INT
 # 129, 137, 143: SIGHUP, SIGKILL or SIGTERM ended it, as when the terminal goes away. Then the tab is to come back.
 case $code in 129 | 137 | 143) ;; *) report clear=1 ;; esac
 exit "$code"

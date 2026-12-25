@@ -170,16 +170,38 @@ for (const signal of ["SIGHUP", "SIGTERM"] as const)
 		assert.equal((await ended).reports.length, 1); // the code is script(1)'s own
 	});
 
-test("Ctrl-C ends the launch file, and the script clears and exits with 130", { skip }, async (t) => {
-	const { ended, scriptPid } = await looping(t);
-	// As the terminal sends it: to the tab's whole group. Under util-linux script that is not the script's pid.
+/** Ctrl-C as the terminal sends it: to the tab's whole group. Under util-linux script that is not the script's pid. */
+function ctrlC(scriptPid: number): () => void {
 	const groupOf = (pid: number) => Number(spawnSync("ps", ["-o", "pgid=", "-p", `${pid}`]).stdout.toString());
 	const group = groupOf(scriptPid);
 	assert.ok(group > 1 && group !== groupOf(process.pid), `the terminal's group is ${group}`); // never our own
-	process.kill(-group, "SIGINT");
+	return () => process.kill(-group, "SIGINT");
+}
+
+test("Ctrl-C ends the launch file, and the script clears and exits with 130", { skip }, async (t) => {
+	const { ended, scriptPid } = await looping(t);
+	ctrlC(scriptPid)();
 	const { code, reports } = await ended;
 	assert.deepEqual([code, reports.length], [130, 2]);
 	assert.equal(fieldsOf(reports[1]).clear, "1");
+});
+
+test("more Ctrl-C while the script clears leave the clear=1 whole", { skip }, async (t) => {
+	const { ended, scriptPid } = await looping(t);
+	const press = ctrlC(scriptPid);
+	press();
+	// One every millisecond while the script lives: some arrive while date and shasum run.
+	while (runs(scriptPid)) {
+		try {
+			press();
+		} catch {
+			break; // the group has ended
+		}
+		await new Promise((resolve) => setTimeout(resolve, 1));
+	}
+	const { code, reports } = await ended;
+	assert.deepEqual([code, reports.length], [130, 2]);
+	assert.equal(fieldsOf(reports[1]).clear, "1"); // with its mac
 });
 
 const USAGE = "usage: rex-tab.sh <launch file of an orchestrator>";
