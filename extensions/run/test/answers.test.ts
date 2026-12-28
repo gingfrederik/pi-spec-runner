@@ -227,3 +227,27 @@ test("the finish accounts for every item that the steps left to the owner", () =
 	for (const x of [{}, { owner_tasks: [], no_tasks: [] }]) assert.equal(problems(x, none), "");
 	assert.match(problems({ no_tasks: [drop(1)] }, none), /^There is no item 1: the steps left nothing to the owner\. Leave out/);
 });
+
+test("the finish validates key_choices against recorded choices and step decisions", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	h.send({ type: "noted", notes: [], changes: [], choices: [{ choice: "SQLite", reason: "small", alternatives: [] }] });
+	h.finish({ "p1-execute": { decisions: ["renamed err"] } });
+	const none = new Host({ plans: [draft("a")] }).state;
+	const problems = (x: object, state = h.state) =>
+		answerProblems(state, { kind: "finish" }, { kind: "finish", opening: "x", ...x }, SPEC).join("\n");
+	const key = (from: number[], choice = "Use SQLite", reason = "small") => ({ choice, reason, from });
+	const cases: [object, RegExp][] = [
+		[{ key_choices: [key([1])] }, /^$/],
+		[{ key_choices: [key([1, 2])] }, /^$/],
+		[{ key_choices: [] }, /^$/],
+		[{}, /^key_choices is missing/],
+		[{ key_choices: [key([1], " ")] }, /^A key choice has no text/],
+		[{ key_choices: [key([1], "SQLite", " ")] }, /^The key choice "SQLite" has no reason/],
+		[{ key_choices: [key([])] }, /^The key choice "Use SQLite" names no item/],
+		[{ key_choices: [key([1, 3, 0])] }, /^There is no choice item 3, 0: they go from 1 to 2\.$/],
+	];
+	for (const [x, want] of cases) assert.match(problems(x), want, JSON.stringify(x));
+	for (const x of [{}, { key_choices: [] }]) assert.equal(problems(x, none), "");
+	assert.match(problems({ key_choices: [key([1])] }, none), /^There are no recorded choices/);
+});

@@ -692,3 +692,23 @@ test("a blocked plan keeps its branch after the merge", async (t) => {
 	assert.deepEqual([statuses(run), branches(repo), worktrees(repo)], [["blocked", "merged"], ["demo-1-a", "main"], 2]);
 	assertKept(ended, 1);
 });
+
+test("choices.md holds every choice while report.md shows the curated key choices", async (t) => {
+	const { dir, report } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step) => (step === "p1-execute" ? { decisions: ["renamed err", "used SQLite"] } : {}),
+		answer: (d) =>
+			d.kind === "finish"
+				? {
+						kind: "finish",
+						opening: "Built a.",
+						key_choices: [{ choice: "Use SQLite", reason: "keeps it local", alternatives: ["Redis"], from: [2] }],
+					}
+				: undefined,
+	});
+	assert.ok(fs.existsSync(dir.choices), "choices.md was written");
+	const full = fs.readFileSync(dir.choices, "utf8");
+	assert.match(full, /### `p1-execute`\n\n- renamed err\n- used SQLite/);
+	assert.match(report, /- \*\*Use SQLite\*\*\n  - Reason: keeps it local\n  - Alternatives: Redis\n\nAll choices \(2\): `.*choices\.md`/);
+	assert.doesNotMatch(report, /renamed err/);
+});

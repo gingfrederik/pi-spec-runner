@@ -154,3 +154,25 @@ export function ownerItems(state: RunState): { step: string; text: string }[] {
 	const items = allSteps(state).flatMap(({ name, report }) => (report?.manual_checks ?? []).map((text) => ({ step: name, text: oneLine(text) })));
 	return items.filter(({ text }, i) => text && items.findIndex((x) => x.text === text) === i);
 }
+
+/** One choice made by the orchestrator (`source: null`) or a step (`source: step.name`). */
+export type ChoiceItem = { source: string | null; choice: string; reason: string; alternatives: string[] };
+
+/** Every choice of the orchestrator and every decision of the steps, in order. */
+export function choiceItems(state: RunState): ChoiceItem[] {
+	const made: ChoiceItem[] = state.choices
+		.filter(({ choice }) => oneLine(choice))
+		.map(({ choice, reason, alternatives }) => ({
+			source: null,
+			choice: oneLine(choice),
+			reason: oneLine(reason),
+			alternatives: alternatives.map(oneLine).filter(Boolean),
+		}));
+	const decided: ChoiceItem[] = allSteps(state).flatMap(({ name, report }) =>
+		(report?.decisions ?? [])
+			.map(oneLine)
+			.filter(Boolean)
+			.map((choice) => ({ source: name, choice, reason: "", alternatives: [] })),
+	);
+	return [...made, ...decided];
+}

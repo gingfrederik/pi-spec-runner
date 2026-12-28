@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { openSync, orderProblems } from "../core/after.ts";
-import { auditsDone, lastResults, outcome, ownerItems, plansDone } from "../core/outcome.ts";
+import { auditsDone, choiceItems, lastResults, outcome, ownerItems, plansDone } from "../core/outcome.ts";
 import { verdict } from "../core/checks.ts";
 import { finalCommit, inTail } from "../core/plans.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -139,6 +139,21 @@ test("what the steps left to the owner is numbered once per text, in the order i
 	h.finish({ "p2-plan": { manual_checks: ["e", "a"] } });
 	assert.deepEqual(ownerItems(h.state), [
 		{ step: "p1-execute", text: "b c" }, { step: "p1-execute", text: "a" }, { step: "audit1", text: "d" }, { step: "p2-plan", text: "e" },
+	]);
+});
+
+test("choices and step decisions are collected in order with whitespace normalized", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	h.send({
+		type: "noted", notes: [], changes: [],
+		choices: [{ choice: "Use\nSQLite", reason: "it is\nsmall", alternatives: ["files", " "] }],
+	});
+	h.finish({ "p1-plan": { decisions: ["split\nmodule", " "] }, "p1-execute": { decisions: ["added index"] } });
+	assert.deepEqual(choiceItems(h.state), [
+		{ source: null, choice: "Use SQLite", reason: "it is small", alternatives: ["files"] },
+		{ source: "p1-plan", choice: "split module", reason: "", alternatives: [] },
+		{ source: "p1-execute", choice: "added index", reason: "", alternatives: [] },
 	]);
 });
 

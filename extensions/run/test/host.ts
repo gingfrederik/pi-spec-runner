@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
-import { ownerItems, tipCounts } from "../core/outcome.ts";
+import { choiceItems, ownerItems, tipCounts } from "../core/outcome.ts";
 import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
 import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
@@ -40,10 +40,23 @@ function deepFreeze<T>(value: T): T {
 	return value;
 }
 
-/** An answer to `finish` that leaves every item to the owner, as the steps wrote it. */
+/** An answer to `finish` that leaves every item to the owner and keeps every choice, as recorded. */
 export function finishAll(state: RunState): Answer {
 	const items = ownerItems(state);
-	return { kind: "finish", opening: "Done.", ...(items.length && { owner_tasks: items.map(({ text }, i) => ({ text, from: [i + 1] })) }) };
+	const choices = choiceItems(state);
+	return {
+		kind: "finish",
+		opening: "Done.",
+		...(items.length && { owner_tasks: items.map(({ text }, i) => ({ text, from: [i + 1] })) }),
+		...(choices.length && {
+			key_choices: choices.map((c, i) => ({
+				choice: c.source ? `${c.choice} (${c.source})` : c.choice,
+				reason: c.reason || c.source!,
+				alternatives: c.alternatives,
+				from: [i + 1],
+			})),
+		}),
+	};
 }
 
 const decisionName = (d: Decision) => ("plan" in d && d.plan !== null ? `${d.kind} p${d.plan}` : d.kind);

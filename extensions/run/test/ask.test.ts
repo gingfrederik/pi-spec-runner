@@ -446,7 +446,26 @@ test("the finish numbers what the steps left to the owner, and asks for no list 
 	const none = new Host({ plans: [draft("a")] });
 	const alone = recording(none);
 	none.finish();
-	assert.doesNotMatch(textFor(alone, "finish", []), /owner_tasks|no_tasks|left to the owner/);
+	assert.doesNotMatch(textFor(alone, "finish", []), /owner_tasks|no_tasks|left to the owner|key_choices/);
+});
+
+test("the finish numbers recorded choices and step decisions for curation", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.state = { ...h.state, language: "Traditional Chinese" };
+	const asked = recording(h);
+	h.go();
+	h.send({
+		type: "noted", notes: [], changes: [],
+		choices: [{ choice: "Use SQLite", reason: "small", alternatives: ["Redis"] }],
+	});
+	h.finish({ "p1-execute": { decisions: ["renamed err"] } });
+	textFor(asked, "finish", [
+		"1. [orchestrator] Use SQLite — Reason: small — Alternatives: Redis",
+		"2. [p1-execute] renamed err",
+		"`key_choices`",
+		"in Traditional Chinese",
+		"separate log file",
+	]);
 });
 
 test("a stop that an end check met is told as one, and not as the audit's", () => {

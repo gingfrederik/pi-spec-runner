@@ -13,7 +13,7 @@ import { fenced } from "../core/markdown.ts";
 import { outcome, tipCounts } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
-import { mergedAs, reportText } from "../core/report.ts";
+import { choicesText, mergedAs, reportText } from "../core/report.ts";
 import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
@@ -519,7 +519,9 @@ export class RunHost {
 	}
 
 	private writeReport(): Unsent {
-		const text = this.composeReport();
+		const choices = orNull(() => choicesText(this.state));
+		if (choices) writeAtomic(this.dir.choices, choices);
+		const text = this.composeReport(choices ? this.dir.choices : undefined);
 		writeAtomic(this.dir.report, text);
 		// He has read the report of a run that he then orders to merge.
 		this.options.show(this.state.resumed.at(-1)?.by === "merge" ? mergeLine(this.state) : text);
@@ -527,7 +529,7 @@ export class RunHost {
 	}
 
 	/** Always a text: a run never ends without a report. */
-	private composeReport(): string {
+	private composeReport(choices_file?: string): string {
 		const run = this.state;
 		const git = (...args: string[]) => orNull(() => runGit(["-C", run.main_checkout, ...args]).trim());
 		const branch = branchRef(run.slug);
@@ -538,6 +540,7 @@ export class RunHost {
 			diff_stat: changed && git("diff", "--stat", ...changed),
 			report_dir: this.dir.root,
 			report_of: (step: string) => this.dir.step(step).report,
+			...(choices_file && { choices_file }),
 		};
 		try {
 			return reportText(run, facts);

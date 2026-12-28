@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerProblems } from "../core/answers.ts";
 import type { Decision } from "../core/protocol.ts";
-import { isEnglish, LABELS, reportText } from "../core/report.ts";
+import { isEnglish, LABELS, choicesText, reportText } from "../core/report.ts";
 import type { RunState, StepReport } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const FACTS = {
 	head: "abc1234", diff_stat: " a.ts | 2 +-\n 1 file changed", report_dir: "/runs/demo",
 	report_of: (step: string) => `/runs/demo/steps/${step}/report.json`,
+	choices_file: "/runs/demo/choices.md",
 };
 const WORDS = "Stop and report when the price is over 200 dollars.";
 
@@ -201,7 +202,7 @@ test("the same manual check from two steps appears once, and a rejected finding 
 	const text = report(h);
 	assert.equal(text.split("try it on a phone").length, 2, text);
 	assertHas(section(text, "Only you can do"), "- try it on a phone");
-	assertHas(section(text, "Choices made for you"), "- used SQLite (p1-execute)");
+	assertHas(section(text, "Choices made for you"), "- **used SQLite (p1-execute)**\n  - Reason: p1-execute", "All choices (1): `/runs/demo/choices.md`");
 	const findings = section(text, "Findings not fixed");
 	assertHas(findings, "- Plan 1 `a`, F1 (not blocking, filed by p1-review1): f0 — rejected: it is intended",
 		"- Plan 1 `a`, F3 (not blocking, filed by p1-review1): f2 — not answered");
@@ -220,7 +221,11 @@ test("the choices, the warnings, the leaked plan files, the run's files and the 
 	h.t += 2 * 60 * 60_000;
 	h.finish();
 	const text = report(h);
-	assertHas(section(text, "Choices made for you"), "- SQLite — Reason: it is small — Alternatives: files; Redis");
+	assertHas(
+		section(text, "Choices made for you"),
+		"- **SQLite**\n  - Reason: it is small\n  - Alternatives: files; Redis",
+		"All choices (1): `/runs/demo/choices.md`",
+	);
 	assertHas(section(text, "Also"), "- the disk was full", "- Plan files merged with Plan 1 `a`: `docs/superpowers/plans/a.md`",
 		"- Run files: `/runs/demo`");
 	assert.match(text, /^- Total time: 2 h \d min$/m);
@@ -656,7 +661,7 @@ test("what the steps of a merge decided, found and left to the owner is in the r
 	h.integrate();
 	h.report("main1-sync", { decisions: ["kept both"], manual_checks: ["look at a.txt"], ...blockers(0, 1) });
 	const text = report(h);
-	assertHas(section(text, "Choices made for you"), "- kept both (main1-sync)");
+	assertHas(section(text, "Choices made for you"), "- **kept both** (`main1-sync`)", "All choices (1): `/runs/demo/choices.md`");
 	assertHas(section(text, "Only you can do"), "- look at a.txt");
 	assertHas(section(text, "Findings not fixed"), "- at the merge into `main` (not blocking, filed by main1-sync): f0");
 });
@@ -710,7 +715,7 @@ test("a second report does not say that it has no opening lines, when only the f
 	h.feedBack();
 	h.finish();
 	assert.ok(h.state.opening!.text);
-	assert.match(section(report(h), "Choices made for you"), /- The report of 2026-01-01 00:0\d UTC has no opening lines\. — /);
+	assert.match(section(report(h), "Choices made for you"), /- \*\*The report of 2026-01-01 00:0\d UTC has no opening lines\.\*\*\n  - Reason: /);
 	assert.ok(ended);
 });
 
@@ -718,7 +723,7 @@ test("a report without opening lines says that the owner's list is the steps' on
 	const h = new Host({ plans: [draft("a")] });
 	silent(h, "finish");
 	h.finish({ "p1-execute": { manual_checks: ["try it"] } });
-	assert.match(section(report(h), "Choices made for you"), /has no opening lines, and lists what only you can do as the steps wrote it\. — /);
+	assert.match(section(report(h), "Choices made for you"), /has no opening lines, and lists what only you can do as the steps wrote it\.\*\*\n  - Reason: /);
 });
 
 test("a run that ended without a setup and went on says when that was", () => {
@@ -729,7 +734,85 @@ test("a run that ended without a setup and went on says when that was", () => {
 	h.rule();
 	h.finish();
 	assert.equal(report(h).split("\n")[0], "# demo: complete");
-	assert.match(section(report(h), "Choices made for you"), /- At 2026-01-01 00:0\d UTC the run ended before its first plan\. — /);
+	assert.match(section(report(h), "Choices made for you"), /- \*\*At 2026-01-01 00:0\d UTC the run ended before its first plan\.\*\*\n  - Reason: /);
+});
+
+test("key choices are curated in the report, separated by blank lines, and all raw choices stay in choices.md", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	h.send({
+		type: "noted", notes: [], changes: [],
+		choices: [
+			{ choice: "Single lane", reason: "no parallel rule", alternatives: [] },
+			{ choice: "Use SQLite for *local* cache", reason: "zero dependencies", alternatives: ["Redis", "files"] },
+		],
+	});
+	h.answer = (d) => (d.kind !== "finish" ? h.answerDefault(d) : {
+		kind: "finish",
+		opening: "Done.",
+		key_choices: [
+			{ choice: "Use SQLite for *local* cache", reason: "zero dependencies", alternatives: ["Redis", "files"], from: [2, 3] },
+		],
+	});
+	h.finish({
+		"p1-plan": { decisions: ["placed helper in `cache/*.ts`", "renamed err variable"] },
+		"p1-execute": { decisions: ["split long test function"] },
+	});
+	const choicesSection = section(report(h), "Choices made for you");
+	assertHas(
+		choicesSection,
+		"- **Use SQLite for \\*local\\* cache**\n  - Reason: zero dependencies\n  - Alternatives: Redis; files",
+		"All choices (5): `/runs/demo/choices.md`",
+	);
+	assert.doesNotMatch(choicesSection, /Single lane|renamed err|split long test/);
+
+	// Post-report merge step decisions are appended after curated key choices.
+	h.syncs = [{ conflict: "a.txt" }];
+	h.integrate();
+	h.report("main1-sync", { decisions: ["kept both sides"] });
+	const afterMerge = section(report(h), "Choices made for you");
+	assertHas(
+		afterMerge,
+		"- **Use SQLite for \\*local\\* cache**\n  - Reason: zero dependencies\n  - Alternatives: Redis; files\n\n- **kept both sides** (`main1-sync`)",
+		"All choices (6): `/runs/demo/choices.md`",
+	);
+
+	// choices.md preserves every raw orchestrator choice and step decision, grouped clearly.
+	const full = choicesText(h.state);
+	assertHas(
+		full,
+		"# demo: All choices",
+		"## Orchestrator",
+		"- **Single lane**\n  - Reason: no parallel rule",
+		"- **Use SQLite for \\*local\\* cache**\n  - Reason: zero dependencies\n  - Alternatives: Redis; files",
+		"## Step decisions",
+		"### `p1-plan`\n\n- placed helper in `cache/*.ts`\n- renamed err variable",
+		"### `p1-execute`\n\n- split long test function",
+		"### `main1-sync`\n\n- kept both sides",
+	);
+});
+
+test("when no choices are key, the report says so and still links all choices", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.answer = (d) => (d.kind !== "finish" ? h.answerDefault(d) : { kind: "finish", opening: "Done.", key_choices: [] });
+	h.finish({ "p1-execute": { decisions: ["renamed err", "formatted imports"] } });
+	assert.equal(
+		section(report(h), "Choices made for you"),
+		"## Choices made for you\n\nNo key choices.\n\nAll choices (2): `/runs/demo/choices.md`\n",
+	);
+	assert.equal(choicesText(new Host({ plans: [draft("a")] }).state), "");
+});
+
+test("an opening without key_choices falls back to all recorded choices formatted cleanly", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	h.send({ type: "noted", notes: [], changes: [], choices: [{ choice: "Use SQLite", reason: "small", alternatives: [] }] });
+	h.finish({ "p1-execute": { decisions: ["added index"] } });
+	h.state = { ...h.state, opening: { text: "Done." } };
+	assertHas(
+		section(report(h), "Choices made for you"),
+		"- **Use SQLite**\n  - Reason: small\n\n- **added index** (`p1-execute`)\n\nAll choices (2): `/runs/demo/choices.md`",
+	);
 });
 
 /** Runs whose reports have every section and every label between them, without a word of a label in what sessions and the repo wrote. */
@@ -795,9 +878,12 @@ function everything(): RunState[] {
 	failed.go();
 	const audit = new Host({ plans: [draft("a")] });
 	audit.finish({ audit1: { status: "failed" }, "audit1-2": { status: "failed" } });
+	const noKey = new Host({ plans: [draft("a")] });
+	noKey.answer = (d) => (d.kind !== "finish" ? noKey.answerDefault(d) : { kind: "finish", opening: "o1", key_choices: [] });
+	noKey.finish({ "p1-execute": { decisions: ["d2"] } });
 	const states = [
 		running, halted, refused, h.state, e.state, merged, b.state, without("p2 merge"), endedPrompts({ checks: [] }).state, failed.state,
-		audit.state, { ...m.state, head: "m9" },
+		audit.state, { ...m.state, head: "m9" }, noKey.state,
 	];
 	// Code's own reasons are in English.
 	const why = (reason: string, plan: RunState["plans"][number]) => (plan.why ? { ...plan.why, reason } : null);
@@ -810,7 +896,9 @@ function everything(): RunState[] {
 test("every heading and fixed word goes through the labels", () => {
 	const labels = Object.fromEntries(LABELS.map((label) => [label, `«${label}»`]));
 	const texts = everything().flatMap((state) =>
-		["", null].map((diff_stat) => reportText({ ...state, opening: { text: "o1", labels } }, { ...FACTS, diff_stat })),
+		["", null].map((diff_stat) =>
+			reportText({ ...state, opening: { text: "o1", labels, ...(state.opening?.key_choices && { key_choices: state.opening.key_choices }) } }, { ...FACTS, diff_stat }),
+		),
 	);
 	const escaped = (label: string) => label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	for (const text of texts) {

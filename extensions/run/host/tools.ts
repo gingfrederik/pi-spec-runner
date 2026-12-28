@@ -346,7 +346,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_finish",
 		label: "Finish the run",
-		description: "Answer the decision `finish`: the first lines of the report, and what is left to the owner.",
+		description: "Answer the decision `finish`: the first lines of the report, what is left to the owner, and key choices.",
 		parameters: Type.Object({
 			opening: Type.String({ description: "At most 5 lines: what was built, and what to look at first." }),
 			labels: Type.Optional(env("From each English word of the report to its translation. Required unless the report is in English.")),
@@ -366,6 +366,21 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 						why: Type.String({ description: "Why the owner has nothing to do." }),
 					}),
 					{ description: "The items that are no work for the owner. Every number is in one of the two lists, once." },
+				),
+			),
+			key_choices: Type.Optional(
+				Type.Array(
+					Type.Object({
+						choice: Type.String({ description: "Short title of what was decided, in the report's language." }),
+						reason: Type.String({ description: "Concise one-line reason." }),
+						alternatives: Type.Optional(list("Notable alternatives considered, if any. Leave out or [] when none.")),
+						from: Type.Array(Type.Number(), { description: "The numbers of the recorded choice items this covers." }),
+					}),
+					{
+						description:
+							"Key choices that matter to the owner (leave out routine setup, lint/test tweaks, and implementation details). " +
+							"Required when the message numbers choices; [] when none are notable.",
+					},
 				),
 			),
 		}),

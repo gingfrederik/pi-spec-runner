@@ -1,8 +1,8 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
 import { badSync } from "./after.ts";
 import { isPrompt } from "./checks.ts";
-import { fenced, inlineCode, oneLine, utc } from "./markdown.ts";
-import { allSteps, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
+import { bold, fenced, inlineCode, oneLine, utc } from "./markdown.ts";
+import { allSteps, choiceItems, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
 import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
 import type { Check, CheckResult, Choice, Delivery, Filed, Finding, Plan, RunState, Step, Time } from "./state.ts";
 
@@ -26,7 +26,7 @@ export const LABELS = [
 	"It is not known what this repo checks: nobody checked this work.",
 	// Result, audit, choices, findings and the rest
 	"Integration branch", "Head", "Changes", "none", "git could not tell", "Not merged into", "Gaps", "Gaps left", "Reason",
-	"Alternatives", "not blocking", "filed by", "rejected", "deferred", "not answered", "opened again", "other steps",
+	"Alternatives", "No key choices.", "All choices", "not blocking", "filed by", "rejected", "deferred", "not answered", "opened again", "other steps",
 	"Plan files merged with", "Total time", "Run files",
 	// What the owner ordered after the report
 	"Ruling", "Feedback", "Merge into", "refused", "Merged into", "as", "Still there",
@@ -41,7 +41,7 @@ const MAX_AT_TOP = 300;
 
 type Say = (label: (typeof LABELS)[number]) => string;
 /** head: of the integration branch. diff_stat: what the run changed, null when git could not say it. report_of: the file of a step's report. */
-type Facts = { head: string; diff_stat: string | null; report_dir: string; report_of: (step: string) => string };
+type Facts = { head: string; diff_stat: string | null; report_dir: string; report_of: (step: string) => string; choices_file?: string };
 
 export function reportText(run: RunState, facts: Facts): string {
 	const say: Say = (label) => run.opening?.labels?.[label] || label;
@@ -57,7 +57,7 @@ export function reportText(run: RunState, facts: Facts): string {
 		section(say("After the report"), orderLines(run, say)),
 		section(say("Plans"), planLines(run, say)),
 		section(say("Audit"), auditLines(run, say)),
-		section(say("Choices made for you"), choiceLines(run, say)),
+		section(say("Choices made for you"), choiceLines(run, facts, say)),
 		section(say("Only you can do"), ownerLines(run)),
 		section(say("Findings not fixed"), findingLines(run, say)),
 		section(say("Also"), alsoLines(run, facts, say)),
@@ -321,21 +321,60 @@ function auditLines({ audits }: RunState, say: Say): string[] {
 	return [...rounds, ...(left.length ? [`- ${say("Gaps left")}`, ...left.map((gap) => `  - ${oneLine(gap)}`)] : [])];
 }
 
-function choiceLines(run: RunState, say: Say): string[] {
-	const made = ({ choice, reason, alternatives }: Choice) => {
-		const others = alternatives.length ? ` — ${say("Alternatives")}: ${alternatives.map(oneLine).join("; ")}` : "";
-		return `- ${oneLine(choice)} — ${say("Reason")}: ${oneLine(reason)}${others}`;
-	};
-	const decided = allSteps(run).flatMap((s) => (s.report?.decisions ?? []).map((d) => `- ${oneLine(d)} (${s.name})`));
-	return [...run.choices.map(made), ...decided];
+/** Deliveries from merge orders that came after the last `finish` decision. */
+function laterMerges(run: RunState): RunState {
+	const merges = run.resumed.length - 1 - run.resumed.findLastIndex((r) => r.by !== "merge");
+	return { ...run, choices: [], plans: [], audits: [], deliveries: run.deliveries.slice(run.deliveries.length - merges) };
+}
+
+function formatChoice({ choice, reason, alternatives }: Choice, say: Say): string {
+	const lines = [`- ${bold(choice)}`];
+	const why = oneLine(reason);
+	if (why) lines.push(`  - ${say("Reason")}: ${why}`);
+	const alts = alternatives.map(oneLine).filter(Boolean);
+	if (alts.length) lines.push(`  - ${say("Alternatives")}: ${alts.join("; ")}`);
+	return lines.join("\n");
+}
+
+const formatStepDecision = (text: string, step: string) => `- ${bold(text)} (\`${step}\`)`;
+
+function choiceLines(run: RunState, { choices_file }: Facts, say: Say): string[] {
+	const all = choiceItems(run);
+	const curated = run.opening?.key_choices;
+	if (!all.length && !curated?.length) return [];
+	const entries = curated !== undefined
+		? [
+				...curated.map((c) => formatChoice(c, say)),
+				...choiceItems(laterMerges(run)).map((item) => formatStepDecision(item.choice, item.source!)),
+			]
+		: all.map((item) => (item.source ? formatStepDecision(item.choice, item.source) : formatChoice(item, say)));
+	const body = entries.length ? entries.flatMap((entry, i) => (i ? ["", entry] : [entry])) : [say("No key choices.")];
+	const link = choices_file && all.length ? ["", `${say("All choices")} (${all.length}): \`${choices_file}\``] : [];
+	return [...body, ...link];
+}
+
+/** Every choice of the orchestrator and every decision of the steps, for `choices.md`. "" when there are none. */
+export function choicesText(run: RunState): string {
+	const say: Say = (label) => run.opening?.labels?.[label] || label;
+	const orchestrator = run.choices.filter(({ choice }) => oneLine(choice)).map((c) => formatChoice(c, say));
+	const byStep = allSteps(run).flatMap(({ name, report }) => {
+		const items = (report?.decisions ?? []).map(oneLine).filter(Boolean);
+		if (!items.length) return [];
+		return [`### \`${name}\`\n\n${items.map((d) => `- ${d}`).join("\n")}`];
+	});
+	if (!orchestrator.length && !byStep.length) return "";
+	const blocks = [
+		`# ${run.slug}: ${say("All choices")}`,
+		...(orchestrator.length ? [`## Orchestrator\n\n${orchestrator.join("\n\n")}`] : []),
+		...(byStep.length ? [`## Step decisions\n\n${byStep.join("\n\n")}`] : []),
+	];
+	return `${blocks.join("\n\n")}\n`;
 }
 
 /** The model's list, and as they are the items of the merges that came after it. Without a list: what the steps wrote. */
 function ownerLines(run: RunState): string[] {
-	const merges = run.resumed.length - 1 - run.resumed.findLastIndex((r) => r.by !== "merge");
-	const later = { ...run, plans: [], audits: [], deliveries: run.deliveries.slice(run.deliveries.length - merges) };
 	const tasks = run.opening?.owner_tasks;
-	const items = ownerItems(tasks ? later : run).map(({ text }) => text);
+	const items = ownerItems(tasks ? laterMerges(run) : run).map(({ text }) => text);
 	return [...new Set([...(tasks ?? []), ...items])].map((task) => `- ${task}`);
 }
 

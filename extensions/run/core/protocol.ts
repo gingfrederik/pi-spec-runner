@@ -69,6 +69,7 @@ export type Answer =
 			labels?: Record<string, string>; // the report's own words in the owner's language
 			owner_tasks?: { text: string; from: number[] }[]; // from: the numbers of the `ownerItems` that it stands for, from 1
 			no_tasks?: { item: number; why: string }[]; // the items that are no work for the owner
+			key_choices?: { choice: string; reason: string; alternatives?: string[]; from: number[] }[]; // curated from `choiceItems`, 1-based
 	  };
 
 /** How a turn ended that brought no answer. */

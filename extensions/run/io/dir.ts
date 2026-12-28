@@ -18,6 +18,7 @@ export type RunDir = {
 	questions: string;
 	verify: string;
 	report: string;
+	choices: string;
 	orchestrator: StepDir;
 	plan(n: number): string;
 	step(name: string): StepDir;
@@ -58,6 +59,7 @@ export function runDir(root: string): RunDir {
 		questions: at("questions"),
 		verify: at("verify"),
 		report: at("report.md"),
+		choices: at("choices.md"),
 		orchestrator: session("orchestrator"),
 		plan: (n) => at("plans", `${n}.md`),
 		step: (name) => session("steps", name),

@@ -1,6 +1,6 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
-import { ownerItems } from "./outcome.ts";
+import { choiceItems, ownerItems } from "./outcome.ts";
 import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import type { Plan, RunState, Setup } from "./state.ts";
@@ -31,7 +31,12 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 		case "stop_check":
 			return blank(answer.evidence) ? ["evidence is empty: say what shows whether the stop point is met."] : [];
 		case "finish":
-			return [...openingProblems(answer.opening), ...labelProblems(state.language, answer.labels), ...taskProblems(state, answer)];
+			return [
+				...openingProblems(answer.opening),
+				...labelProblems(state.language, answer.labels),
+				...taskProblems(state, answer),
+				...choiceProblems(state, answer),
+			];
 	}
 }
 
@@ -72,6 +77,28 @@ function taskProblems(state: RunState, { owner_tasks = [], no_tasks = [] }: Extr
 		...(missing.length ? [`Not accounted for: ${missing.join(", ")}. Put each into the \`from\` of an owner task, or into \`no_tasks\` with the reason.`] : []),
 		...(unknown.length ? [`There is no item ${unknown.join(", ")}: ${range}`] : []),
 		...(twice.length ? [`Named more than once: ${twice.join(", ")}. Each number belongs in one place.`] : []),
+	];
+}
+
+/** Curated key choices must reference recorded choice items, and be given when any were recorded. */
+function choiceProblems(state: RunState, { key_choices }: Extract<Answer, { kind: "finish" }>): string[] {
+	const count = choiceItems(state).length;
+	if (!count) {
+		return key_choices?.length ? ["There are no recorded choices: leave out `key_choices` or give `[]`."] : [];
+	}
+	if (key_choices === undefined) {
+		return ["key_choices is missing: list the choices that matter to the owner, or give [] when none do."];
+	}
+	const unknown = [...new Set(key_choices.flatMap(({ from }) => from).filter((n) => !Number.isInteger(n) || n < 1 || n > count))];
+	return [
+		...key_choices.filter(({ choice }) => blank(choice)).map(() => "A key choice has no text: say what was decided."),
+		...key_choices
+			.filter(({ choice, reason }) => !blank(choice) && blank(reason))
+			.map(({ choice }) => `The key choice ${JSON.stringify(choice)} has no reason: say why in one short line.`),
+		...key_choices
+			.filter(({ choice, from }) => !blank(choice) && !from.length)
+			.map(({ choice }) => `The key choice ${JSON.stringify(choice)} names no item: give in \`from\` the numbers that it stands for.`),
+		...(unknown.length ? [`There is no choice item ${unknown.join(", ")}: they go from 1 to ${count}.`] : []),
 	];
 }
 

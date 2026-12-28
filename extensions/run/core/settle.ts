@@ -57,9 +57,19 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			planOf(s, decision.plan).revision = "done";
 			return;
 		case "finish": {
-			const { opening, labels, owner_tasks, no_tasks } = answer as AnswerTo<"finish">;
+			const { opening, labels, owner_tasks, no_tasks, key_choices } = answer as AnswerTo<"finish">;
 			const tasks = (owner_tasks ?? []).map(({ text }) => oneLine(text));
-			s.opening = { text: opening, ...(labels && { labels }), ...((owner_tasks || no_tasks) && { owner_tasks: tasks }) };
+			const curated = key_choices?.map(({ choice, reason, alternatives = [] }) => ({
+				choice: oneLine(choice),
+				reason: oneLine(reason),
+				alternatives: alternatives.map(oneLine).filter(Boolean),
+			}));
+			s.opening = {
+				text: opening,
+				...(labels && { labels }),
+				...((owner_tasks || no_tasks) && { owner_tasks: tasks }),
+				...(curated && { key_choices: curated }),
+			};
 			return;
 		}
 	}

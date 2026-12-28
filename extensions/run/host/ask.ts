@@ -4,7 +4,7 @@ import type { Order } from "../core/after.ts";
 import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
+import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
@@ -236,6 +236,7 @@ function finishFacts(run: RunState): string {
 		...(items.length ? ["", "Open items:", bullets(items.map((item) => openItem(run, item)))] : []),
 		...(run.halt ? ["", haltText(run)] : []),
 		...ownerTasksAsked(run),
+		...choicesAsked(run),
 		// The steps' texts above tell of a check that was red, or that has to run yet. Before them this did not help: the opening said so too.
 		...(passed.length ? ["", `The run does these checks by itself, so never write that someone has to run them. They passed: ${passed.join(", ")}.`] : []),
 		"",
@@ -290,6 +291,27 @@ function ownerTasksAsked(run: RunState): string[] {
 		`Put what is still left for the owner into \`owner_tasks\`: each thing once, in one short line in ${run.language}, with the numbers that ` +
 			"it stands for as `from`. What is no work for the owner goes into `no_tasks`, each number with the reason as `why`: what the run " +
 			"did itself, what belongs to another plan of the run, and what a later step took back. Every number has to be in one of the two, once.",
+	];
+}
+
+function choicesAsked(run: RunState): string[] {
+	const items = choiceItems(run);
+	if (!items.length) return [];
+	const line = (item: ChoiceItem, i: number) => {
+		if (item.source) return `${i + 1}. [${item.source}] ${item.choice}`;
+		const reason = item.reason ? ` — Reason: ${item.reason}` : "";
+		const alts = item.alternatives.length ? ` — Alternatives: ${item.alternatives.join("; ")}` : "";
+		return `${i + 1}. [orchestrator] ${item.choice}${reason}${alts}`;
+	};
+	return [
+		"",
+		"Choices and step decisions recorded during the run (all of them are kept in a separate log file):",
+		...items.map(line),
+		`Put only the key choices that matter to the owner into \`key_choices\` (in ${run.language}, concise and scannable): ` +
+			"spec interpretations, scope or behavior deviations, architectural tradeoffs, excluded checks, or fallbacks/rulings the owner should review. " +
+			"Leave out routine setup (like single lane or omitted install command), internal refactors, lint/formatting/test tweaks, review recipes, and implementation details. " +
+			"Each entry has a short `choice`, a one-line `reason`, optional short `alternatives`, and `from` with the item numbers it covers (merge related items). " +
+			"Give `key_choices: []` when none are notable.",
 	];
 }
 
