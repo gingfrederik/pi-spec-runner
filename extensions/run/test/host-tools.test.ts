@@ -498,6 +498,20 @@ test("index.ts does not append ROLE_ENTRY for an orchestrator when attach fails,
 	assert.deepEqual(fOk.entries, [
 		{ customType: ROLE_ENTRY, data: { role: "orchestrator", run: dirOk.root, session_id: "s-test" } },
 	]);
+
+	// 5. Reload during takeLease settle after winning the lease: ROLE_ENTRY IS appended before shutdown completes so reload re-attaches.
+	const dirReload = runDir(makeTmp(t));
+	saveState(dirReload, aRun(makeTmp(t)));
+	process.env.SPEC_RUNNER_ROLE = JSON.stringify({ role: "orchestrator", run: dirReload.root });
+	const fReload = fakePi();
+	registerExtension(fReload.pi);
+	const starting = fReload.emitSessionStart();
+	await fReload.shutdown();
+	await starting;
+	assert.deepEqual(fReload.entries, [
+		{ customType: ROLE_ENTRY, data: { role: "orchestrator", run: dirReload.root, session_id: "s-test" } },
+	]);
+	assert.equal(fs.existsSync(dirReload.owner), false);
 });
 
 test("offerStart registers start_run with optional base_branch", () => {
