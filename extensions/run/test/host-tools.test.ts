@@ -421,6 +421,32 @@ test("stuck turn notifies warning instead of calling process.exit, and index.ts 
 	assert.equal(f.notifications[0]?.level, "warning");
 	assert.match(f.notifications[0]?.msg ?? "", /EISDIR/);
 	await f.shutdown();
+
+	// Exercise createHost's stuck callback end-to-end when an aborted turn never settles.
+	const dirStuck = runDir(makeTmp(t));
+	saveState(dirStuck, aRun(makeTmp(t), { setup: null }));
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+	let aborted = false;
+	const fStuck = fakePi();
+	fStuck.ctx.isIdle = () => false;
+	fStuck.ctx.abort = () => {
+		aborted = true;
+	};
+	const slotStuck = createOrchestratorSlot(fStuck.pi);
+	t.after(() => fStuck.shutdown());
+	const attaching = slotStuck.attach({ run: dirStuck.root }, fStuck.ctx);
+	t.mock.timers.tick(200);
+	assert.equal(await attaching, true);
+
+	for (let i = 0; i < 80 && fStuck.notifications.length === 0; i++) {
+		t.mock.timers.tick(30_000);
+		t.mock.timers.tick(10);
+		await new Promise<void>((r) => queueMicrotask(r));
+	}
+	assert.equal(aborted, true);
+	assert.equal(exited, false);
+	assert.equal(fStuck.notifications[0]?.level, "warning");
+	assert.match(fStuck.notifications[0]?.msg ?? "", /an aborted turn is stuck/);
 });
 
 test("index.ts does not append ROLE_ENTRY for an orchestrator when attach fails, and appends it when attach succeeds", async (t) => {
