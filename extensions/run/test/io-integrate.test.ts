@@ -743,3 +743,23 @@ test("syncMain and mergeMain refuse when Delivery.target does not exist", async 
 	assert.match(reason(await sync()), /branch no-such-branch does not exist/);
 	assert.match(reason(mergeMain(run)), /branch no-such-branch does not exist/);
 });
+
+test("delivery prompt checks run when Delivery.target is behind base_commit", async (t) => {
+	const { repo, run, go } = await ended(t);
+	const prompt = (name: string, paths: string[] = []): Check => ({ name, source: "AGENTS.md", at: ["plan"], paths, prompt: "Look." });
+	run.setup!.checks = [prompt("security", ["c.txt"]), prompt("other", ["other.txt"])];
+	// `ended` added c.txt in base_commit after the initial commit, while the plan only touched a.txt and new.txt.
+	git(repo, "branch", "release", `${run.base_commit}~1`);
+	run.deliveries = [{ ...anOrder(1), target: "release" }];
+	assert.deepEqual(await go(syncing), { type: "synced", moved: false });
+	run.deliveries = [{ ...anOrder(1), target: "release", moved: false }];
+	const behind = await go(verifying);
+	assert.ok(behind.type === "checked" && behind.plan === "main");
+	assert.deepEqual(behind.prompts, ["security"]);
+
+	// When the target branch is at base_commit, prompt checks are not re-run.
+	git(repo, "branch", "-f", "release", run.base_commit);
+	const same = await go(verifying);
+	assert.ok(same.type === "checked" && same.plan === "main");
+	assert.deepEqual(same.prompts, []);
+});

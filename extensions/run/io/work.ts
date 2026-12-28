@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
+import { branchExists } from "../../worktree/git.ts";
 import { openDelivery } from "../core/after.ts";
 import { allCommands, commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
@@ -147,13 +148,17 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 
 /**
  * The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow.
- * Before the merge into the main branch every command; the prompt checks looked at this content already, unless that branch
- * moved, or someone committed to the integration branch after the last plan's merge.
+ * Before the merge into the target branch every command; the prompt checks looked at this content already, unless that branch
+ * moved or differs from `base_commit`, or someone committed to the integration branch after the last plan's merge.
  */
 function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
 	const setup = setupOf(run);
 	if (work.plan === "main") {
-		const is_new = openDelivery(run)?.moved || tipOf(run.main_checkout, run.slug) !== run.head;
+		const target = deliveryTarget(run, openDelivery(run));
+		const is_new =
+			openDelivery(run)?.moved ||
+			tipOf(run.main_checkout, run.slug) !== run.head ||
+			(branchExists(run.main_checkout, target) && tipOf(run.main_checkout, target) !== run.base_commit);
 		return { commands: allCommands(setup), prompts: is_new ? promptsAt(setup, "plan") : [] };
 	}
 	if (work.plan === "end") {
