@@ -1,14 +1,13 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
-import type { Order } from "../core/after.ts";
-import { hasTwoLanes } from "../core/answers.ts";
+import { lastSyncDelivery, type Order } from "../core/after.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import type { CommandCheck, Plan, RunInfo, RunState, Step, Time } from "../core/state.ts";
+import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -74,11 +73,9 @@ function setupFacts(run: RunState): string {
 			"when the repo says a result must not be reused. `timeout_min` 60 unless the repo says more;",
 		"- `env`: environment variables a rule in the repo's instructions needs in every session and check, usually `{}`;",
 		"- `pi_flags`: extra `pi` flags the repo requires for every step session, usually `[]`;",
-		"- `lane_env`, as follows.",
+		"- `max_lanes` and `lane_env`, as follows.",
 		"",
-		"**Lanes.** `lane_env` holds one object per lane, at most 2, the first `{}`. Add a second lane only when the repo's instructions " +
-			"say that two plans may run at the same time. The second object holds the environment variables those instructions give for " +
-			"the second lane, `{}` when they give none. You never infer this yourself: instructions that do not say it mean one lane.",
+		"**Lanes.** Independent plans with non-overlapping `paths` run in parallel by default, with no lane limit (`lane_env: [{}]`, `max_lanes` omitted). Only set `max_lanes: 1` when the repo's instructions forbid parallel runs due to a shared resource (single simulator/device, fixed port, shared database, etc.). When the repo defines per-lane resource slots (such as devices or ports), pass one object per slot in `lane_env` (lane 0 may have variables too) and optionally cap with `max_lanes`.",
 	].join("\n");
 }
 
@@ -102,8 +99,8 @@ const SCOPE_RULE =
 
 function splitFacts(run: RunState, dir: RunDir): string {
 	const lanes =
-		"This run has two lanes. Give every plan `paths`: the directories or files it will write, repo-relative, including generated " +
-		"files it regenerates; when unsure, the wider directory.";
+		"This run allows parallel lanes. Give every plan `paths`: the directories or files it will write, repo-relative, including generated " +
+		"files it regenerates; when unsure, the wider directory (`.` for the whole repo).";
 	const red = run.baseline!.results.filter((r) => !r.ok).map((r) => `\`${r.check}\``);
 	return [
 		`Split the spec \`${dir.spec}\` into the fewest plans these rules allow; every plan costs a full plan, execute and review ` +
@@ -113,7 +110,7 @@ function splitFacts(run: RunState, dir: RunDir): string {
 		SCOPE_RULE,
 		"",
 		"Give `plans` in their order: they are numbered from 1, and `depends_on` names those numbers.",
-		...(hasTwoLanes(run) ? ["", lanes] : []),
+		...(allowsParallel(run) ? ["", lanes] : []),
 		...(red.length ? ["", `Red before the run, in the baseline: ${red.join(", ")}.`] : []),
 	].join("\n");
 }
@@ -125,7 +122,7 @@ const reportFiles = (plan: Plan, dir: RunDir) => plan.steps.filter((s) => s.repo
 
 function answerFacts(run: RunState, dir: RunDir, { question }: DecisionOf<"answer">): string {
 	const { step, text } = run.questions.find((q) => q.id === question)!;
-	const { plan } = stepOf(run, step)!;
+	const { plan, delivery } = stepOf(run, step)!;
 	const about = plan ? `, of ${planName(plan)}` : "";
 	const scope = plan ? [`Scope of that plan: ${oneLine(plan.scope)}`] : [];
 	const file = plan?.plan_path ? [`Its plan file: \`${plan.plan_path}\``] : [];
@@ -140,7 +137,7 @@ function answerFacts(run: RunState, dir: RunDir, { question }: DecisionOf<"answe
 		"The plans of the run:",
 		...run.plans.map(statusLine),
 		"",
-		`Say in \`text\` what the step should do. Never grant a merge, a push, or a change to \`${run.main_branch}\`.`,
+		`Say in \`text\` what the step should do. Never grant a merge, a push, or a change to \`${deliveryTarget(run, delivery)}\`.`,
 	].join("\n");
 }
 
@@ -180,16 +177,18 @@ function mergedStopFacts(run: RunState, plan: Plan): string {
 }
 
 /** Where a check ran that belongs to no plan. */
-const placeName = (run: RunState, at: "end" | "main") => (at === "end" ? "at the end of the run" : `at the merge into \`${run.main_branch}\``);
+const placeName = (run: RunState, at: "end" | "main", delivery?: Delivery | null) =>
+	at === "end" ? "at the end of the run" : `at the merge into \`${deliveryTarget(run, delivery)}\``;
 
 /** The decision names the checks as `run`: of a plan their place in its list, at the end the round's `g`, of a merge its `d`. */
 function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf<"compare">): string {
 	const plan = typeof at === "number" ? planOf(run, at) : null;
-	const round = at === "main" ? run.deliveries.find((x) => x.d === index) : run.audits.find((a) => a.g === index);
+	const delivery = at === "main" ? run.deliveries.find((x) => x.d === index) : null;
+	const round = delivery ?? run.audits.find((a) => a.g === index);
 	const now = plan ? plan.check_runs[index - 1] : round!.checks!;
 	// Only a command has a result in the baseline.
 	const { command } = run.setup!.checks.find((c) => c.name === check) as CommandCheck;
-	const where = typeof at === "number" ? `for ${planName(planOf(run, at))}` : placeName(run, at);
+	const where = typeof at === "number" ? `for ${planName(planOf(run, at))}` : placeName(run, at, delivery);
 	const logOf = (results: { check: string; log: string }[]) => results.find((r) => r.check === check)!.log;
 	return [
 		`The check \`${check}\` (\`${command}\`) is red ${where}, and it was red in the baseline before the run.`,
@@ -325,7 +324,7 @@ function openItem(run: RunState, { kind, plan, text, check }: OpenItem): string 
 		case "audit": return text;
 		case "gap": return `gap: ${text}`;
 		case "finding": return `blocking finding of plan ${plan}, not fixed: ${text}`;
-		case "sync": return `merge of \`${run.main_branch}\` into the run's branch: ${text}`;
+		case "sync": return `merge of \`${deliveryTarget(run, lastSyncDelivery(run))}\` into the run's branch: ${text}`;
 		case "check": return `check \`${text}\`: ${whyOpen(run, text, ownResults(run).get(text)!)}`;
 		case "unchecked": return `not checked by ${check}: ${text}`;
 	}
@@ -358,8 +357,9 @@ export function orderedText(run: RunState, order: Order): string {
 		case "integrate": {
 			const left = run.plans.filter((p) => p.status !== "merged");
 			const named = left.map((p) => `${statusLine(p)}, ${p.branch ? `branch \`${p.branch}\`` : "no branch"}`);
+			const target = order.target_branch?.trim() || run.main_branch;
 			return [
-				`Ordered: the merge into \`${run.main_branch}\` has begun, and what comes of it is shown in this tab.`,
+				`Ordered: the merge into \`${target}\` has begun, and what comes of it is shown in this tab.`,
 				...(left.length ? ["Not in the merge:", ...named, "Name them to the owner."] : []),
 				...(left.length || run.halt ? ["Say too that after the merge no ruling and no feedback is possible in this run."] : []),
 				only("was not taken"),
@@ -370,23 +370,26 @@ export function orderedText(run: RunState, order: Order): string {
 }
 
 /** What came of the last order to merge, in one line for the owner. */
-export function mergeLine({ deliveries, main_branch, halt }: RunState): string {
-	const result = deliveries.at(-1)!.result!;
+export function mergeLine(run: RunState): string {
+	const last = run.deliveries.at(-1)!;
+	const result = last.result!;
+	const target = deliveryTarget(run, last);
 	if ("commit" in result) {
 		const left = result.stayed.length ? ` Still there: ${oneLine(result.stayed.join("; "))}` : "";
-		return `Merged into \`${main_branch}\` as \`${result.commit}\`.${left}`;
+		return `Merged into \`${target}\` as \`${result.commit}\`.${left}`;
 	}
-	const repair = halt ? "rule on what halted the run" : "give feedback that repairs it";
-	return `Not merged into \`${main_branch}\`: ${oneLine(result.refused)}. Set that right and order the merge again, or ${repair}.`;
+	const repair = run.halt ? "rule on what halted the run" : "give feedback that repairs it";
+	return `Not merged into \`${target}\`: ${oneLine(result.refused)}. Set that right and order the merge again, or ${repair}.`;
 }
 
-function deliveryStatus({ deliveries, main_branch }: RunState): string[] {
-	const last = deliveries.at(-1);
+function deliveryStatus(run: RunState): string[] {
+	const last = run.deliveries.at(-1);
 	if (!last) return [];
 	const { result } = last;
-	if (!result) return [`The merge into \`${main_branch}\` is under way.`];
-	if ("refused" in result) return [`The last order to merge into \`${main_branch}\` was refused:\n${fenced(result.refused)}`];
-	return [`Merged into \`${main_branch}\` as \`${result.commit}\`.`, ...(result.stayed.length ? ["Still there:", ...result.stayed] : [])];
+	const target = deliveryTarget(run, last);
+	if (!result) return [`The merge into \`${target}\` is under way.`];
+	if ("refused" in result) return [`The last order to merge into \`${target}\` was refused:\n${fenced(result.refused)}`];
+	return [`Merged into \`${target}\` as \`${result.commit}\`.`, ...(result.stayed.length ? ["Still there:", ...result.stayed] : [])];
 }
 
 export function statusText(run: RunState, now: Time, dir: RunDir): string {
@@ -412,7 +415,8 @@ function decisionName(run: RunState, decision: Decision): string {
 		case "answer": return `answer (question \`${decision.question}\`)`;
 		case "stop_check": return `stop_check (${decision.plan === null ? endPlace(run) : `plan ${decision.plan}`})`;
 		case "compare": {
-			const where = typeof decision.plan === "number" ? `of plan ${decision.plan}` : placeName(run, decision.plan);
+			const delivery = decision.plan === "main" ? run.deliveries.find((d) => d.d === decision.run) : null;
+			const where = typeof decision.plan === "number" ? `of plan ${decision.plan}` : placeName(run, decision.plan, delivery);
 			return `compare (check \`${decision.check}\` ${where})`;
 		}
 		case "revise": return `revise (after plan ${decision.plan})`;

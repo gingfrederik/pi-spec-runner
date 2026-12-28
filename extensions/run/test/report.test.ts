@@ -925,3 +925,21 @@ test("English needs no labels, another language needs every one", () => {
 	assertHas(some, `"Plans"`, `"Audit"`);
 	assert.doesNotMatch(some, /"Checks"/);
 });
+
+test("report uses each delivery's target branch across headline, Result, Checks, Open items, and After the report", () => {
+	const h = endedPrompts({ checks: ["test"], prompts: ["look"] });
+	h.syncs = [{ conflict: "conflict" }];
+	h.integrate("release/v1");
+	h.report("main1-sync", { status: "failed", summary: "could not merge" });
+	assertHas(section(report(h), "Open items"), "- Merge into `release/v1`: main1-sync failed: could not merge");
+	assertHas(section(report(h), "Result"), "- Not merged into `release/v1`:");
+	h.syncs = [{ moved: true }];
+	h.integrate("release/v2");
+	h.report("main2-sync");
+	h.report("main2-check1");
+	const text = report(h);
+	assertHas(text.split("\n")[2], "Merged into `release/v2`");
+	assertHas(section(text, "Result"), "- Merged into `release/v2` as `main2`.");
+	assertHas(section(text, "Checks"), "at the merge into `release/v2`");
+	assertHas(section(text, "After the report"), "Merge into `release/v1`: refused", "Merge into `release/v2`: merged");
+});

@@ -8,7 +8,7 @@ import type { Order } from "../core/after.ts";
 import { apply } from "../core/apply.ts";
 import { newPlan, openFindings, stepOf, toRecheck, workKey } from "../core/plans.ts";
 import type { Answer, Decision, PlanDraft, RunEvent } from "../core/protocol.ts";
-import type { Check, CommandCheck, RunState, StepReport } from "../core/state.ts";
+import { type Check, type CommandCheck, deliveryTarget, type RunState, type StepReport } from "../core/state.ts";
 import { type Model, RunHost } from "../host/host.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
@@ -114,7 +114,7 @@ export class Sim implements Multiplexer {
 					return { commits: [hash], answers: openFindings(plan!).map(({ id }) => ({ id, result: "fixed", detail: hash })) };
 				}
 				case "sync":
-					git(cwd, "merge", "-q", "--no-edit", "-X", "ours", delivery ? run.main_branch : run.slug);
+					git(cwd, "merge", "-q", "--no-edit", "-X", "ours", delivery ? deliveryTarget(run, delivery) : run.slug);
 					return { commits: [git(cwd, "rev-parse", "HEAD")] };
 				case "review": {
 					const rechecked = toRecheck(plan!).map(({ id }) => ({ id, holds: true, why: "" }));
@@ -261,7 +261,7 @@ export const aCheck = (x: Partial<CommandCheck> = {}): CommandCheck => ({
 
 export type Simulated = {
 	plans: PlanDraft[];
-	lanes?: 1 | 2;
+	lanes?: number | null;
 	checks?: Check[];
 	install?: string;
 	play?: Sim["play"];
@@ -284,7 +284,8 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	const model = new SimModel();
 	if (play) sim.play = play;
 	if (answer) model.answer = answer;
-	const setup = { install_command: install, checks, env: {}, lane_env: lanes === 2 ? [{}, {}] : [{}], pi_flags: [] };
+	const lane_env = typeof lanes === "number" && lanes > 1 ? Array.from({ length: lanes }, () => ({})) : [{}];
+	const setup = { install_command: install, checks, env: {}, lane_env, ...(lanes === 1 && { max_lanes: 1 }), pi_flags: [] };
 	model.usual = (d, state) =>
 		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d, state);
 
@@ -296,7 +297,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	sim.onOpen = (step) => void (step === stop_in && stop());
 	const drive = () => {
 		host = new RunHost({
-			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50, other_run_active: async () => false,
+			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50,
 			show(text) {
 				shown.push(text);
 				if (stop_in === "write_report" && text.startsWith("# demo: ")) stop();
@@ -339,7 +340,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 
 	const run = sim.run;
 	assert.deepEqual(events.reduce(apply, start), run);
-	const expected = (text: string) => run.warnings.includes(text) || /^(# demo: |(Merged|Not merged) into `main`)/.test(text);
+	const expected = (text: string) => run.warnings.includes(text) || /^(# demo: |(Merged|Not merged) into `[^`]+`)/.test(text);
 	assert.deepEqual(shown.filter((text) => !expected(text)), [], "the host had trouble");
 	assert.equal(sim.windows.size, 0, "a window is left open");
 	assert.deepEqual(filesIn(dir.verify).filter((name) => name.startsWith("running-")), [], "a command is left");

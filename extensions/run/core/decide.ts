@@ -50,7 +50,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	const gitBusy = starting || [...state.doing.map((d) => d.work), ...works].some((w) => w.do === "merge");
 	// What the last merge showed can halt the run or change the plans.
 	const unsettled = dueDecisions(state).some((d) => d.kind === "stop_check" || d.kind === "revise");
-	const next = gitBusy || unsettled ? null : nextPlan(state, facts.other_run_active);
+	const next = gitBusy || unsettled ? null : nextPlan(state);
 	if (next) works.push({ do: "start_plan", ...next });
 	return works;
 }

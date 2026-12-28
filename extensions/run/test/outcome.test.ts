@@ -237,7 +237,8 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			paths: p(0.8) ? [pick(["a", "b", "c", "a/x"])] : [],
 			stop_point: p(0.1) ? "stop" : null,
 		}));
-		const h = new Host({ plans, lanes: pick([1, 2]), checks: ["t", "u"], prompts: seed % 2 ? ["look", "call"] : [],
+		const lanes = pick([1, 2]);
+		const h = new Host({ plans, lanes, checks: ["t", "u"], prompts: seed % 2 ? ["look", "call"] : [],
 			endChecks: seed % 3 ? ["u", "v"] : [], endPrompts: seed % 5 < 2 ? ["look", "walk"] : [], baselineRed: p(0.3) ? ["u"] : [] });
 		const green = h.results.bind(h);
 		h.results = (key) => green(key).map((x) => ({ ...x, ok: x.ok && !p(0.1) }));
@@ -327,7 +328,7 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			} else {
 				taken[h.state.halt ? "ruled" : "fed_back"]++;
 				if (h.state.halt) h.rule();
-				else h.feedBack("more", p(0.5) ? ["a"] : []);
+				else h.feedBack("more", lanes > 1 || p(0.5) ? ["a"] : []);
 				drive();
 			}
 			holds(gapsBefore);

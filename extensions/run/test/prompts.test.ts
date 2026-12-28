@@ -674,3 +674,33 @@ test("the contract has the spec, the report's language, the owner's notes and th
 	assert.ok(plain.endsWith("**Sources.** The spec is `/runs/demo/spec.md`.\n"), plain);
 	assert.doesNotMatch(plain, /The owner also decided|References/);
 });
+
+test("delivery sync and check prompts name Delivery.target instead of main_branch", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.finish();
+	h.syncs = [{ conflict: "conflict in a.txt" }];
+	h.integrate("release/v2");
+	const syncLaunch = stepLaunch(h.state, dir, { do: "launch", step: "main1-sync", kind: "sync", plan: null, round: 1 }, { first: true, why: "" });
+	assert.ok(syncLaunch.contract.includes("Merger for the merge into `release/v2`."), syncLaunch.contract);
+	assert.ok(syncLaunch.prompt.includes("git merge release/v2") && syncLaunch.prompt.includes("Nothing that `release/v2` has may be lost."), syncLaunch.prompt);
+	h.syncs = [{ moved: true }];
+	h.report("main1-sync");
+	const checkLaunch = stepLaunch(h.state, dir, { do: "launch", step: "main1-check1", kind: "check", plan: null, round: 1, check: "look" }, { first: true, why: "" });
+	assert.ok(checkLaunch.contract.includes("Checker for the merge into `release/v2`."), checkLaunch.contract);
+	assert.ok(checkLaunch.contract.includes("`git diff release/v2...HEAD`"), checkLaunch.contract);
+});
+
+test("the merger names the earlier target branch when a prior failed sync merged a different branch", () => {
+	const h = after(["p1-plan", "p1-execute", "p1-review1", "audit1"]);
+	h.syncs = [{ conflict: "conflicts in a.txt" }, { moved: true }];
+	h.integrate("release/v1");
+	h.report("main1-sync", { status: "failed", summary: "could not resolve" });
+	h.integrate("release/v2");
+	const { prompt } = launchOf(h, "main2-sync");
+	assert.ok(prompt.startsWith("Merge `release/v2` into this branch with `git merge release/v2`; never rebase.\n"), prompt);
+	assert.ok(
+		prompt.includes("An earlier session merged `release/v1` into this branch, and it did not end well: main1-sync failed: could not resolve\n"),
+		prompt,
+	);
+	assert.ok(!prompt.includes("An earlier session did this merge"), prompt);
+});

@@ -2,12 +2,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
-import { openSync } from "../core/after.ts";
+import { lastSyncDelivery, openSync } from "../core/after.ts";
 import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import type { Launch } from "../core/protocol.ts";
-import type { CheckRun, Delivery, Finding, Plan, PromptCheck, RunState, Step } from "../core/state.ts";
+import { deliveryTarget, type CheckRun, type Delivery, type Finding, type Plan, type PromptCheck, type RunState, type Step } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText, type StepLaunch } from "../io/launch.ts";
 import { roleEnv } from "../role.ts";
@@ -170,17 +170,20 @@ function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
 	};
 }
 
-/** Git could not merge the main branch into the integration branch by itself, or a session that did it before did not end well: `before`. */
-function mainSyncText({ main_branch }: RunState, { conflict }: Delivery, before: string | null): StepText {
-	const by_git = conflict === null ? "" : ` Git could not do it by itself: ${oneLine(conflict)}`;
+/** Git could not merge the target branch into the integration branch by itself, or a session that did it before did not end well: `before`. */
+function mainSyncText(run: RunState, delivery: Delivery, before: string | null): StepText {
+	const target = deliveryTarget(run, delivery);
+	const prev_target = before === null ? null : deliveryTarget(run, lastSyncDelivery(run));
+	const by_git = delivery.conflict === null ? "" : ` Git could not do it by itself: ${oneLine(delivery.conflict)}`;
+	const did = prev_target && prev_target !== target ? `merged \`${prev_target}\` into this branch` : "did this merge";
 	const again = before === null
 		? ""
-		: `\nAn earlier session did this merge, and it did not end well: ${oneLine(before)}\nWhat it did can be in this branch already, ` +
+		: `\nAn earlier session ${did}, and it did not end well: ${oneLine(before)}\nWhat it did can be in this branch already, ` +
 			"committed or not, and something can have repaired it since. So look at both sides and at the merge as it is now, and set right " +
 			"what is still wrong. Report it as a blocking finding only when you cannot.";
 	return {
-		role: `Merger for the merge into \`${main_branch}\`. ${MERGER} ${LIST_FILES}`,
-		prompt: `${mergeOrder(main_branch)}${by_git}${again}\nNothing that \`${main_branch}\` has may be lost. ${RESOLVE}`,
+		role: `Merger for the merge into \`${target}\`. ${MERGER} ${LIST_FILES}`,
+		prompt: `${mergeOrder(target)}${by_git}${again}\nNothing that \`${target}\` has may be lost. ${RESOLVE}`,
 	};
 }
 
@@ -242,7 +245,10 @@ function fixText(dir: RunDir, plan: Plan, { step, round }: Launch): StepText {
 /** Whose checker a check's session is, and the diff that it judges. */
 function checkedPlace(run: RunState, step: string): { of: string; diff: string } {
 	const { plan, delivery } = stepOf(run, step)!;
-	if (delivery) return { of: `the merge into \`${run.main_branch}\``, diff: `${run.main_branch}...HEAD` };
+	if (delivery) {
+		const target = deliveryTarget(run, delivery);
+		return { of: `the merge into \`${target}\``, diff: `${target}...HEAD` };
+	}
 	if (plan) return { of: `plan \`${plan.n}\``, diff: "@{upstream}...HEAD" };
 	return { of: "the finished run", diff: `${run.main_branch}...HEAD` }; // as the audit: the integration branch has no upstream
 }

@@ -227,7 +227,7 @@ const plans = Type.Array(
 		slug: Type.String({ description: "Lowercase words joined by dashes. It becomes part of a branch name." }),
 		scope: Type.String({ description: "What the plan covers of the spec, and what the spec cannot say." }),
 		depends_on: Type.Array(Type.Number(), { description: "The numbers of the plans that must merge before this one starts. [] for none." }),
-		paths: list("The files and directories it will write, relative to the repo's root. [] when the run has one lane."),
+		paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when the run is limited to 1 lane.'),
 		stop_point: stopPoint,
 	}),
 	{ description: "All plans of the run, in their order: the answer to a `split`. Leave it out otherwise." },
@@ -273,7 +273,12 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 			install_command: Type.Union([Type.String(), Type.Null()], { description: "For example `npm ci`. null when the repo needs none." }),
 			checks,
 			env: env("For every session and check. Usually {}."),
-			lane_env: Type.Array(env("The variables of one lane."), { description: "One object per lane, 1 or 2, and the first is {}." }),
+			lane_env: Type.Array(env("The variables of one lane."), { description: "One object per lane, at least one (use [{}] when lanes need no extra variables)." }),
+			max_lanes: Type.Optional(
+				Type.Union([Type.Number(), Type.Null()], {
+					description: "Optional cap on concurrent plans (positive integer), or null/omitted for unlimited (or lane_env.length when lane_env defines resource slots).",
+				}),
+			),
 			pi_flags: list("More flags for the `pi` of every step. Usually []."),
 			choices,
 		}),
@@ -392,10 +397,15 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_note",
 		label: "Note what the owner said",
-		description: "Record what the owner decided about this run in a message to you. It answers no decision.",
+		description: "Record what the owner decided about this run in a message to you, or update `setup.env`. It answers no decision.",
 		parameters: Type.Object({
-			notes: list("One decision each, so that someone who did not read the message understands it. [] when it only changes plans."),
+			notes: list("One decision each, so that someone who did not read the message understands it. [] when it only changes plans or env."),
 			changes: changesOf("What it changes in the pending plans. [] for nothing."),
+			env: Type.Optional(
+				Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
+					description: "Updates to setup.env for subsequent checks and step sessions: a string sets a variable, null removes it.",
+				}),
+			),
 			choices,
 		}),
 		...ALL,
@@ -423,7 +433,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		description: "After the report: make a plan of what the owner wants to be different. The run goes on with it.",
 		parameters: Type.Object({
 			scope: Type.String({ description: "What the plan has to change, with everything its planner has to know." }),
-			paths: list("The files and directories it will write, relative to the repo's root. [] when the run has one lane."),
+			paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when the run is limited to 1 lane.'),
 			choices,
 		}),
 		...ALL,
@@ -434,11 +444,13 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_integrate",
 		label: "Merge the run",
-		description: "After the report: merge the run into the main branch, because the owner ordered it.",
-		parameters: Type.Object({}),
+		description: "After the report: merge the run into a local branch (defaults to the run's base branch), because the owner ordered it.",
+		parameters: Type.Object({
+			target_branch: Type.Optional(Type.String({ description: "Local branch to merge into. Defaults to the run's base branch." })),
+		}),
 		...ALL,
-		async execute() {
-			return take({ do: "integrate" });
+		async execute(_id, { target_branch }) {
+			return take({ do: "integrate", ...(target_branch !== undefined && { target_branch }) });
 		},
 	});
 	pi.registerTool({

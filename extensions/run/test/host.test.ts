@@ -30,7 +30,7 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 	const host = new RunHost({
 		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model: { ask() {}, abort() {}, busy: () => false },
 		show: (text) => shown.push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
-		recorded: (event) => recorded.push(event), other_run_active: async () => false, ...options,
+		recorded: (event) => recorded.push(event), ...options,
 	});
 	atEnd(t, () => host.stop());
 	const file = (step: string, name: "process" | "state" | "report") => s.dir.step(step)[name];
@@ -98,20 +98,6 @@ test("a fix gets the findings in a file, and a sync is told what merged", async 
 	const launch = fs.readFileSync(s.dir.step("p2-sync").launch, "utf8");
 	assert.match(launch, /these plans merged:\n- plan 1 `a`: did p1-execute/);
 	assert.match(launch, /export SIM='yes'\n[\s\S]*'--sim'/);
-});
-
-test("a second plan waits when nobody can say whether another run is active", async (t) => {
-	let asked = 0;
-	const other_run_active = async () => {
-		asked++;
-		throw new Error("no pgrep");
-	};
-	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
-	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, { other_run_active });
-	s.sim.play = () => "silent";
-	s.host.start();
-	await until(() => !!s.step("p1-plan")?.handle && asked > 5, "a look at the other runs");
-	assert.deepEqual([s.sim.opened, s.host.state.plans[1].status], [["p1-plan"], "pending"]);
 });
 
 test("a question reaches the state, and its answer reaches the file with its other fields", async (t) => {
@@ -480,15 +466,13 @@ test("an answer reaches its step also when the question's file is no JSON any mo
 
 test("a wake that came while a look failed is not lost", { skip }, async (t) => {
 	let looks = 0;
-	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
-	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, {
+	const s = setUp(t, {}, {
 		tick_ms: HOUR,
-		other_run_active: async () => {
-			if (!fs.existsSync(s.dir.question("p1-plan-q1"))) return true;
+		draft: () => {
+			if (!fs.existsSync(s.dir.question("p1-plan-q1"))) return "";
 			if (looks++) fs.chmodSync(s.dir.questions, 0o700);
 			else s.host.wake();
-			await ticks(3);
-			return true;
+			return "";
 		},
 	});
 	s.sim.play = () => "silent";
@@ -683,4 +667,60 @@ test("a host needs a run", (t) => {
 	fs.rmSync(s.dir.state);
 	const options = { root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {} };
 	assert.throws(() => new RunHost(options), /there is no run in/);
+});
+
+test("host.note updates setup.env for subsequent step launches", async (t) => {
+	const s = setUp(t, { setup: { ...withChecks(), env: { OLD: "1", KEEP: "a" } } });
+	s.sim.play = (step) => (step === "p1-plan" ? "silent" : {});
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "p1-plan launched");
+	assert.deepEqual(s.host.note({ notes: [], changes: [], choices: [], env: { DOCKER_HOST: "unix:///orb", OLD: null, KEEP: "b" } }), []);
+	assert.deepEqual(loadState(s.dir)!.setup!.env, { DOCKER_HOST: "unix:///orb", KEEP: "b" });
+	const planFile = path.join(s.host.state.plans[0].worktree!, "docs/superpowers/plans/p1-plan.md");
+	write(s.host.state.plans[0].worktree!, { "docs/superpowers/plans/p1-plan.md": "# plan\n" });
+	s.say("p1-plan", { plan_path: planFile, recommended_executor: "executing-plans", recommended_executor_reason: "small" });
+	await until(() => s.sim.opened.includes("p1-execute"), "p1-execute launched");
+	const launch = fs.readFileSync(s.dir.step("p1-execute").launch, "utf8");
+	assert.match(launch, /export DOCKER_HOST='unix:\/\/\/orb'/);
+	assert.match(launch, /export KEEP='b'/);
+	assert.doesNotMatch(launch, /export OLD=/);
+});
+
+test("host.order validates target_branch existence and records ordered.target", async (t) => {
+	const s = setUp(t, {
+		head: "c1",
+		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
+		opening: { text: "Done." },
+		ended: "2026-01-02T00:00:00Z",
+	});
+	s.host.ownerSpoke();
+	assert.match(s.host.order({ do: "integrate", target_branch: "missing" }).join(), /Branch "missing" does not exist/);
+	assert.equal(s.recorded.some((e) => e.type === "ordered"), false);
+	git(s.repo, "branch", "release", s.run.base_commit);
+	assert.deepEqual(s.host.order({ do: "integrate", target_branch: "release" }), []);
+	assert.equal(s.host.state.deliveries.at(-1)!.target, "release");
+});
+
+test("refused delivery to a custom target_branch diffs Changes against target_branch, not main_branch", async (t) => {
+	const s = setUp(t, {
+		setup: withChecks("false"),
+		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
+		opening: { text: "Done." },
+		ended: "2026-01-02T00:00:00Z",
+	});
+	const head = commit(s.run.integration_worktree, { "run-change.txt": "run" });
+	const audit = { g: 1, commit: head, steps: [], file: null, gaps: [], checks: null, closed: true, gap_plan: null, incomplete: false, checked_stops: [] };
+	Object.assign(s.host.state, { head, audits: [audit] });
+	git(s.repo, "checkout", "-b", "release");
+	commit(s.repo, { "release-only.txt": "from release" });
+	git(s.repo, "checkout", "main");
+
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order({ do: "integrate", target_branch: "release" }), []);
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the refused delivery");
+	const report = fs.readFileSync(s.dir.report, "utf8");
+	assert.ok(report.includes("Not merged into `release`"), report);
+	assert.ok(report.includes("run-change.txt"), report);
+	assert.ok(!report.includes("release-only.txt"), report);
 });

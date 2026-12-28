@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { runGit } from "../../worktree/git.ts";
+import { branchExists, runGit } from "../../worktree/git.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
@@ -12,9 +12,9 @@ import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
 import { outcome, tipCounts } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
-import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
+import type { Action, Answer, Decision, EnvPatch, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { choicesText, mergedAs, reportText } from "../core/report.ts";
-import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
+import { deliveryTarget, type Choice, type RunState, type Step, type StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
@@ -22,7 +22,7 @@ import {
 import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
-import { isAlive, otherRunActive } from "../io/lease.ts";
+import { isAlive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
 import { doWork, type RepoWork, type WithoutTime } from "../io/work.ts";
@@ -53,7 +53,6 @@ export type HostOptions = {
 	retry_ms?: number; // 10_000: between two tries to start a plan, or to merge into the main branch, after a crash
 	now?: () => number;
 	recorded?: (event: RunEvent) => void; // after an event is saved
-	other_run_active?: () => Promise<boolean>; // otherRunActive
 };
 type Unsent = WithoutTime<RunEvent>;
 
@@ -210,11 +209,10 @@ export class RunHost {
 		// After a restart this also picks up what the last host had begun.
 		for (const { work } of this.state.doing) if (!this.under_way.has(workKey(work))) this.carry(work);
 
-		const other_run_active = this.couldRunTwo() && (await this.otherRunActive());
 		this.lookAtTurn();
 		this.lookAtTip();
 		if (!this.flush()) return; // events can have come meanwhile
-		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state), stale: stale(this.state) };
+		const facts = { ...this.turnFacts(), behind: behind(this.state), stale: stale(this.state) };
 		const action = decide(this.state, facts).find((a) => this.can(a)); // one, because it changes what is next
 		const before = this.state;
 		if (action) this.act(action);
@@ -225,21 +223,6 @@ export class RunHost {
 	private lookAtTip(): void {
 		const commit = tipCounts(this.state) ? movedTip(this.state) : null;
 		if (commit !== null) this.send({ type: "tip_moved", commit });
-	}
-
-	/** Only then it matters whether another run is active. */
-	private couldRunTwo(): boolean {
-		const { setup, plans } = this.state;
-		return (setup?.lane_env.length ?? 1) > 1 && ["running", "pending"].every((status) => plans.some((p) => p.status === status));
-	}
-
-	private async otherRunActive(): Promise<boolean> {
-		const { other_run_active, agent_dir } = this.options;
-		try {
-			return await (other_run_active ? other_run_active() : otherRunActive(agent_dir, this.dir.root));
-		} catch {
-			return true; // it cannot be found out
-		}
 	}
 
 	private can(action: Action): boolean {
@@ -353,11 +336,12 @@ export class RunHost {
 	}
 
 	/** What the owner decided in a message. [] when it is recorded. */
-	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[] }): string[] {
+	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[]; env?: EnvPatch }): string[] {
 		if (this.dead || this.state.ended) return ["This is not recorded: the run has ended, or another process drives it."];
 		const problems = noteProblems(this.coming, note, this.spec());
 		if (problems.length) return problems;
-		this.send({ type: "noted", ...note });
+		const { notes, changes, choices, env } = note;
+		this.send({ type: "noted", notes, changes, choices, ...(env && Object.keys(env).length ? { env } : {}) });
 		this.wake();
 		return [];
 	}
@@ -367,6 +351,12 @@ export class RunHost {
 		if (this.dead) return ["This is not recorded: another process drives the run."];
 		const problems = orderProblems(this.state, order);
 		if (problems.length) return problems;
+		if (order.do === "integrate" && order.target_branch !== undefined) {
+			const target = order.target_branch.trim();
+			if (!branchExists(this.state.main_checkout, target)) {
+				return [`Branch "${target}" does not exist in ${this.state.main_checkout}.`];
+			}
+		}
 		if (!this.owner_spoke) return ["Only a message that the owner types in this tab can start this."];
 		if (!this.send(eventOf(order, choices))) return ["This cannot be saved now, so nothing has begun. This tab shows why: tell the owner."];
 		this.owner_spoke = false; // one message is one order, also when a merge is refused in the same turn
@@ -534,7 +524,8 @@ export class RunHost {
 		const git = (...args: string[]) => orNull(() => runGit(["-C", run.main_checkout, ...args]).trim());
 		const branch = branchRef(run.slug);
 		const merged = mergedAs(run);
-		const changed = merged === null ? [`${branchRef(run.main_branch)}...${branch}`] : orNull(() => [beforeMerge(run, merged), merged]);
+		const base = deliveryTarget(run, run.resumed.at(-1)?.by === "merge" ? run.deliveries.at(-1) : null);
+		const changed = merged === null ? [`${branchRef(base)}...${branch}`] : orNull(() => [beforeMerge(run, merged), merged]);
 		const facts = {
 			head: git("rev-parse", branch) ?? run.head,
 			diff_stat: changed && git("diff", "--stat", ...changed),
@@ -724,7 +715,10 @@ function eventOf(order: Order, choices: Choice[]): Unsent {
 	switch (order.do) {
 		case "rule": return { type: "ruled", ruling: order.ruling, choices };
 		case "feedback": return { type: "fed_back", scope: order.scope, paths: order.paths, choices };
-		case "integrate": return { type: "ordered" };
+		case "integrate": {
+			const target = order.target_branch?.trim();
+			return { type: "ordered", ...(target && { target }) };
+		}
 	}
 }
 

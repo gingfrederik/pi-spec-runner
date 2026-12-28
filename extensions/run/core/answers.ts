@@ -1,9 +1,9 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
-import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft } from "./protocol.ts";
+import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
-import type { Plan, RunState, Setup } from "./state.ts";
+import { allowsParallel, hasLaneSlots, type Plan, type RunState, type Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
 
 /** The report's first 10 lines say the outcome and what to look at first; these are the model's share. */
@@ -41,10 +41,26 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 }
 
 /** What is wrong with what the owner said during the run, as `noted` would record it. */
-export function noteProblems(state: RunState, { notes, changes }: { notes: string[]; changes: PlanChange[] }, spec: string): string[] {
-	if (!notes.length && !changes.length) return ["There is nothing to record: give a note or a change of a plan."];
-	const empty = notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : [];
-	return [...empty, ...reviseProblems(state, changes, spec)];
+export function noteProblems(
+	state: RunState,
+	{ notes, changes, env }: { notes: string[]; changes: PlanChange[]; env?: EnvPatch },
+	spec: string,
+): string[] {
+	const envKeys = Object.keys(env ?? {});
+	if (!notes.length && !changes.length && !envKeys.length)
+		return ["There is nothing to record: give a note, a change of a plan, or an env update."];
+	return [
+		...(notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : []),
+		...(envKeys.length && !state.setup ? ["Cannot update env before setup is settled."] : []),
+		...envNameProblems(envKeys),
+		...reviseProblems(state, changes, spec),
+	];
+}
+
+function envNameProblems(names: string[]): string[] {
+	return names
+		.filter((name) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+		.map((name) => `The variable name "${name}" cannot be exported: use letters, digits and _, and no digit first.`);
 }
 
 function openingProblems(opening: string): string[] {
@@ -102,7 +118,7 @@ function choiceProblems(state: RunState, { key_choices }: Extract<Answer, { kind
 	];
 }
 
-function setupProblems({ checks, env, lane_env }: Pick<Setup, "env" | "lane_env"> & { checks: CheckDraft[] }): string[] {
+function setupProblems({ checks, env, lane_env, max_lanes }: Pick<Setup, "env" | "lane_env" | "max_lanes"> & { checks: CheckDraft[] }): string[] {
 	const problems: string[] = [];
 	if (new Set(checks.map((c) => c.name)).size < checks.length) problems.push("Check names must be unique.");
 	for (const { name, source, command = "", prompt = "", at, timeout_min } of checks) {
@@ -113,11 +129,15 @@ function setupProblems({ checks, env, lane_env }: Pick<Setup, "env" | "lane_env"
 		if (blank(source)) problems.push(`Check ${name} has no source: name the file that asks for it, and drop a check no file asks for.`);
 		if (!blank(command) && timeout_min !== undefined && !(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
 	}
-	if (lane_env.length < 1 || lane_env.length > 2 || Object.keys(lane_env[0]).length)
-		problems.push("lane_env needs one object per lane, 1 or 2, and the first must be {}.");
-	for (const name of [env, ...lane_env].flatMap(Object.keys))
-		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
-			problems.push(`The variable name "${name}" cannot be exported: use letters, digits and _, and no digit first.`);
+	if (lane_env.length < 1)
+		problems.push("lane_env needs one object per lane, at least one (use [{}] when lanes need no extra variables).");
+	if (max_lanes !== undefined && max_lanes !== null) {
+		if (!Number.isInteger(max_lanes) || max_lanes < 1)
+			problems.push("max_lanes must be a positive integer, or null for unlimited.");
+		else if (hasLaneSlots(lane_env) && max_lanes > lane_env.length)
+			problems.push(`max_lanes (${max_lanes}) cannot exceed the number of lane_env entries (${lane_env.length}).`);
+	}
+	problems.push(...envNameProblems([env, ...lane_env].flatMap(Object.keys)));
 	return problems;
 }
 
@@ -150,11 +170,9 @@ function reviseProblems(state: RunState, changes: PlanChange[], spec: string): s
 	return [...problems, ...planProblems(state, plans.filter(isTouched), plans, spec)];
 }
 
-export const hasTwoLanes = ({ setup }: RunState) => (setup?.lane_env.length ?? 1) > 1;
-
 /** The paths of a plan matter when another one can run beside it. */
 export function pathProblems(state: RunState, paths: string[], of = ""): string[] {
-	return (hasTwoLanes(state) ? paths.filter(notPlain) : []).map(
+	return (allowsParallel(state) ? paths.filter(notPlain) : []).map(
 		(path) => `The path "${path}"${of} cannot be compared with other plans' paths: name a file or directory, relative to the repo's root.`,
 	);
 }
@@ -162,11 +180,11 @@ export function pathProblems(state: RunState, paths: string[], of = ""): string[
 /** What is wrong with `plans`, some or all of the plans in `all`. */
 function planProblems(state: RunState, plans: Plan[], all: Plan[], spec: string): string[] {
 	const problems: string[] = [];
-	const twoLanes = hasTwoLanes(state);
+	const parallel = allowsParallel(state);
 	for (const { n, scope, depends_on, paths, stop_point } of plans) {
 		if (blank(scope)) problems.push(`Plan ${n} has no scope.`);
-		if (twoLanes && !paths.length)
-			problems.push(`Plan ${n} needs paths, because this run has two lanes: name what it writes, "." when unsure.`);
+		if (parallel && !paths.length)
+			problems.push(`Plan ${n} needs paths, because this run allows parallel lanes: name what it writes, "." when unsure.`);
 		problems.push(...pathProblems(state, paths, ` of plan ${n}`));
 		if (stop_point !== null && !inSpec(stop_point, spec))
 			problems.push(`The stop point of plan ${n} is not in the spec, or too short to tell: quote the spec's whole sentence, and add the words next to it when it is short. Use null only for a plan without a stop point.`);

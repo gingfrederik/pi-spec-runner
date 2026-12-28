@@ -25,8 +25,8 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			return;
 		}
 		case "setup": {
-			const { setup } = answer as AnswerTo<"setup">;
-			s.setup = { ...setup, checks: setup.checks.map(newCheck) };
+			const { max_lanes, ...rest } = (answer as AnswerTo<"setup">).setup;
+			s.setup = { ...rest, ...(max_lanes !== undefined && { max_lanes }), checks: rest.checks.map(newCheck) };
 			return;
 		}
 		case "split":
@@ -117,7 +117,13 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
 		case "compare": {
 			const { plan } = decision;
-			const where = plan === "end" ? "at the end of the run" : plan === "main" ? "at the merge into the main branch" : `of plan ${plan}`;
+			const target = plan === "main" ? s.deliveries.find((d) => d.d === decision.run)?.target : undefined;
+			const where =
+				plan === "end"
+					? "at the end of the run"
+					: plan === "main"
+						? target ? `at the merge into \`${target}\`` : "at the merge into the main branch"
+						: `of plan ${plan}`;
 			return settled(`The red check ${decision.check} ${where} counts as a new failure.`, {
 				kind: "compare", new_reason: true, why: "nobody compared it",
 			});

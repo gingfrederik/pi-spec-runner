@@ -709,7 +709,7 @@ test("whatever goes wrong in a delivery's work, it is refused with the reason", 
 	for (const work of [syncing, verifying, merging]) {
 		const said = await go(work);
 		assert.equal(said.type, "refused");
-		assert.match(reason(said), work === verifying ? /lane 0/ : /there is no branch gone/);
+		assert.match(reason(said), work === verifying ? /lane 0/ : /branch gone does not exist/);
 	}
 	run.setup = null;
 	for (const work of [syncing, verifying, merging]) assert.equal((await go(work)).type, "refused");
@@ -721,4 +721,45 @@ test("a delivery's work that is aborted reports nothing", async (t) => {
 	at.signal = AbortSignal.abort();
 	for (const work of [syncing, verifying, merging]) await assert.rejects(go(work), { name: "AbortError" });
 	assert.equal(tip(repo), main);
+});
+
+test("syncMain, mergeMain, and cleanUp target Delivery.target instead of main_branch", async (t) => {
+	const { repo, run, sync } = await ended(t);
+	const mainBefore = tip(repo, "main");
+	git(repo, "branch", "release", mainBefore);
+	run.deliveries = [{ ...anOrder(1), target: "release" }];
+	assert.deepEqual(await sync(), { moved: false });
+	const merged = mergeMain(run);
+	assert.ok("commit" in merged);
+	assert.equal(tip(repo, "main"), mainBefore); // main untouched
+	assert.equal(tip(repo, "release"), merged.commit);
+	assert.equal(git(repo, "show", "release:a.txt"), "run");
+	assert.deepEqual([cleanUp(run), branches(repo).sort()], [[], ["main", "release"]]);
+});
+
+test("syncMain and mergeMain refuse when Delivery.target does not exist", async (t) => {
+	const { run, sync } = await ended(t);
+	run.deliveries = [{ ...anOrder(1), target: "no-such-branch" }];
+	assert.match(reason(await sync()), /branch no-such-branch does not exist/);
+	assert.match(reason(mergeMain(run)), /branch no-such-branch does not exist/);
+});
+
+test("delivery prompt checks run when Delivery.target is behind base_commit", async (t) => {
+	const { repo, run, go } = await ended(t);
+	const prompt = (name: string, paths: string[] = []): Check => ({ name, source: "AGENTS.md", at: ["plan"], paths, prompt: "Look." });
+	run.setup!.checks = [prompt("security", ["c.txt"]), prompt("other", ["other.txt"])];
+	// `ended` added c.txt in base_commit after the initial commit, while the plan only touched a.txt and new.txt.
+	git(repo, "branch", "release", `${run.base_commit}~1`);
+	run.deliveries = [{ ...anOrder(1), target: "release" }];
+	assert.deepEqual(await go(syncing), { type: "synced", moved: false });
+	run.deliveries = [{ ...anOrder(1), target: "release", moved: false }];
+	const behind = await go(verifying);
+	assert.ok(behind.type === "checked" && behind.plan === "main");
+	assert.deepEqual(behind.prompts, ["security"]);
+
+	// When the target branch is at base_commit, prompt checks are not re-run.
+	git(repo, "branch", "-f", "release", run.base_commit);
+	const same = await go(verifying);
+	assert.ok(same.type === "checked" && same.plan === "main");
+	assert.deepEqual(same.prompts, []);
 });

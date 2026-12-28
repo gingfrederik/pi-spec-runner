@@ -50,8 +50,10 @@ test("the setup is asked with the main checkout and the rules for checks and lan
 		"`install_command`", "`env`", "`pi_flags`",
 		"every check the repo requires before a merge, none of your own",
 		"`timeout_min` 60 unless the repo says more",
-		"`lane_env` holds one object per lane, at most 2, the first `{}`.",
-		"instructions that do not say it mean one lane.",
+		"`max_lanes`",
+		"run in parallel by default",
+		"max_lanes: 1",
+		"lane_env",
 		"A check is a `command`, or a `prompt` where the repo's instructions name a skill or describe something that no command does.",
 		"Take the repo's own words, and never make up a check.",
 		"A command that these instructions name as the repo's verification or its tests, without saying when, is asked for before every merge.",
@@ -78,18 +80,21 @@ test("the split is asked with the rules, and names the baseline's red checks", (
 		"A `scope` names the spec sections or requirement ids the plan covers",
 		"Red before the run, in the baseline: `test`, `types`.",
 	]);
-	assert.doesNotMatch(text, /two lanes|8\. \*\*|section \d/);
+	assert.doesNotMatch(text, /parallel lanes|8\. \*\*|section \d/);
 });
 
-test("with two lanes every plan of the split needs paths", () => {
-	const h = new Host({ plans: twoPlans(), lanes: 2 });
-	const asked = recording(h);
-	h.go();
-	const text = textFor(asked, "split", [
-		"Give every plan `paths`: the directories or files it will write, repo-relative, including generated files it regenerates",
-		"when unsure, the wider directory.",
-	]);
-	assert.doesNotMatch(text, /exclusive|in the baseline: /);
+test("with parallel lanes every plan of the split needs paths", () => {
+	for (const lanes of [2, null] as const) {
+		const h = new Host({ plans: twoPlans(), lanes });
+		const asked = recording(h);
+		h.go();
+		const text = textFor(asked, "split", [
+			"This run allows parallel lanes.",
+			"Give every plan `paths`: the directories or files it will write, repo-relative, including generated files it regenerates",
+			"when unsure, the wider directory (`." ,
+		]);
+		assert.doesNotMatch(text, /exclusive|in the baseline: /);
+	}
 });
 
 test("a question is asked with its step, its plan and the run's plans", () => {
@@ -661,4 +666,35 @@ test("the orchestrator's instructions list the notes and point to the owner's co
 	assert.ok(text.endsWith(`**Owner's notes.** \n\n- Use SQLite.\n- No new dependency.\n\n${conversation}\n`), text);
 	const alone = orchestratorText({ ...h.state, owner_session: "/s/x.jsonl" }, dir);
 	assert.ok(alone.endsWith(`**Owner's notes.** None.\n\n${conversation}\n`), alone);
+});
+
+test("orderedText, statusText, mergeLine, compareFacts, and answerFacts name the delivery's target branch", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.finish();
+	assert.match(orderedText(h.state, { do: "integrate", target_branch: "release/v2" }), /merge into `release\/v2`/);
+	h.mainFails = "moved";
+	h.integrate("release/v1");
+	assert.match(statusText(h.state, h.now(), dir), /merge into `release\/v1` was refused/);
+	assert.match(mergeLine(h.state), /^Not merged into `release\/v1`: moved\./);
+
+	// Compare on plan: "main" and answer from main2-sync both name release/v2.
+	h.mainFails = null;
+	h.syncs = [{ conflict: "conflict" }];
+	const asked = recording(h);
+	h.integrate("release/v2");
+	h.send({ type: "asked", id: "q9", step: "main2-sync", text: "Keep ours?" });
+	h.go();
+	textFor(asked, "answer", ["Never grant a merge, a push, or a change to `release/v2`."]);
+	h.syncs = [{ moved: true }];
+	h.red.main = ["test"];
+	h.report("main2-sync");
+	textFor(asked, "compare", ["is red at the merge into `release/v2`, and it was red in the baseline"]);
+	const openCompare = asked.find((a) => a.decision.kind === "compare")!;
+	assert.ok(
+		statusText({ ...openCompare.state, decision: { decision: openCompare.decision, turn: false, missed: 0, refused: 0 } }, h.now(), dir).includes(
+			"Open decision: compare (check `test` at the merge into `release/v2`), with `run_compare`.",
+		),
+	);
+	assert.match(statusText(h.state, h.now(), dir), /Merged into `release\/v2` as `main2`\./);
+	assert.equal(mergeLine(h.state), "Merged into `release/v2` as `main2`.");
 });

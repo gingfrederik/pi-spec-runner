@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { defaultRun } from "../../worktree/fill.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { readJson, runDir, writeJson } from "../io/dir.ts";
-import { carriedEnv, closeStep, contractText, launchStep, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { carriedEnv, closeStep, contractText, laneEnv, launchStep, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
@@ -136,7 +136,7 @@ test("a launch file runs once: a tab that is restored starts no second session",
 });
 
 test("nothing opens without the worktree or for a lane the run does not have", async (t) => {
-	const s = setUp(t);
+	const s = setUp(t, {}, { max_lanes: 1 });
 	await assert.rejects(launchStep(s.run, s.dir, { ...s.launch, cwd: "/no/such" }, s.tools), /\/no\/such/);
 	await assert.rejects(launchStep(s.run, s.dir, { ...s.launch, lane: 1 }, s.tools), /lane 1/);
 	assert.deepEqual([s.calls, fs.existsSync(s.files.launch)], [[], false]);
@@ -351,4 +351,25 @@ test("closeStep with zero wait and zero kill grace still sends SIGKILL to a live
 	await closeStep(s.files, s.tools.mux, 0, 0);
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	assert.equal(isAlive({ pid: child, boot_id: bootId() }), false);
+});
+
+test("laneEnv resolves unbounded lanes, explicit max_lanes, and lane 0 variables", () => {
+	const base: Setup = { install_command: null, checks: [], env: { A: "1" }, lane_env: [{}], pi_flags: [] };
+	assert.deepEqual(laneEnv(null, 0), {});
+	assert.throws(() => laneEnv(null, 1), /there is no lane 1/);
+	assert.deepEqual(laneEnv(base, 0), { A: "1" });
+	assert.deepEqual(laneEnv(base, 3), { A: "1" });
+	assert.deepEqual(laneEnv({ ...base, max_lanes: 3 }, 2), { A: "1" });
+	assert.throws(() => laneEnv({ ...base, max_lanes: 3 }, 3), /there is no lane 3/);
+	assert.throws(() => laneEnv({ ...base, max_lanes: 1 }, 1), /there is no lane 1/);
+	assert.throws(() => laneEnv(base, -1), /there is no lane -1/);
+	assert.throws(() => laneEnv(base, 1.5), /there is no lane 1\.5/);
+	const singleSlot: Setup = { ...base, lane_env: [{ PORT: "3001" }] };
+	assert.deepEqual(laneEnv(singleSlot, 0), { A: "1", PORT: "3001" });
+	assert.throws(() => laneEnv(singleSlot, 1), /there is no lane 1/);
+	assert.throws(() => laneEnv({ ...singleSlot, max_lanes: 2 }, 1), /there is no lane 1/);
+	const slots: Setup = { ...base, lane_env: [{ PORT: "3001" }, { PORT: "3002" }] };
+	assert.deepEqual(laneEnv(slots, 0), { A: "1", PORT: "3001" });
+	assert.deepEqual(laneEnv(slots, 1), { A: "1", PORT: "3002" });
+	assert.throws(() => laneEnv(slots, 2), /there is no lane 2/);
 });

@@ -7,7 +7,6 @@ export type At = number | "end" | "main";
 /** What the host looks up before it calls `decide`. */
 export type Facts = {
 	now: Time;
-	other_run_active: boolean;
 	behind: number[]; // running plans whose branch lacks the integration branch's head
 	stale: At[]; // running plans, and the end of the run, whose worktree is no longer what their last checks saw
 	turn_quiet_min: number | null; // minutes without an event in the running decision turn
@@ -43,6 +42,8 @@ export type Talk =
 export type Action = Work | Talk | { do: "write_answer"; question: string };
 
 export type PlanDraft = Pick<Plan, "slug" | "scope" | "depends_on" | "paths" | "stop_point">;
+/** Updates to setup.env: string sets/overwrites a variable, null deletes it. */
+export type EnvPatch = Record<string, string | null>;
 /** Replaces the given fields of plan n and adds `carry` to its `carried_over`. */
 export type PlanChange = { n: number; carry: string[] } & Partial<Omit<PlanDraft, "slug">>;
 /** Either a command or a prompt. A blank one counts as left out, and `newCheck` fills in the rest. */
@@ -98,11 +99,11 @@ export type RunEvent = { at: Time } & (
 	| { type: "fell_back"; decision: Decision }
 	| { type: "tip_moved"; commit: string } // the integration branch is there now, and no work of the run moved it
 	| { type: "report_written" }
-	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[] } // the owner said it during the run
+	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[]; env?: EnvPatch } // the owner said it during the run
 	| { type: "warned"; text: string } // the owner has to read it in the report
 	| { type: "ruled"; ruling: string; choices: Choice[] } // the owner, after the end, on what halted the run
 	| { type: "fed_back"; scope: string; paths: string[]; choices: Choice[] } // the owner, after the end
-	| { type: "ordered" } // the owner, after the end: merge the run into the main branch
+	| { type: "ordered"; target?: string } // the owner, after the end: merge the run into the target (or main) branch
 	| { type: "synced"; moved: boolean }
 	| { type: "sync_conflict"; reason: string }
 	| { type: "delivered"; commit: string; stayed: string[] }

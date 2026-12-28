@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Decision, TurnEnding } from "../core/protocol.ts";
+import { settle } from "../core/settle.ts";
 import { draft, Host, stopAt } from "./host.ts";
 
 const MINUTE = 60_000;
@@ -175,10 +176,13 @@ test("the choice made when nobody compares a red check says where it was", () =>
 	h.finish();
 	h.red.main = ["load"];
 	h.integrate();
+	h.red.main = ["load"];
+	h.integrate("release/v2");
 	assert.deepEqual(h.state.choices.map((c) => c.choice), [
 		"The red check test of plan 1 counts as a new failure.",
 		"The red check load at the end of the run counts as a new failure.",
 		"The red check load at the merge into the main branch counts as a new failure.",
+		"The red check load at the merge into `release/v2` counts as a new failure.",
 	]);
 });
 
@@ -209,4 +213,20 @@ test("what each fallback means", () => {
 	const finish = without("finish", new Host({ plans: [draft("a")] }));
 	finish.finish();
 	assert.deepEqual([finish.state.opening, finish.state.choices.length], [{ text: null }, 1]);
+});
+
+test("settling setup omits explicit max_lanes: undefined for JSON-safe state", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const base = { install_command: null, checks: [], env: {}, lane_env: [{}], pi_flags: [] };
+	const state = structuredClone(h.state);
+	settle(state, { kind: "setup" }, { kind: "setup", setup: { ...base, max_lanes: undefined }, choices: [] }, h.now());
+	assert.equal(Object.hasOwn(state.setup!, "max_lanes"), false);
+	assert.deepEqual(JSON.parse(JSON.stringify(state)), state);
+
+	for (const max_lanes of [null, 2]) {
+		const s2 = structuredClone(h.state);
+		settle(s2, { kind: "setup" }, { kind: "setup", setup: { ...base, max_lanes }, choices: [] }, h.now());
+		assert.equal(s2.setup!.max_lanes, max_lanes);
+		assert.deepEqual(JSON.parse(JSON.stringify(s2)), s2);
+	}
 });

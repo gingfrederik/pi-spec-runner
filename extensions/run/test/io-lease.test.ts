@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import path from "node:path";
 import { test } from "node:test";
-import { runDir, runRoot, runsRoot, writeJson } from "../io/dir.ts";
-import { bootId, holds, isAlive, otherRunActive, type Owner, startOf, takeLease } from "../io/lease.ts";
+import { runDir, runRoot, writeJson } from "../io/dir.ts";
+import { bootId, holds, isAlive, type Owner, startOf, takeLease } from "../io/lease.ts";
 import { makeTmp, write } from "./repo.ts";
 
 const dead = spawnSync("true").pid;
@@ -82,37 +81,10 @@ test("a holder that lost the lease is told once, and leaves the file alone", asy
 	assert.deepEqual([lost, read(file)], [["other"], owner({})]);
 });
 
-test("another run is active: a live lease, or a watchdog of the old version", async (t) => {
-	const agent = makeTmp(t);
-	const pgrep = (code: number) => async (cmd: string) => (assert.equal(cmd, "pgrep"), { code, stdout: "", stderr: "" });
-	const [own, other] = ["/code/app", "/code/service"].map((repo) => runDir(runRoot(agent, repo, "demo")));
-	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), false); // no runs folder yet
-	assert.equal(await otherRunActive(agent, own.root, pgrep(0)), true);
-	writeJson(own.owner, owner({}));
-	writeJson(other.owner, owner({ pid: dead }));
-	for (const folder of [runsRoot(agent), path.dirname(other.root)]) write(folder, { ".DS_Store": "" }); // no folder of a run
-	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), false);
-	writeJson(other.owner, owner({ beat: "2020-01-01T00:00:00Z" })); // another program has the id now
-	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), false);
-	writeJson(other.owner, owner({}));
-	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), true); // its run.json is not there
-
-	// The tab of an ended run stays open and keeps the lease.
-	for (const [ended, active] of [[null, true], [now, false]] as const) {
-		writeJson(other.state, { version: 2, ended });
-		assert.equal(await otherRunActive(agent, own.root, pgrep(1)), active);
-	}
-	write(other.root, { "run.json": "" });
-	assert.equal(await otherRunActive(agent, own.root, pgrep(1)), true);
-});
-
 test("an empty or corrupt owner.json is treated as missing, while non-JSON I/O errors still throw", async (t) => {
 	const agent = makeTmp(t);
-	const pgrep = async () => ({ code: 1, stdout: "", stderr: "" });
-	const [own, other] = ["/code/app", "/code/service"].map((repo) => runDir(runRoot(agent, repo, "demo")));
+	const own = runDir(runRoot(agent, "/code/app", "demo"));
 	write(own.root, { "owner.json": "" });
-	write(other.root, { "owner.json": "{bad" });
-	assert.equal(await otherRunActive(agent, own.root, pgrep), false);
 	const got = await takeLease(own.owner, "me", never, quick);
 	assert.ok("lease" in got);
 	write(own.root, { "owner.json": "" });

@@ -322,3 +322,13 @@ test("reopening an already-reported or ended step leaves state.json untouched, e
 		assert.equal(fs.existsSync(s.dir.step(s.name).state), false);
 	}
 });
+
+test("StepSession.place uses Delivery.target as base for delivery steps", (t) => {
+	const s = makeStep(t, "audit");
+	const step = { ...s.run.audits[0].steps[0], name: "main1-check1", kind: "check" as const, check: "look" };
+	const delivery = { d: 1, target: "release", moved: true, conflict: null, steps: [step], checks: null, result: null };
+	saveState(s.dir, { ...s.run, audits: [], deliveries: [delivery] });
+	assert.equal(new StepSession(s.dir.root, "main1-check1", who()).place().base, "refs/heads/release");
+	saveState(s.dir, { ...s.run, audits: [], deliveries: [{ ...delivery, target: undefined }] });
+	assert.equal(new StepSession(s.dir.root, "main1-check1", who()).place().base, "refs/heads/main");
+});

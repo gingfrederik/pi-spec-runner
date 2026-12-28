@@ -11,16 +11,20 @@ import { promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { addPlan, haltAt, inTail, lastEndStep, skipDependents, stopOf } from "./plans.ts";
 import type { Work } from "./protocol.ts";
-import type { Delivery, Plan, RunState, Step, Time } from "./state.ts";
+import { allowsParallel, deliveryTarget, type Delivery, type Plan, type RunState, type Step, type Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
 
-export type Order = { do: "rule"; ruling: string } | { do: "feedback"; scope: string; paths: string[] } | { do: "integrate" };
+export type Order =
+	| { do: "rule"; ruling: string }
+	| { do: "feedback"; scope: string; paths: string[] }
+	| { do: "integrate"; target_branch?: string };
 
 /** What stands in the way of the order, one string each; [] when it can be taken. */
 export function orderProblems(state: RunState, order: Order): string[] {
 	if (!state.ended) return ["The run has not ended yet."];
-	const last = state.deliveries.at(-1)?.result;
-	if (last && "commit" in last) return [`The run is merged into ${state.main_branch} already, as ${last.commit}. Anything more needs a new run.`];
+	const last = state.deliveries.at(-1);
+	if (last?.result && "commit" in last.result)
+		return [`The run is merged into ${deliveryTarget(state, last)} already, as ${last.result.commit}. Anything more needs a new run.`];
 	switch (order.do) {
 		case "rule":
 			return [
@@ -31,10 +35,20 @@ export function orderProblems(state: RunState, order: Order): string[] {
 			return [
 				...(state.halt ? ["Record the owner's ruling first."] : []),
 				...(order.scope.trim() ? [] : ["The scope is empty: write what the owner wants to be different."]),
+				...(allowsParallel(state) && !order.paths.length
+					? ['Feedback needs paths, because this run allows parallel lanes: name what it writes, "." when unsure.']
+					: []),
 				...pathProblems(state, order.paths),
 			];
-		case "integrate":
-			return state.head === state.base_commit ? ["No plan was merged, so there is nothing to merge."] : [];
+		case "integrate": {
+			const problems = state.head === state.base_commit ? ["No plan was merged, so there is nothing to merge."] : [];
+			if (order.target_branch !== undefined) {
+				const target = order.target_branch.trim();
+				if (!target) problems.push("target_branch is empty: name an existing local branch, or leave it out.");
+				else if (target === state.slug) problems.push(`target_branch cannot be the integration branch "${state.slug}".`);
+			}
+			return problems;
+		}
 	}
 }
 
@@ -92,10 +106,19 @@ function anew(s: RunState): void {
 	Object.assign(s, { opening: null, gap_plans_left: MAX_GAP_PLANS });
 }
 
-/** Changes `s`: the owner wants the run merged into the main branch. The report keeps its opening lines. */
-export function deliver(s: RunState, at: Time): void {
+/** Changes `s`: the owner wants the run merged into the target (or main) branch. The report keeps its opening lines. */
+export function deliver(s: RunState, at: Time, target?: string): void {
 	resume(s, "merge", "", at);
-	s.deliveries.push({ d: s.deliveries.length + 1, moved: null, conflict: null, steps: [], checks: null, result: null });
+	const trimmed = target?.trim();
+	s.deliveries.push({
+		d: s.deliveries.length + 1,
+		...(trimmed && { target: trimmed }),
+		moved: null,
+		conflict: null,
+		steps: [],
+		checks: null,
+		result: null,
+	});
 }
 
 /** The last one, while it has no result. */
@@ -113,6 +136,11 @@ export function badSync(step: Step): string | null {
 	if (status !== "done") return `${name} ${status}: ${summary}`;
 	const blocking = findings.filter((f) => f.blocking).map((f) => f.text);
 	return blocking.length ? `${name} found: ${blocking.join("; ")}` : null;
+}
+
+/** The delivery whose sync step ran last and reported. */
+export function lastSyncDelivery({ deliveries }: RunState): Delivery | undefined {
+	return deliveries.findLast((d) => d.steps.some((s) => s.kind === "sync" && s.report));
 }
 
 /**

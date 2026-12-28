@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { openFindings, stepOf, toRecheck } from "../core/plans.ts";
-import type { Delivery, Plan, RunState, Step, StepReport, Time } from "../core/state.ts";
+import { type Delivery, deliveryTarget, type Plan, type RunState, type Step, type StepReport, type Time } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 import { loadState, readIntact, type RunDir, runDir, writeJson } from "../io/dir.ts";
 import { branchRef } from "../io/git.ts";
@@ -67,7 +67,7 @@ export class StepSession {
 		const { step, plan, delivery } = found;
 		const { worktree, branch } = plan ?? { worktree: run.integration_worktree, branch: run.slug };
 		if (!worktree || !branch) throw new Error(`the plan of ${this.name} has no worktree`);
-		const base = branchRef(plan ? run.slug : run.main_branch);
+		const base = branchRef(plan ? run.slug : delivery ? deliveryTarget(run, delivery) : run.main_branch);
 		return { run, step, plan, delivery, worktree, branch, env: laneEnv(run.setup, plan?.lane ?? 0), base };
 	}
 

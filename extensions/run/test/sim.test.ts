@@ -712,3 +712,38 @@ test("choices.md holds every choice while report.md shows the curated key choice
 	assert.match(report, /- \*\*Use SQLite\*\*\n  - Reason: keeps it local\n  - Alternatives: Redis\n\nAll choices \(2\): `.*choices\.md`/);
 	assert.doesNotMatch(report, /renamed err/);
 });
+
+test("unbounded default runs three independent plans in parallel", async (t) => {
+	const open = new Set<string>();
+	const { run, repo, events } = await simulate(t, {
+		lanes: null,
+		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"] })],
+		play: async (step, _, sim) => {
+			if (step === "p1-plan" || step === "p2-plan" || step === "p3-plan") {
+				open.add(step);
+				if (open.size === 3) assert.ok(isOpen(sim, "p1-plan") && isOpen(sim, "p2-plan") && isOpen(sim, "p3-plan"));
+				await until(() => open.size === 3, "all three lanes open", LONG_MS);
+			}
+			return {};
+		},
+	});
+	assert.deepEqual(run.plans.map((p) => p.lane), [0, 1, 2]);
+	assert.ok(launched(events, "p3-plan") < reported(events, "p1-plan"));
+	assert.deepEqual([outcome(run).result, branches(repo)], ["complete", ["demo", "main"]]);
+});
+
+test("run_integrate with target_branch merges into that branch and leaves main untouched", async (t) => {
+	const { run, repo, report } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step, _, sim) => {
+			if (step === "audit1") git(sim.run.main_checkout, "branch", "release", sim.run.base_commit);
+			return {};
+		},
+		then: [{ do: "integrate", target_branch: "release" }],
+	});
+	assert.equal(run.deliveries[0].target, "release");
+	assert.equal(git(repo, "rev-parse", "main"), run.base_commit);
+	assert.equal(git(repo, "show", "release:p1-execute.txt"), "1");
+	assert.deepEqual([branches(repo).sort(), worktrees(repo)], [["main", "release"], 1]);
+	assert.match(report, /Merged into `release`/);
+});

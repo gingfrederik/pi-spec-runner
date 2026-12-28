@@ -346,7 +346,7 @@ test("feedback is a plan with reviews, checks, a new audit and a new report", ()
 	assert.deepEqual(merge(h, 2), ["verify p2 merge", "p2-check1"]);
 	assert.deepEqual(h.report("p2-check1"), ["merge p2", "audit2"]);
 	assert.deepEqual([h.report("audit2"), outcome(h.state).result], [over, "complete"]);
-	h.feedBack("and round");
+	h.feedBack("and round", ["app"]);
 	assert.deepEqual([h.plan(3).slug, h.state.notes], ["feedback-2", ["make it blue", "and round"]]);
 });
 
@@ -846,7 +846,7 @@ const runs = {
 	})(),
 } satisfies Record<string, RunState>;
 const MERGED = /^The run is merged into main already, as main1\./;
-const oneLane = { ...runs.complete, setup: { ...runs.complete.setup!, lane_env: [{}] } };
+const oneLane = { ...runs.complete, setup: { ...runs.complete.setup!, lane_env: [{}], max_lanes: 1 } };
 const rule: Order = { do: "rule", ruling: "go on" };
 const feedback: Order = { do: "feedback", scope: "blue", paths: ["src/app"] };
 const orders: [string, RunState, Order, RegExp | null][] = [
@@ -858,7 +858,8 @@ const orders: [string, RunState, Order, RegExp | null][] = [
 	["an empty ruling", runs.halted, { do: "rule", ruling: " \n" }, /ruling is empty/],
 	["feedback on a halted run", runs.halted, feedback, /^Record the owner's ruling first\.$/],
 	["feedback", runs.complete, feedback, null],
-	["feedback without paths", runs.complete, { ...feedback, paths: [] }, null],
+	["feedback without paths", runs.complete, { ...feedback, paths: [] }, /needs paths/],
+	["feedback without paths, with one lane", oneLane, { ...feedback, paths: [] }, null],
 	["empty feedback", runs.complete, { ...feedback, scope: "" }, /scope is empty/],
 	["a pattern as a path, with two lanes", runs.complete, { ...feedback, paths: ["src", "app/*.ts"] }, /^The path "app\/\*\.ts" cannot be compared/],
 	["merge it: a merge", runs.complete, { do: "integrate" }, null],
@@ -897,7 +898,7 @@ test("after the end only an order of the owner counts, and its choices are kept"
 	assert.equal(apply(runs.complete, { at, type: "warned", text: "x" }), runs.complete);
 	const choice = { choice: "c", reason: "r", alternatives: [] };
 	assert.deepEqual(apply(runs.halted, { at, type: "ruled", ruling: "go on", choices: [choice] }).choices, [choice]);
-	assert.deepEqual(apply(runs.complete, { at, type: "fed_back", scope: "blue", paths: [], choices: [choice] }).choices, [choice]);
+	assert.deepEqual(apply(runs.complete, { at, type: "fed_back", scope: "blue", paths: ["."], choices: [choice] }).choices, [choice]);
 });
 
 test("the report of a step that a ruling left behind changes nothing", () => {
@@ -906,4 +907,19 @@ test("the report of a step that a ruling left behind changes nothing", () => {
 	h.rule();
 	const report = h.plan(1).steps[0].report!;
 	assert.equal(apply(h.state, { at: h.now(), type: "reported", step: "p1-plan", report: { ...report, status: "done" } }), h.state);
+});
+
+test("merge it: target_branch is validated, trimmed, stored on Delivery, and named in already-merged errors", () => {
+	assert.match(orderProblems(runs.complete, { do: "integrate", target_branch: "   " }).join(), /target_branch is empty/);
+	assert.match(orderProblems(runs.complete, { do: "integrate", target_branch: "demo" }).join(), /integration branch "demo"/);
+	assert.deepEqual(orderProblems(runs.complete, { do: "integrate", target_branch: " release/v2 " }), []);
+	const h = started();
+	merge(h, 1);
+	h.report("audit1");
+	h.integrate(" release/v2 ");
+	assert.equal(h.state.deliveries.at(-1)!.target, "release/v2");
+	assert.match(
+		orderProblems(h.state, { do: "integrate" }).join(),
+		/^The run is merged into release\/v2 already, as main1\./,
+	);
 });

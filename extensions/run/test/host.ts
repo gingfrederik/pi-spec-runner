@@ -11,7 +11,7 @@ type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 /** A check that is named for the plans and for the end is one check. */
 type Options = {
 	plans: PlanDraft[];
-	lanes?: number;
+	lanes?: number | null;
 	checks?: string[];
 	prompts?: string[];
 	endChecks?: string[];
@@ -78,7 +78,7 @@ function nameOf(action: Action): string {
 export class Host {
 	state: RunState;
 	/** `now` is always taken from the clock. */
-	facts: Facts = { now: "", other_run_active: false, behind: [], stale: [], turn_quiet_min: null, owner_present: false };
+	facts: Facts = { now: "", behind: [], stale: [], turn_quiet_min: null, owner_present: false };
 	/** Where git has the integration branch. A test that sets it is someone who commits there. */
 	tip = "c0";
 	t = Date.parse("2026-01-01T00:00:00Z");
@@ -117,8 +117,13 @@ export class Host {
 				}));
 				const commands = asked(forPlan, endChecks).map((c) => ({ ...c, command: c.name, paths: [], fresh: false, timeout_min: 60 }));
 				const checks = [...commands, ...asked(prompts, endPrompts).map((c) => ({ ...c, prompt: `/skill:${c.name}` }))];
-				const lane_env = Array.from({ length: this.opts.lanes }, () => ({}));
-				return { kind: "setup", setup: { install_command: "npm ci", checks, env: {}, lane_env, pi_flags: [] }, choices: [] };
+				const { lanes } = this.opts;
+				const lane_env = typeof lanes === "number" && lanes > 1 ? Array.from({ length: lanes }, () => ({})) : [{}];
+				return {
+					kind: "setup",
+					setup: { install_command: "npm ci", checks, env: {}, lane_env, ...(lanes === 1 && { max_lanes: 1 }), pi_flags: [] },
+					choices: [],
+				};
 			}
 			case "split": return { kind: "split", plans: this.opts.plans, choices: [] };
 			case "revise": return { kind: "revise", changes: [], choices: [] };
@@ -279,8 +284,8 @@ export class Host {
 	}
 
 	/** The owner's "merge it", after the end. */
-	integrate(): string[] {
-		this.send({ type: "ordered" });
+	integrate(target?: string): string[] {
+		this.send({ type: "ordered", ...(target !== undefined && { target }) });
 		return this.go();
 	}
 

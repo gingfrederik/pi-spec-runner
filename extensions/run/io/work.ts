@@ -2,11 +2,12 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
+import { branchExists } from "../../worktree/git.ts";
 import { openDelivery } from "../core/after.ts";
 import { allCommands, commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
 import type { At, Launch, RunEvent, Work } from "../core/protocol.ts";
-import type { CommandCheck, PromptCheck, RunState, Setup } from "../core/state.ts";
+import { type CommandCheck, deliveryTarget, type PromptCheck, type RunState, type Setup } from "../core/state.ts";
 import { type Place, runBaseline, runChecks, touched } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
@@ -147,13 +148,17 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 
 /**
  * The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow.
- * Before the merge into the main branch every command; the prompt checks looked at this content already, unless that branch
- * moved, or someone committed to the integration branch after the last plan's merge.
+ * Before the merge into the target branch every command; the prompt checks looked at this content already, unless that branch
+ * moved or differs from `base_commit`, or someone committed to the integration branch after the last plan's merge.
  */
 function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
 	const setup = setupOf(run);
 	if (work.plan === "main") {
-		const is_new = openDelivery(run)?.moved || tipOf(run.main_checkout, run.slug) !== run.head;
+		const target = deliveryTarget(run, openDelivery(run));
+		const is_new =
+			openDelivery(run)?.moved ||
+			tipOf(run.main_checkout, run.slug) !== run.head ||
+			(branchExists(run.main_checkout, target) && tipOf(run.main_checkout, target) !== run.base_commit);
 		return { commands: allCommands(setup), prompts: is_new ? promptsAt(setup, "plan") : [] };
 	}
 	if (work.plan === "end") {
@@ -166,8 +171,9 @@ function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { comma
 
 /** Where the checks of a `verify` run, and what their paths are compared with. */
 function whereChecked(run: RunState, at: At): { worktree: string; lane: number; base: string } {
-	// At the end too: a refused merge can have left the main branch's commits in the integration branch, and they are not the run's.
-	if (at === "end" || at === "main") return { worktree: run.integration_worktree, lane: 0, base: branchRef(run.main_branch) };
+	// At the merge, compare against the open delivery's target; at the end, against `main_branch` (a refused merge can have left its commits in the integration branch, and they are not the run's).
+	if (at === "main") return { worktree: run.integration_worktree, lane: 0, base: branchRef(deliveryTarget(run, openDelivery(run))) };
+	if (at === "end") return { worktree: run.integration_worktree, lane: 0, base: branchRef(run.main_branch) };
 	const { worktree, lane } = planOf(run, at);
 	if (!worktree) throw new Error(`plan ${at} has no worktree`);
 	return { worktree, lane: lane ?? 0, base: branchRef(run.slug) };
