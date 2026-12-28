@@ -304,6 +304,11 @@ test("a main checkout on the run's branch is refused before anything is written"
 	await assertRefused(s, /called my-feature.*base branch my-feature.*Rename the spec or switch branches/);
 	const told = /main checkout is on branch `my-feature`, which the run needs\. Switch to `main` there, then call start_run again\./;
 	await assertRefused(s, told, { ...s.hand, base_branch: "main" });
+
+	const featWt = path.join(s.main, ".worktrees/feat-x");
+	git(s.main, "worktree", "add", "-q", "-b", "feat-x", featWt);
+	const toldOther = /main checkout is on branch `my-feature`, which the run needs\. Switch to another branch there, then call start_run again\./;
+	await assert.rejects(startRun(s.hand, { ...s.caller, cwd: featWt }), toldOther);
 });
 
 for (const branch of ["without", "with"])

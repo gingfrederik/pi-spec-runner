@@ -158,14 +158,18 @@ function refuseBranches(main: string, slug: string, base_branch: string): void {
 /** The run's branch gets its worktree at `.worktrees/<slug>`, or has it there already. */
 function refuseTakenPlace(main: string, slug: string, main_branch: string): void {
 	const own = path.join(managedDir(main), slug);
-	const at = listWorktrees(main).find((wt) => wt.branch === slug)?.path;
+	const worktrees = listWorktrees(main);
+	const at = worktrees.find((wt) => wt.branch === slug)?.path;
 	const refuse = (why: string) => {
 		throw new Error(`${why}, then call start_run again.`);
 	};
 	if (at && !fs.existsSync(at)) {
 		refuse(`git has a worktree of branch \`${slug}\` at \`${at}\`, which is gone. Run \`git worktree prune\` in ${main}`);
 	}
-	if (at === main) refuse(`The main checkout is on branch \`${slug}\`, which the run needs. Switch to \`${main_branch}\` there`);
+	if (at === main) {
+		const target = worktrees.some((wt) => wt.branch === main_branch) ? "another branch" : `\`${main_branch}\``;
+		refuse(`The main checkout is on branch \`${slug}\`, which the run needs. Switch to ${target} there`);
+	}
 	if (at && realPath(at) !== realPath(own)) {
 		refuse(`Branch \`${slug}\`, which the run needs, is checked out in \`${at}\`. Switch to another branch there`);
 	}
