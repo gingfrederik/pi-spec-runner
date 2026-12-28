@@ -6,7 +6,7 @@ import { newPlan } from "../core/plans.ts";
 import type { Plan, RunState } from "../core/state.ts";
 import { type RunDir, runDir } from "../io/dir.ts";
 import {
-	behind, branchOf, excludeWorktrees, lacks, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
+	behind, branchOf, currentBranch, excludeWorktrees, lacks, leftByGit, mainBranch, mergePlan, openIntegration, openPlan, removePlan, takePlan,
 } from "../io/git.ts";
 import { undoneIn } from "../io/tree.ts";
 import { aRun, commit, git, makeRepo, makeTmp, type T, undone, write } from "./repo.ts";
@@ -505,4 +505,17 @@ test("of many staged files ten are named", (t) => {
 
 test("a run whose repository is gone has nothing to say", (t) => {
 	assert.deepEqual(leftByGit(aRun(path.join(makeTmp(t), "gone")), "demo-1-core"), []);
+});
+
+test("currentBranch returns the checked-out branch, or null on detached HEAD or non-git", (t) => {
+	const repo = makeRepo(t);
+	assert.equal(currentBranch(repo), "main");
+	git(repo, "switch", "-q", "-c", "feat/base-test");
+	assert.equal(currentBranch(repo), "feat/base-test");
+	const wt = path.join(repo, ".worktrees/wt-branch");
+	git(repo, "worktree", "add", "-q", "-b", "wt-branch", wt);
+	assert.equal(currentBranch(wt), "wt-branch");
+	git(repo, "checkout", "-q", "--detach");
+	assert.equal(currentBranch(repo), null);
+	assert.equal(currentBranch(makeTmp(t)), null);
 });

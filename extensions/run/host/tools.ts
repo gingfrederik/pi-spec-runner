@@ -483,6 +483,11 @@ export function offerStart(pi: ExtensionAPI): void {
 			),
 			notes: list("What was decided in this conversation and is not in the spec, one decision each. [] for nothing."),
 			language: Type.String({ description: "The language that the owner writes in, for example English." }),
+			base_branch: Type.Optional(
+				Type.String({
+					description: "Local branch to branch from and default merge target. Defaults to the current branch (or main/master on detached HEAD).",
+				}),
+			),
 		}),
 		...ALL,
 		async execute(_id, hand, _signal, _onUpdate, ctx) {

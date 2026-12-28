@@ -14,14 +14,14 @@ registerHooks({
 		if (PEERS.has(specifier)) {
 			return {
 				shortCircuit: true,
-				url: "data:text/javascript,export const StringEnum=()=>({});export const getAgentDir=()=>'';export const Type=new Proxy({},{get:()=>()=>({})});",
+				url: "data:text/javascript,export const StringEnum=()=>({});export const getAgentDir=()=>'';export const Type=new Proxy({Object:(properties)=>({properties})},{get:(t,k)=>k in t?t[k]:()=>({})});",
 			};
 		}
 		return next(specifier, context);
 	},
 });
 
-const { startOrchestrator, tellLeft } = await import("../host/tools.ts");
+const { offerStart, startOrchestrator, tellLeft } = await import("../host/tools.ts");
 
 function fakePi() {
 	const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
@@ -146,4 +146,15 @@ test("session_shutdown writes leftFile when leaving via /resume (without tellLef
 	await startOrchestrator(blocked.pi, { run: other.root }, blocked.ctx);
 	await blocked.shutdown();
 	assert.equal(fs.existsSync(leftFile(other)), false);
+});
+
+test("offerStart registers start_run with optional base_branch", () => {
+	const tools: { name: string; parameters?: { properties?: Record<string, unknown> } }[] = [];
+	const { pi } = fakePi();
+	pi.registerTool = ((tool: { name: string; parameters?: { properties?: Record<string, unknown> } }) => {
+		tools.push(tool);
+	}) as ExtensionAPI["registerTool"];
+	offerStart(pi);
+	const start = tools.find((t) => t.name === "start_run");
+	assert.ok(start && start.parameters?.properties && "base_branch" in start.parameters.properties);
 });

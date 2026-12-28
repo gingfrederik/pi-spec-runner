@@ -5,7 +5,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
 import { newRun, type RunState } from "../core/state.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, runsRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
-import { branchRef, git, mainBranch, openIntegration } from "../io/git.ts";
+import { branchRef, currentBranch, git, mainBranch, openIntegration } from "../io/git.ts";
 import { shellOf } from "../io/launch.ts";
 import { holds, type Owner } from "../io/lease.ts";
 import { type Multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
@@ -15,7 +15,9 @@ import { orchestratorText } from "./ask.ts";
 import { bullets } from "./prompts.ts";
 
 /** What the owner's session gathered from its conversation. */
-export type HandOver = { spec: string; references: { path: string; about: string }[]; notes: string[]; language: string };
+export type HandOver = {
+	spec: string; references: { path: string; about: string }[]; notes: string[]; language: string; base_branch?: string;
+};
 /** The session that calls `start_run`. */
 export type Caller = {
 	cwd: string; agent_dir: string; mux: Multiplexer; kind: Mux;
@@ -44,7 +46,11 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 		refuseWholeFolder(given, source, [...listWorktrees(main).map((wt) => wt.path), dir.root]);
 		return { path: source, about };
 	});
-	const main_branch = mainBranch(main);
+	const requested = hand.base_branch?.trim() || "";
+	if (requested && !branchExists(main, requested)) {
+		throw new Error(`There is no base branch "${requested}" in ${main}.`);
+	}
+	const main_branch = requested || (currentBranch(cwd) ?? mainBranch(main));
 	refuseBranches(main, slug, main_branch);
 
 	// The first write. run.json comes last, so a start that breaks off is simply repeated.
@@ -139,12 +145,14 @@ function refuseOldRun(main: string, slug: string, spec: string): void {
 	);
 }
 
-function refuseBranches(main: string, slug: string, main_branch: string): void {
-	if (slug === main_branch) throw new Error(`The run would be called ${slug}, as the main branch is. Rename the spec.`);
-	if (!branchExists(main, slug) && !branchExists(main, main_branch)) {
-		throw new Error(`There is no branch ${main_branch} in ${main} to start from. Make it, with a commit, and start again.`);
+function refuseBranches(main: string, slug: string, base_branch: string): void {
+	if (slug === base_branch) {
+		throw new Error(`The run would be called ${slug}, which matches the base branch ${base_branch}. Rename the spec or switch branches.`);
 	}
-	refuseTakenPlace(main, slug, main_branch);
+	if (!branchExists(main, slug) && !branchExists(main, base_branch)) {
+		throw new Error(`There is no branch ${base_branch} in ${main} to start from. Make it, with a commit, and start again.`);
+	}
+	refuseTakenPlace(main, slug, base_branch);
 }
 
 /** The run's branch gets its worktree at `.worktrees/<slug>`, or has it there already. */
@@ -232,11 +240,16 @@ function takenOver({ main_checkout, slug, main_branch, base_commit }: RunState):
 }
 
 /** `references`: the files themselves; the run names its copies of them. */
-function handedOver({ spec, language, model, thinking, notes }: RunState, references: HandOver["references"]): string[] {
+function handedOver(
+	{ spec, main_branch, slug, integration_worktree, language, model, thinking, notes }: RunState,
+	references: HandOver["references"],
+): string[] {
 	const list = (name: string, items: string[]) =>
 		items.length ? [`- ${name}:`, bullets(items).replace(/^/gm, "  ")] : [`- ${name}: none`];
 	return [
 		`- spec: ${spec}`,
+		`- base branch: ${main_branch}`,
+		`- integration branch: ${slug} (${integration_worktree})`,
 		`- language: ${language}`,
 		`- model: ${model}, thinking ${thinking}`,
 		...list("references", references.map((r) => `${r.path}: ${r.about}`)),
