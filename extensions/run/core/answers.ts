@@ -1,7 +1,7 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
-import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft } from "./protocol.ts";
+import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import { allowsParallel, type Plan, type RunState, type Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
@@ -41,10 +41,26 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 }
 
 /** What is wrong with what the owner said during the run, as `noted` would record it. */
-export function noteProblems(state: RunState, { notes, changes }: { notes: string[]; changes: PlanChange[] }, spec: string): string[] {
-	if (!notes.length && !changes.length) return ["There is nothing to record: give a note or a change of a plan."];
-	const empty = notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : [];
-	return [...empty, ...reviseProblems(state, changes, spec)];
+export function noteProblems(
+	state: RunState,
+	{ notes, changes, env }: { notes: string[]; changes: PlanChange[]; env?: EnvPatch },
+	spec: string,
+): string[] {
+	const envKeys = Object.keys(env ?? {});
+	if (!notes.length && !changes.length && !envKeys.length)
+		return ["There is nothing to record: give a note, a change of a plan, or an env update."];
+	return [
+		...(notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : []),
+		...(envKeys.length && !state.setup ? ["Cannot update env before setup is settled."] : []),
+		...envNameProblems(envKeys),
+		...reviseProblems(state, changes, spec),
+	];
+}
+
+function envNameProblems(names: string[]): string[] {
+	return names
+		.filter((name) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+		.map((name) => `The variable name "${name}" cannot be exported: use letters, digits and _, and no digit first.`);
 }
 
 function openingProblems(opening: string): string[] {
@@ -121,9 +137,7 @@ function setupProblems({ checks, env, lane_env, max_lanes }: Pick<Setup, "env" |
 		else if (lane_env.length > 1 && max_lanes > lane_env.length)
 			problems.push(`max_lanes (${max_lanes}) cannot exceed the number of lane_env entries (${lane_env.length}).`);
 	}
-	for (const name of [env, ...lane_env].flatMap(Object.keys))
-		if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
-			problems.push(`The variable name "${name}" cannot be exported: use letters, digits and _, and no digit first.`);
+	problems.push(...envNameProblems([env, ...lane_env].flatMap(Object.keys)));
 	return problems;
 }
 

@@ -88,3 +88,29 @@ test("the report's own words in the owner's language are kept with the opening l
 	h.report("audit1");
 	assert.deepEqual(h.state.opening, { text: "Fertig.", labels });
 });
+
+test("run_note can add, overwrite, and delete setup.env entries, and validates keys and setup presence", () => {
+	const before = new Host({ plans: [draft("a")] });
+	// Before setup: non-empty env is refused; empty env: {} alongside a note is allowed; empty env: {} alone is refused.
+	assert.match(noteProblems(before.state, { notes: [], changes: [], env: { DOCKER_HOST: "unix:///orb" } }, "").join(), /before setup/);
+	assert.deepEqual(noteProblems(before.state, { notes: ["ok"], changes: [], env: {} }, ""), []);
+	assert.equal(noteProblems(before.state, { notes: [], changes: [], env: {} }, "").length, 1);
+	// Direct apply with env before setup is a no-op.
+	const unchanged = before.state;
+	before.send({ type: "noted", notes: ["x"], changes: [], choices: [], env: { A: "1" } });
+	assert.equal(before.state, unchanged);
+
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	assert.deepEqual(noteProblems(h.state, { notes: [], changes: [], env: { DOCKER_HOST: "unix:///orb", KEEP: "1" } }, ""), []);
+	assert.match(
+		noteProblems(h.state, { notes: [], changes: [], env: { "BAD-NAME": "1" } }, "").join(),
+		/^The variable name "BAD-NAME" cannot be exported/,
+	);
+	h.send({ type: "noted", notes: [], changes: [], choices: [], env: { DOCKER_HOST: "unix:///orb", KEEP: "1" } });
+	assert.deepEqual(h.state.setup!.env, { DOCKER_HOST: "unix:///orb", KEEP: "1" });
+	// Overwrite existing, delete existing, delete absent (idempotent no-op).
+	assert.deepEqual(noteProblems(h.state, { notes: [], changes: [], env: { DOCKER_HOST: "tcp://127.0.0.1", KEEP: null, ABSENT: null } }, ""), []);
+	h.send({ type: "noted", notes: [], changes: [], choices: [], env: { DOCKER_HOST: "tcp://127.0.0.1", KEEP: null, ABSENT: null } });
+	assert.deepEqual(h.state.setup!.env, { DOCKER_HOST: "tcp://127.0.0.1" });
+});

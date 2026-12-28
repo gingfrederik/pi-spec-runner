@@ -668,3 +668,20 @@ test("a host needs a run", (t) => {
 	const options = { root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {} };
 	assert.throws(() => new RunHost(options), /there is no run in/);
 });
+
+test("host.note updates setup.env for subsequent step launches", async (t) => {
+	const s = setUp(t, { setup: { ...withChecks(), env: { OLD: "1", KEEP: "a" } } });
+	s.sim.play = (step) => (step === "p1-plan" ? "silent" : {});
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "p1-plan launched");
+	assert.deepEqual(s.host.note({ notes: [], changes: [], choices: [], env: { DOCKER_HOST: "unix:///orb", OLD: null, KEEP: "b" } }), []);
+	assert.deepEqual(loadState(s.dir)!.setup!.env, { DOCKER_HOST: "unix:///orb", KEEP: "b" });
+	const planFile = path.join(s.host.state.plans[0].worktree!, "docs/superpowers/plans/p1-plan.md");
+	write(s.host.state.plans[0].worktree!, { "docs/superpowers/plans/p1-plan.md": "# plan\n" });
+	s.say("p1-plan", { plan_path: planFile, recommended_executor: "executing-plans", recommended_executor_reason: "small" });
+	await until(() => s.sim.opened.includes("p1-execute"), "p1-execute launched");
+	const launch = fs.readFileSync(s.dir.step("p1-execute").launch, "utf8");
+	assert.match(launch, /export DOCKER_HOST='unix:\/\/\/orb'/);
+	assert.match(launch, /export KEEP='b'/);
+	assert.doesNotMatch(launch, /export OLD=/);
+});

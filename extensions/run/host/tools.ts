@@ -397,10 +397,15 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_note",
 		label: "Note what the owner said",
-		description: "Record what the owner decided about this run in a message to you. It answers no decision.",
+		description: "Record what the owner decided about this run in a message to you, or update `setup.env`. It answers no decision.",
 		parameters: Type.Object({
-			notes: list("One decision each, so that someone who did not read the message understands it. [] when it only changes plans."),
+			notes: list("One decision each, so that someone who did not read the message understands it. [] when it only changes plans or env."),
 			changes: changesOf("What it changes in the pending plans. [] for nothing."),
+			env: Type.Optional(
+				Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
+					description: "Updates to setup.env for subsequent checks and step sessions: a string sets a variable, null removes it.",
+				}),
+			),
 			choices,
 		}),
 		...ALL,

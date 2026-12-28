@@ -198,11 +198,20 @@ function change(s: RunState, e: RunEvent): boolean {
 			settle(s, e.decision, null, e.at);
 			return true;
 
-		case "noted":
+		case "noted": {
+			const envEntries = e.env ? Object.entries(e.env) : [];
+			if (envEntries.length) {
+				if (!s.setup) return false;
+				for (const [key, value] of envEntries) {
+					if (value === null) delete s.setup.env[key];
+					else s.setup.env[key] = value;
+				}
+			}
 			s.notes.push(...e.notes);
 			s.choices.push(...e.choices);
 			changePlans(s, e.changes);
 			return true;
+		}
 
 		case "warned":
 			if (s.warnings.includes(e.text)) return false;

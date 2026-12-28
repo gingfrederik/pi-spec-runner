@@ -42,6 +42,8 @@ export type Talk =
 export type Action = Work | Talk | { do: "write_answer"; question: string };
 
 export type PlanDraft = Pick<Plan, "slug" | "scope" | "depends_on" | "paths" | "stop_point">;
+/** Updates to setup.env: string sets/overwrites a variable, null deletes it. */
+export type EnvPatch = Record<string, string | null>;
 /** Replaces the given fields of plan n and adds `carry` to its `carried_over`. */
 export type PlanChange = { n: number; carry: string[] } & Partial<Omit<PlanDraft, "slug">>;
 /** Either a command or a prompt. A blank one counts as left out, and `newCheck` fills in the rest. */
@@ -97,7 +99,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "fell_back"; decision: Decision }
 	| { type: "tip_moved"; commit: string } // the integration branch is there now, and no work of the run moved it
 	| { type: "report_written" }
-	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[] } // the owner said it during the run
+	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[]; env?: EnvPatch } // the owner said it during the run
 	| { type: "warned"; text: string } // the owner has to read it in the report
 	| { type: "ruled"; ruling: string; choices: Choice[] } // the owner, after the end, on what halted the run
 	| { type: "fed_back"; scope: string; paths: string[]; choices: Choice[] } // the owner, after the end
