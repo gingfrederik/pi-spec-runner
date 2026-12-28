@@ -14,7 +14,7 @@ import { outcome, tipCounts } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
 import type { Action, Answer, Decision, EnvPatch, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { choicesText, mergedAs, reportText } from "../core/report.ts";
-import type { Choice, RunState, Step, StepReport } from "../core/state.ts";
+import { deliveryTarget, type Choice, type RunState, type Step, type StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
@@ -524,7 +524,8 @@ export class RunHost {
 		const git = (...args: string[]) => orNull(() => runGit(["-C", run.main_checkout, ...args]).trim());
 		const branch = branchRef(run.slug);
 		const merged = mergedAs(run);
-		const changed = merged === null ? [`${branchRef(run.main_branch)}...${branch}`] : orNull(() => [beforeMerge(run, merged), merged]);
+		const base = deliveryTarget(run, run.resumed.at(-1)?.by === "merge" ? run.deliveries.at(-1) : null);
+		const changed = merged === null ? [`${branchRef(base)}...${branch}`] : orNull(() => [beforeMerge(run, merged), merged]);
 		const facts = {
 			head: git("rev-parse", branch) ?? run.head,
 			diff_stat: changed && git("diff", "--stat", ...changed),

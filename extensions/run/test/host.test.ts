@@ -700,3 +700,27 @@ test("host.order validates target_branch existence and records ordered.target", 
 	assert.deepEqual(s.host.order({ do: "integrate", target_branch: "release" }), []);
 	assert.equal(s.host.state.deliveries.at(-1)!.target, "release");
 });
+
+test("refused delivery to a custom target_branch diffs Changes against target_branch, not main_branch", async (t) => {
+	const s = setUp(t, {
+		setup: withChecks("false"),
+		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
+		opening: { text: "Done." },
+		ended: "2026-01-02T00:00:00Z",
+	});
+	const head = commit(s.run.integration_worktree, { "run-change.txt": "run" });
+	const audit = { g: 1, commit: head, steps: [], file: null, gaps: [], checks: null, closed: true, gap_plan: null, incomplete: false, checked_stops: [] };
+	Object.assign(s.host.state, { head, audits: [audit] });
+	git(s.repo, "checkout", "-b", "release");
+	commit(s.repo, { "release-only.txt": "from release" });
+	git(s.repo, "checkout", "main");
+
+	s.host.ownerSpoke();
+	assert.deepEqual(s.host.order({ do: "integrate", target_branch: "release" }), []);
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the refused delivery");
+	const report = fs.readFileSync(s.dir.report, "utf8");
+	assert.ok(report.includes("Not merged into `release`"), report);
+	assert.ok(report.includes("run-change.txt"), report);
+	assert.ok(!report.includes("release-only.txt"), report);
+});
