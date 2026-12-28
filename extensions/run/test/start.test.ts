@@ -229,6 +229,7 @@ test("a branch of the run's name without a main branch starts the run, and nothi
 	const s = setUp(t);
 	git(s.main, "branch", "my-feature");
 	git(s.main, "branch", "-m", "trunk");
+	git(s.main, "checkout", "-q", "--detach");
 	const text = await startRun(s.hand, s.caller);
 	assert.match(text, /has started/);
 	assert.doesNotMatch(text, /was there already/);
@@ -291,16 +292,23 @@ test("a reference that is missing is an error before anything is created", async
 test("a repo without the main branch, or a spec named after it, is refused before anything is created", async (t) => {
 	const s = setUp(t);
 	write(s.main, { "main.md": SPEC });
-	await assertRefused(s, /called main, as the main branch is\. Rename the spec/, { ...s.hand, spec: "main.md" });
+	await assertRefused(s, /called main.*base branch main.*Rename the spec or switch branches/, { ...s.hand, spec: "main.md" });
 	git(s.main, "branch", "-m", "trunk");
+	git(s.main, "checkout", "-q", "--detach");
 	await assertRefused(s, /no branch master/);
 });
 
 test("a main checkout on the run's branch is refused before anything is written", async (t) => {
 	const s = setUp(t);
 	git(s.main, "switch", "-q", "-c", "my-feature");
+	await assertRefused(s, /called my-feature.*base branch my-feature.*Rename the spec or switch branches/);
 	const told = /main checkout is on branch `my-feature`, which the run needs\. Switch to `main` there, then call start_run again\./;
-	await assertRefused(s, told);
+	await assertRefused(s, told, { ...s.hand, base_branch: "main" });
+
+	const featWt = path.join(s.main, ".worktrees/feat-x");
+	git(s.main, "worktree", "add", "-q", "-b", "feat-x", featWt);
+	const toldOther = /main checkout is on branch `my-feature`, which the run needs\. Switch to another branch there, then call start_run again\./;
+	await assert.rejects(startRun(s.hand, { ...s.caller, cwd: featWt }), toldOther);
 });
 
 for (const branch of ["without", "with"])
@@ -396,10 +404,12 @@ test("from inside a linked worktree the run belongs to the main checkout", async
 	const s = setUp(t);
 	const linked = path.join(s.main, ".worktrees/other");
 	git(s.main, "worktree", "add", "-q", "-b", "other", linked);
-	commit(linked, { [NAME]: "# Changed here\n" });
+	const linkedHead = commit(linked, { [NAME]: "# Changed here\n" });
 	await startRun(s.hand, { ...s.caller, cwd: linked });
 	const run = loadState(s.dir)!;
 	assert.deepEqual([run.main_checkout, run.spec], [s.main, s.spec]);
+	assert.equal(run.main_branch, "other");
+	assert.equal(run.base_commit, linkedHead);
 	assert.equal(run.integration_worktree, path.join(s.main, ".worktrees/my-feature"));
 	assert.equal(fs.readFileSync(s.dir.spec, "utf8"), "# Changed here\n"); // the file of the caller's folder
 	assert.match(await startRun(s.hand, s.caller), /exists/);
@@ -417,6 +427,8 @@ test("what was handed over is in the text", async (t) => {
 		"",
 		"Handed over:",
 		`- spec: ${s.spec}`,
+		"- base branch: main",
+		`- integration branch: my-feature (${path.join(s.main, ".worktrees/my-feature")})`,
 		"- language: de",
 		"- model: a/b, thinking high",
 		"- references:",
@@ -444,4 +456,60 @@ test("a truncated owner.json does not block opening an existing run", async (t) 
 	s.calls.length = 0;
 	await startRun(s.hand, s.caller);
 	assert.deepEqual(s.calls, [opened(s)]);
+});
+
+test("base branch defaults to current branch, falls back on detached HEAD, and honors base_branch override", async (t) => {
+	// Current feature branch in main checkout
+	const s1 = setUp(t);
+	git(s1.main, "switch", "-q", "-c", "feat/x");
+	const featHead = commit(s1.main, { "feat.txt": "x" }, "feat");
+	const text1 = await startRun(s1.hand, s1.caller);
+	const run1 = loadState(s1.dir)!;
+	assert.deepEqual([run1.main_branch, run1.base_commit], ["feat/x", featHead]);
+	assert.match(text1, /^- base branch: feat\/x$/m);
+	assert.ok(text1.split("\n").includes(`- integration branch: my-feature (${path.join(s1.main, ".worktrees/my-feature")})`), text1);
+
+	// Detached HEAD falls back to mainBranch (main / master)
+	const s2 = setUp(t);
+	const mainHead = git(s2.main, "rev-parse", "main");
+	git(s2.main, "checkout", "-q", "--detach");
+	await startRun(s2.hand, s2.caller);
+	assert.deepEqual([loadState(s2.dir)!.main_branch, loadState(s2.dir)!.base_commit], ["main", mainHead]);
+
+	// Explicit base_branch overrides current branch (and trims whitespace); whitespace-only falls back
+	const s3 = setUp(t);
+	git(s3.main, "branch", "release");
+	git(s3.main, "switch", "-q", "-c", "other");
+	commit(s3.main, { "other.txt": "y" }, "other");
+	const relHead = git(s3.main, "rev-parse", "release");
+	await startRun({ ...s3.hand, base_branch: "  release  " }, s3.caller);
+	assert.deepEqual([loadState(s3.dir)!.main_branch, loadState(s3.dir)!.base_commit], ["release", relHead]);
+
+	const s4 = setUp(t);
+	git(s4.main, "switch", "-q", "-c", "other");
+	const s4Head = commit(s4.main, { "other.txt": "z" }, "other");
+	await startRun({ ...s4.hand, base_branch: "   " }, s4.caller);
+	assert.deepEqual([loadState(s4.dir)!.main_branch, loadState(s4.dir)!.base_commit], ["other", s4Head]);
+});
+
+test("missing explicit base_branch is refused even if integration branch exists, and empty repo is refused", async (t) => {
+	const s = setUp(t);
+	git(s.main, "branch", "my-feature");
+	await assertRefused(s, /base branch.*does-not-exist/i, { ...s.hand, base_branch: "does-not-exist" });
+
+	const empty = makeTmp(t);
+	git(empty, "init", "-q", "-b", "main");
+	write(empty, { [NAME]: SPEC });
+	await assert.rejects(startRun(s.hand, { ...s.caller, cwd: empty }), /no branch main/i);
+});
+
+test("re-calling start_run on an existing run with a different base_branch notes that the run keeps its base branch", async (t) => {
+	const s = setUp(t);
+	await startRun(s.hand, s.caller);
+	const same = await startRun({ ...s.hand, base_branch: "  main  " }, s.caller);
+	assert.doesNotMatch(same, /base branch/i);
+	const blank = await startRun({ ...s.hand, base_branch: "   " }, s.caller);
+	assert.doesNotMatch(blank, /base branch/i);
+	const diff = await startRun({ ...s.hand, base_branch: "release" }, s.caller);
+	assert.match(diff, /base branch `release` of this call was not taken; this run keeps `main`/);
 });

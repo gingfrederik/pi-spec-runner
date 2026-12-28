@@ -25,6 +25,9 @@ export async function ask(step: StepSession, text: string, limit_ms: number, sig
 	const end = Date.now() + limit_ms;
 	for (;;) {
 		signal?.throwIfAborted();
+		try {
+			step.seen?.({}, true);
+		} catch {}
 		const answer = readIntact<QuestionFile>(file)?.answer ?? null;
 		const left = end - Date.now();
 		if (answer !== null || left <= 0) return answer;
@@ -55,10 +58,12 @@ type Run = { names: string[]; started: Time; results: Promise<CheckResult[]>; en
 
 export class Checks {
 	private readonly step: StepSession;
+	private readonly heartbeat_ms: number;
 	private under_way: Run | null = null; // until a call has returned its results
 
-	constructor(step: StepSession) {
+	constructor(step: StepSession, heartbeat_ms = 30_000) {
 		this.step = step;
+		this.heartbeat_ms = heartbeat_ms;
 	}
 
 	/** One run at a time: a call while one is under way waits for that one. Without names: every check. */
@@ -72,6 +77,12 @@ export class Checks {
 		if (signal?.aborted) abort();
 		let timer: NodeJS.Timeout | undefined;
 		const limit = new Promise<null>((resolve) => (timer = setTimeout(() => resolve(null), limit_ms)));
+		const heartbeat = setInterval(() => {
+			try {
+				this.step.seen({}, true);
+			} catch {}
+		}, this.heartbeat_ms);
+		heartbeat.unref();
 		try {
 			const results = await Promise.race([run.results, limit]);
 			if (results) this.clear(run);
@@ -80,6 +91,7 @@ export class Checks {
 			this.clear(run);
 			throw e;
 		} finally {
+			clearInterval(heartbeat);
 			clearTimeout(timer);
 			signal?.removeEventListener("abort", abort);
 		}

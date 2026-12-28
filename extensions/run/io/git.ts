@@ -34,6 +34,14 @@ function gitSays(cwd: string, ...args: string[]): boolean {
 	}
 }
 
+export function currentBranch(cwd: string): string | null {
+	try {
+		return git(cwd, "symbolic-ref", "--short", "-q", "HEAD") || null;
+	} catch {
+		return null;
+	}
+}
+
 export function mainBranch(main_checkout: string): string {
 	const remote = "refs/remotes/origin/";
 	if (gitSays(main_checkout, "symbolic-ref", "-q", `${remote}HEAD`)) {

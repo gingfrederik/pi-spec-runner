@@ -117,14 +117,26 @@ export async function startOrchestrator(pi: ExtensionAPI, role: { run: string },
 	}
 }
 
+export function modelConfigOf(
+	pi: Pick<ExtensionAPI, "getThinkingLevel">,
+	ctx: Pick<ExtensionContext, "model">,
+	fallbackModel: () => string,
+): () => { model: string; thinking: string } {
+	return () => ({
+		model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : fallbackModel(),
+		thinking: pi.getThinkingLevel(),
+	});
+}
+
 function drive(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, stuck: () => void): RunHost {
 	const say = (content: string, triggerTurn: boolean) =>
 		pi.sendMessage({ customType: "spec-runner", content, display: true }, { triggerTurn });
-	const host = new RunHost({
+	const host: RunHost = new RunHost({
 		root: dir.root,
 		...places(),
 		mux: multiplexer(),
 		model: { ask: (text) => say(text, true), abort: () => ctx.abort(), busy: () => !ctx.isIdle() },
+		model_config: modelConfigOf(pi, ctx, () => host.state.model),
 		show: (text) => say(text, false),
 		draft: () => ctx.ui.getEditorText(),
 		stuck,
@@ -483,6 +495,11 @@ export function offerStart(pi: ExtensionAPI): void {
 			),
 			notes: list("What was decided in this conversation and is not in the spec, one decision each. [] for nothing."),
 			language: Type.String({ description: "The language that the owner writes in, for example English." }),
+			base_branch: Type.Optional(
+				Type.String({
+					description: "Local branch to branch from and default merge target. Defaults to the current branch (or main/master on detached HEAD).",
+				}),
+			),
 		}),
 		...ALL,
 		async execute(_id, hand, _signal, _onUpdate, ctx) {
