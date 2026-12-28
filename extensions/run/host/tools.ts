@@ -227,7 +227,7 @@ const plans = Type.Array(
 		slug: Type.String({ description: "Lowercase words joined by dashes. It becomes part of a branch name." }),
 		scope: Type.String({ description: "What the plan covers of the spec, and what the spec cannot say." }),
 		depends_on: Type.Array(Type.Number(), { description: "The numbers of the plans that must merge before this one starts. [] for none." }),
-		paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when max_lanes is 1.'),
+		paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when the run is limited to 1 lane.'),
 		stop_point: stopPoint,
 	}),
 	{ description: "All plans of the run, in their order: the answer to a `split`. Leave it out otherwise." },
@@ -433,7 +433,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		description: "After the report: make a plan of what the owner wants to be different. The run goes on with it.",
 		parameters: Type.Object({
 			scope: Type.String({ description: "What the plan has to change, with everything its planner has to know." }),
-			paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when max_lanes is 1.'),
+			paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when the run is limited to 1 lane.'),
 			choices,
 		}),
 		...ALL,
