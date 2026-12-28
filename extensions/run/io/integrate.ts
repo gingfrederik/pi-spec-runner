@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
 import { openDelivery } from "../core/after.ts";
-import type { Plan, RunState } from "../core/state.ts";
+import { deliveryTarget, type Plan, type RunState } from "../core/state.ts";
 import type { RunDir } from "./dir.ts";
 import {
 	branchOf, branchRef, commonDir, git, isIn, lockOf, lostWith, lostWork, mendHalfRemoved, mergeHere, named, notCommitted, orNothing, readyToMerge,
@@ -29,33 +29,37 @@ export async function syncMain(
 	run: RunState,
 	at: { dir: RunDir; signal?: AbortSignal },
 ): Promise<{ moved: boolean } | { conflict: string } | { reason: string }> {
-	const { main_checkout, integration_worktree: here, main_branch, slug } = run;
+	const { main_checkout, integration_worktree: here, slug } = run;
+	const target = deliveryTarget(run, openDelivery(run));
+	if (!branchExists(main_checkout, target)) return { reason: `branch ${target} does not exist` };
 	const problem = await readyToMerge(run, at.dir);
 	if (problem) {
-		const merged = isIn(main_checkout, run.head, branchRef(main_branch)); // by the owner, who may have cleaned up too
-		return { reason: merged ? `${problem}. The run's work is in ${main_branch} already` : problem };
+		const merged = isIn(main_checkout, run.head, branchRef(target)); // by the owner, who may have cleaned up too
+		return { reason: merged ? `${problem}. The run's work is in ${target} already` : problem };
 	}
 	const lost = lostWork(run);
 	if (lost) return { reason: lost };
-	const commit = tipOf(here, main_branch);
+	const commit = tipOf(here, target);
 	const moved = !isIn(here, commit, run.base_commit);
 	if (isIn(here, "HEAD", commit)) return { moved }; // merged already
 	const files = isIn(here, commit, "HEAD") ? [] : triedMerge(here, commit).conflicts;
-	if (files.length) return { conflict: `${main_branch} does not merge into ${slug}: conflicts in ${named(files)}` };
-	const reason = await mergeHere(run, { commit, name: main_branch, subject: `Merge ${main_branch} into ${slug}` }, at);
+	if (files.length) return { conflict: `${target} does not merge into ${slug}: conflicts in ${named(files)}` };
+	const reason = await mergeHere(run, { commit, name: target, subject: `Merge ${target} into ${slug}` }, at);
 	return reason ? { reason } : { moved };
 }
 
 /**
- * Moves the main branch to a merge commit with the content of the integration branch, which has to be what was checked.
+ * Moves the target branch to a merge commit with the content of the integration branch, which has to be what was checked.
  * Safe to repeat.
  * `busy`: only another git command, which may still be running, was in the way, and nothing was tried.
  */
 export function mergeMain(run: RunState): { commit: string } | { reason: string; busy?: true } {
-	const { main_checkout: repo, main_branch, slug } = run;
+	const { main_checkout: repo, slug } = run;
+	const target = deliveryTarget(run, openDelivery(run));
+	if (!branchExists(repo, target)) return { reason: `branch ${target} does not exist` };
 	const lost = lostWork(run);
 	if (lost) return { reason: lost };
-	const main = tipOf(repo, main_branch);
+	const main = tipOf(repo, target);
 	const is_there = branchExists(repo, slug);
 	const tip = is_there ? tipOf(repo, slug) : run.head; // the clean-up removes the branch
 	if (isIn(repo, tip, main)) return { commit: broughtBy(repo, tip, main) };
@@ -64,25 +68,25 @@ export function mergeMain(run: RunState): { commit: string } | { reason: string;
 	if (checked && checked !== tip) return { reason: `${slug} got new commits after the checks; order the merge again` };
 	const files = notCommitted(run.integration_worktree, "the integration worktree"); // the last check can have seen them too
 	if (files) return { reason: files };
-	if (!isIn(repo, main, tip)) return { reason: `${main_branch} got new commits meanwhile; order the merge again` };
-	const rebase = rebaseOf(repo, main_branch);
-	if (rebase) return { reason: `${main_branch} is being rebased (${rebase}): end or abort the rebase, then order the merge again` };
-	const [checkout, ...more] = listWorktrees(repo).filter((wt) => wt.branch === main_branch).map((wt) => wt.path);
+	if (!isIn(repo, main, tip)) return { reason: `${target} got new commits meanwhile; order the merge again` };
+	const rebase = rebaseOf(repo, target);
+	if (rebase) return { reason: `${target} is being rebased (${rebase}): end or abort the rebase, then order the merge again` };
+	const [checkout, ...more] = listWorktrees(repo).filter((wt) => wt.branch === target).map((wt) => wt.path);
 	if (more.length) {
-		return { reason: `${main_branch} is checked out more than once, and only one checkout could follow: ${[checkout, ...more].join(", ")}` };
+		return { reason: `${target} is checked out more than once, and only one checkout could follow: ${[checkout, ...more].join(", ")}` };
 	}
 	const lock = checkout && lockOf(checkout);
 	if (lock) {
-		// Also the merge of a host that died: it goes on, and still moves the main branch.
+		// Also the merge of a host that died: it goes on, and still moves the target branch.
 		const running = `a merge or another git command may still be running in ${checkout} (${lock})`;
 		return { reason: `${running}: order the merge again when it has ended. When no git runs there, remove that file first`, busy: true };
 	}
 
 	const commit = git(repo, "commit-tree", "-p", main, "-p", tip, "-m", `Merge ${slug}`, `${tip}^{tree}`);
-	const said = checkout ? fastForward(checkout, main_branch, commit) : moveBranch(repo, main_branch, commit, main);
-	const now = tipOf(repo, main_branch);
+	const said = checkout ? fastForward(checkout, target, commit) : moveBranch(repo, target, commit, main);
+	const now = tipOf(repo, target);
 	if (isIn(repo, tip, now)) return { commit: broughtBy(repo, tip, now) }; // or such a merge ended meanwhile
-	return { reason: `${slug} does not merge into ${main_branch}: ${said || "git did not move it"}` };
+	return { reason: `${slug} does not merge into ${target}: ${said || "git did not move it"}` };
 }
 
 /**
@@ -96,21 +100,22 @@ export function beforeMerge({ main_checkout, base_commit, head }: RunState, comm
 
 /** Removes the worktrees and branches that are merged. Returns what stayed, and why. Never throws: the merge is done. */
 export function cleanUp(run: RunState): string[] {
-	const plans = run.plans.filter((p) => p.status === "merged").map((plan) => removeMerged(run, plan));
-	return [...plans, removeIntegration(run)].filter((stayed) => stayed !== null);
+	const target = deliveryTarget(run, openDelivery(run) ?? run.deliveries.at(-1));
+	const plans = run.plans.filter((p) => p.status === "merged").map((plan) => removeMerged(run, plan, target));
+	return [...plans, removeIntegration(run, target)].filter((stayed) => stayed !== null);
 }
 
 /** Somebody can have committed to the branch after its merge. */
-function removeMerged(run: RunState, plan: Plan): string | null {
+function removeMerged(run: RunState, plan: Plan, target: string): string | null {
 	const branch = branchOf(run.slug, plan);
-	return hasMore(run, branch) ? `the branch ${branch} of plan ${plan.n} is still there: ${moreThan(run)}` : removePlan(run, plan);
+	return hasMore(run, branch, target) ? `the branch ${branch} of plan ${plan.n} is still there: ${moreThan(target)}` : removePlan(run, plan);
 }
 
-function removeIntegration(run: RunState): string | null {
+function removeIntegration(run: RunState, target: string): string | null {
 	const { main_checkout: repo, slug, integration_worktree: root, base_commit: baseSha } = run;
 	const stays = (why: string) => `the integration branch ${slug} and its worktree ${root} are still there: ${why}`;
 	try {
-		const why = lostWork(run) ?? (hasMore(run, slug) ? moreThan(run) : null);
+		const why = lostWork(run) ?? (hasMore(run, slug, target) ? moreThan(target) : null);
 		if (why) return stays(why);
 		const worktree = listWorktrees(repo).find((wt) => wt.path === root);
 		if (!worktree) {
@@ -128,9 +133,9 @@ function removeIntegration(run: RunState): string | null {
 	}
 }
 
-const hasMore = ({ main_checkout, main_branch }: RunState, branch: string) =>
-	branchExists(main_checkout, branch) && !isIn(main_checkout, branchRef(branch), branchRef(main_branch));
-const moreThan = ({ main_branch }: RunState) => `it has commits that ${main_branch} does not have`;
+const hasMore = ({ main_checkout }: RunState, branch: string, target: string) =>
+	branchExists(main_checkout, branch) && !isIn(main_checkout, branchRef(branch), branchRef(target));
+const moreThan = (target: string) => `it has commits that ${target} does not have`;
 
 /** The commit that brought `tip` into the main branch: a merge, or `tip` itself when the branch only moved on to it. */
 function broughtBy(cwd: string, tip: string, main: string): string {

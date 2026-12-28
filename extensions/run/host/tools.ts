@@ -444,11 +444,13 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 	pi.registerTool({
 		name: "run_integrate",
 		label: "Merge the run",
-		description: "After the report: merge the run into the main branch, because the owner ordered it.",
-		parameters: Type.Object({}),
+		description: "After the report: merge the run into a local branch (defaults to the run's base branch), because the owner ordered it.",
+		parameters: Type.Object({
+			target_branch: Type.Optional(Type.String({ description: "Local branch to merge into. Defaults to the run's base branch." })),
+		}),
 		...ALL,
-		async execute() {
-			return take({ do: "integrate" });
+		async execute(_id, { target_branch }) {
+			return take({ do: "integrate", ...(target_branch !== undefined && { target_branch }) });
 		},
 	});
 	pi.registerTool({

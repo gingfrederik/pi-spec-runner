@@ -685,3 +685,18 @@ test("host.note updates setup.env for subsequent step launches", async (t) => {
 	assert.match(launch, /export KEEP='b'/);
 	assert.doesNotMatch(launch, /export OLD=/);
 });
+
+test("host.order validates target_branch existence and records ordered.target", async (t) => {
+	const s = setUp(t, {
+		head: "c1",
+		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
+		opening: { text: "Done." },
+		ended: "2026-01-02T00:00:00Z",
+	});
+	s.host.ownerSpoke();
+	assert.match(s.host.order({ do: "integrate", target_branch: "missing" }).join(), /Branch "missing" does not exist/);
+	assert.equal(s.recorded.some((e) => e.type === "ordered"), false);
+	git(s.repo, "branch", "release", s.run.base_commit);
+	assert.deepEqual(s.host.order({ do: "integrate", target_branch: "release" }), []);
+	assert.equal(s.host.state.deliveries.at(-1)!.target, "release");
+});

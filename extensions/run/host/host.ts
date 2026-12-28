@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
-import { runGit } from "../../worktree/git.ts";
+import { branchExists, runGit } from "../../worktree/git.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
@@ -351,6 +351,12 @@ export class RunHost {
 		if (this.dead) return ["This is not recorded: another process drives the run."];
 		const problems = orderProblems(this.state, order);
 		if (problems.length) return problems;
+		if (order.do === "integrate" && order.target_branch !== undefined) {
+			const target = order.target_branch.trim();
+			if (!branchExists(this.state.main_checkout, target)) {
+				return [`Branch "${target}" does not exist in ${this.state.main_checkout}.`];
+			}
+		}
 		if (!this.owner_spoke) return ["Only a message that the owner types in this tab can start this."];
 		if (!this.send(eventOf(order, choices))) return ["This cannot be saved now, so nothing has begun. This tab shows why: tell the owner."];
 		this.owner_spoke = false; // one message is one order, also when a merge is refused in the same turn
@@ -708,7 +714,10 @@ function eventOf(order: Order, choices: Choice[]): Unsent {
 	switch (order.do) {
 		case "rule": return { type: "ruled", ruling: order.ruling, choices };
 		case "feedback": return { type: "fed_back", scope: order.scope, paths: order.paths, choices };
-		case "integrate": return { type: "ordered" };
+		case "integrate": {
+			const target = order.target_branch?.trim();
+			return { type: "ordered", ...(target && { target }) };
+		}
 	}
 }
 

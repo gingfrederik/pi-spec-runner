@@ -726,3 +726,19 @@ test("unbounded default runs three independent plans in parallel", async (t) => 
 	assert.ok(launched(events, "p3-plan") < reported(events, "p1-plan"));
 	assert.deepEqual([outcome(run).result, branches(repo)], ["complete", ["demo", "main"]]);
 });
+
+test("run_integrate with target_branch merges into that branch and leaves main untouched", async (t) => {
+	const { run, repo, report } = await simulate(t, {
+		plans: [draft("a")],
+		play: (step, _, sim) => {
+			if (step === "audit1") git(sim.run.main_checkout, "branch", "release", sim.run.base_commit);
+			return {};
+		},
+		then: [{ do: "integrate", target_branch: "release" }],
+	});
+	assert.equal(run.deliveries[0].target, "release");
+	assert.equal(git(repo, "rev-parse", "main"), run.base_commit);
+	assert.equal(git(repo, "show", "release:p1-execute.txt"), "1");
+	assert.deepEqual([branches(repo).sort(), worktrees(repo)], [["main", "release"], 1]);
+	assert.match(report, /Merged into `release`/);
+});
