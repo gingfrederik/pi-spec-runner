@@ -714,11 +714,16 @@ test("choices.md holds every choice while report.md shows the curated key choice
 });
 
 test("unbounded default runs three independent plans in parallel", async (t) => {
+	const open = new Set<string>();
 	const { run, repo, events } = await simulate(t, {
 		lanes: null,
 		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"] })],
 		play: async (step, _, sim) => {
-			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan") && isOpen(sim, "p3-plan"), "all three lanes open", LONG_MS);
+			if (step === "p1-plan" || step === "p2-plan" || step === "p3-plan") {
+				open.add(step);
+				if (open.size === 3) assert.ok(isOpen(sim, "p1-plan") && isOpen(sim, "p2-plan") && isOpen(sim, "p3-plan"));
+				await until(() => open.size === 3, "all three lanes open", LONG_MS);
+			}
 			return {};
 		},
 	});
