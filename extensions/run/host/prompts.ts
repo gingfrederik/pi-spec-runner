@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
-import { openSync } from "../core/after.ts";
+import { lastSyncDelivery, openSync } from "../core/after.ts";
 import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
@@ -173,10 +173,12 @@ function syncText(run: RunState, plan: Plan, lacks: Plan[]): StepText {
 /** Git could not merge the target branch into the integration branch by itself, or a session that did it before did not end well: `before`. */
 function mainSyncText(run: RunState, delivery: Delivery, before: string | null): StepText {
 	const target = deliveryTarget(run, delivery);
+	const prev_target = before === null ? null : deliveryTarget(run, lastSyncDelivery(run));
 	const by_git = delivery.conflict === null ? "" : ` Git could not do it by itself: ${oneLine(delivery.conflict)}`;
+	const did = prev_target && prev_target !== target ? `merged \`${prev_target}\` into this branch` : "did this merge";
 	const again = before === null
 		? ""
-		: `\nAn earlier session did this merge, and it did not end well: ${oneLine(before)}\nWhat it did can be in this branch already, ` +
+		: `\nAn earlier session ${did}, and it did not end well: ${oneLine(before)}\nWhat it did can be in this branch already, ` +
 			"committed or not, and something can have repaired it since. So look at both sides and at the merge as it is now, and set right " +
 			"what is still wrong. Report it as a blocking finding only when you cannot.";
 	return {
