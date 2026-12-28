@@ -124,3 +124,65 @@ test("a step of the merge into the main branch runs the commands for the end too
 test("a run without checks", async (t) => {
 	assert.equal(checksText(await new Checks(setUp(t).step).run(undefined, 1000)), "This run has no command to run before a merge.");
 });
+test("ask emits minor step heartbeats while polling and refreshes state.json", async (t) => {
+	const { step, dir } = setUp(t);
+	const calls: [unknown, boolean | undefined][] = [];
+	const orig = step.seen.bind(step);
+	step.seen = (change, minor) => {
+		calls.push([change, minor]);
+		// Simulate MINOR_MS having elapsed so the real seen() writes fresh state.at to disk
+		(step as unknown as { saved: number }).saved = 0;
+		orig(change, minor);
+	};
+	const before = readJson<{ at: string }>(dir.step(step.name).state)!.at;
+	await new Promise((r) => setTimeout(r, 5));
+	assert.equal(await ask(step, "waiting?", 25, undefined, 5), null);
+	assert.ok(calls.length >= 2, `expected >= 2 heartbeats, got ${calls.length}`);
+	assert.ok(calls.every(([change, minor]) => Object.keys(change as object).length === 0 && minor === true));
+	const after = readJson<{ at: string }>(dir.step(step.name).state)!.at;
+	assert.ok(Date.parse(after) > Date.parse(before));
+});
+test("Checks.run emits periodic heartbeats while waiting and clears the timer on finish, timeout, and abort", async (t) => {
+	const tmp = makeTmp(t);
+	const { step } = setUp(t, [check("slow", `until [ -e ${tmp}/go ]; do sleep 0.02; done`, { fresh: true })]);
+	let beats = 0;
+	const orig = step.seen.bind(step);
+	let failNext = true;
+	step.seen = (change, minor) => {
+		beats++;
+		assert.deepEqual([change, minor], [{}, true]);
+		if (failNext) {
+			failNext = false;
+			throw new Error("transient disk error");
+		}
+		orig(change, minor);
+	};
+	const checks = new Checks(step, 15);
+	t.after(() => checks.stop());
+
+	// 1. Timeout path emits heartbeats and stops firing once run() returns null results:
+	const timedOut = await checks.run(undefined, 200);
+	assert.equal(timedOut.results, null);
+	const afterTimeout = beats;
+	assert.ok(afterTimeout >= 2, `expected >= 2 heartbeats during wait, got ${afterTimeout}`);
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(beats, afterTimeout, "heartbeat interval leaked after timeout");
+
+	// 2. Completion path emits heartbeats and stops firing once results arrive:
+	setTimeout(() => fs.writeFileSync(`${tmp}/go`, ""), 55);
+	const done = await checks.run(undefined, 5000);
+	assert.equal(done.results?.[0].ok, true);
+	const afterDone = beats;
+	assert.ok(afterDone > afterTimeout, "expected heartbeats while finishing");
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(beats, afterDone, "heartbeat interval leaked after completion");
+
+	// 3. Abort path clears interval:
+	fs.rmSync(`${tmp}/go`);
+	const ac = new AbortController();
+	setTimeout(() => ac.abort(), 50);
+	await assert.rejects(checks.run(undefined, 5000, ac.signal));
+	const afterAbort = beats;
+	await new Promise((r) => setTimeout(r, 50));
+	assert.equal(beats, afterAbort, "heartbeat interval leaked after abort");
+});
