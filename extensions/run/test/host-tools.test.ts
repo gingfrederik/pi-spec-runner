@@ -307,6 +307,74 @@ test("losing the lease stops injecting spec-runner section and allows start_run 
 	assert.ok(f.emitBeforeAgentStart()["spec-runner"]?.includes("`second`"));
 });
 
+test("switching runs keeps the previous run attached on attach failure, detaches both pending and active on shutdown, and re-attaches a lost run cleanly", async (t) => {
+	const main = makeRepo(t);
+	commit(main, { "docs/first.md": SPEC, "docs/second.md": "# Second\n\nBuild two.\n" }, "specs");
+	const home = makeTmp(t);
+	const prevHome = process.env.SPEC_RUNNER_HOME;
+	process.env.SPEC_RUNNER_HOME = home;
+	t.after(() => {
+		if (prevHome === undefined) delete process.env.SPEC_RUNNER_HOME;
+		else process.env.SPEC_RUNNER_HOME = prevHome;
+	});
+
+	const f = fakePi(main);
+	const slot = createOrchestratorSlot(f.pi);
+	offerStart(f.pi, slot);
+	t.after(() => f.shutdown());
+
+	const startTool = f.tools.get("start_run")!;
+	const hand = (spec: string) => ({ spec, references: [], notes: [], language: "English" });
+
+	// 1. Attach Run A and mark it ended.
+	await startTool.execute("c1", hand("docs/first.md"), undefined, undefined, f.ctx);
+	const dir1 = runDir(runRoot(home, main, "first"));
+	slot.current!.host.state.ended = "2026-01-02T00:00:00Z";
+
+	// 2. Prepare existing Run B and race its lease during takeLease's settle window so startRun succeeds and slot.attach rejects (throwOnHeld).
+	const dir2 = runDir(runRoot(home, main, "second"));
+	saveState(dir2, { ...aRun(main), slug: "second", spec: `${main}/docs/second.md` });
+	const racer = setTimeout(() => {
+		writeJson(dir2.owner, { pid: process.ppid, boot_id: bootId(), session_id: "racer", beat: new Date().toISOString() });
+	}, 50);
+	t.after(() => clearTimeout(racer));
+
+	await assert.rejects(
+		startTool.execute("c2", hand("docs/second.md"), undefined, undefined, f.ctx),
+		new RegExp(`Process ${process.ppid} drives this run`),
+	);
+	// Run A must remain attached with its lease and prompt section intact.
+	assert.equal(slot.current?.dir.root, dir1.root);
+	assert.equal(fs.existsSync(dir1.owner), true);
+	assert.ok(f.emitBeforeAgentStart()["spec-runner"]?.includes("`first`"));
+	const statusRes = await f.tools.get("run_status")!.execute("s1", {}, undefined, undefined, f.ctx);
+	assert.match(statusRes.content[0].text, /Run `first`/);
+
+	// 3. Direct slot.attach to Run B detaches Run A only after Run B succeeds.
+	fs.rmSync(dir2.owner, { force: true });
+	assert.equal(await slot.attach({ run: dir2.root }, f.ctx), true);
+	assert.equal(slot.current?.dir.root, dir2.root);
+	assert.equal(fs.existsSync(dir1.owner), false);
+	assert.equal(fs.existsSync(dir2.owner), true);
+
+	// 4. Re-attaching a lost entry for the same dir.root detaches upfront so the new lease is not deleted.
+	slot.current!.lost = true;
+	fs.rmSync(dir2.owner, { force: true });
+	const reattachRes = await startTool.execute("c3", hand("docs/second.md"), undefined, undefined, f.ctx);
+	assert.match(reattachRes.content[0].text, /exists and is now attached/);
+	assert.equal(slot.current?.dir.root, dir2.root);
+	assert.equal(slot.current?.lost, false);
+	assert.equal(readIntact<{ pid: number }>(dir2.owner)?.pid, process.pid);
+
+	// 5. Shutdown while switching from active Run B to pending Run A cleans up BOTH pending and active.
+	const switching = slot.attach({ run: dir1.root }, f.ctx);
+	await f.shutdown();
+	assert.equal(await switching, false);
+	assert.equal(slot.current, null);
+	assert.equal(fs.existsSync(dir1.owner), false);
+	assert.equal(fs.existsSync(dir2.owner), false);
+});
+
 test("stuck turn notifies warning instead of calling process.exit, and index.ts registers start_run on non-step sessions without giveUp", async (t) => {
 	const dir = runDir(makeTmp(t));
 	saveState(dir, aRun(makeTmp(t)));

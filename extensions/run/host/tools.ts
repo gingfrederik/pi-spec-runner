@@ -64,21 +64,25 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 		follow(pi, () => active);
 	};
 
+	const detachActive = async (): Promise<string | null> => {
+		if (!active) return null;
+		const entry = active;
+		active = null;
+		await entry.host.stop();
+		entry.release();
+		return entry.lost ? null : entry.dir.root;
+	};
+
 	const detach = async (): Promise<string | null> => {
+		let pendingLast: string | null = null;
 		if (pending) {
 			const p = pending;
 			pending = null;
 			p.cancel();
-			return p.done;
+			pendingLast = await p.done;
 		}
-		if (active) {
-			const entry = active;
-			active = null;
-			await entry.host.stop();
-			entry.release();
-			return entry.lost ? null : entry.dir.root;
-		}
-		return null;
+		const activeLast = await detachActive();
+		return pendingLast ?? activeLast;
 	};
 
 	// The owner can reload or leave the session while the lease is still being taken. Pi waits for this handler,
@@ -97,9 +101,23 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 			ctx.ui.notify(`There is no run in ${dir.root}.`, "warning");
 			return false;
 		}
+		if (pending) {
+			const p = pending;
+			pending = null;
+			p.cancel();
+			await p.done;
+			if (closed) return false;
+		}
+		// Re-attaching the same run (e.g. after losing its lease) must detach upfront so prev.release() cannot delete the new lease.
+		if (active && active.dir.root === dir.root) {
+			await detachActive();
+			if (closed) return false;
+		}
 
 		let cancelled = false;
+		let lost = false;
 		const onLost = (by: Owner) => {
+			lost = true;
 			if (active?.dir.root === dir.root) {
 				active.lost = true;
 				void active.host.stop();
@@ -149,10 +167,16 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 					ctx.ui.notify(`Run \`${host.state.slug}\`: an aborted turn is stuck. Press Escape if Pi stays unresponsive.`, "warning"),
 				);
 				writeAtomic(dir.orchestrator.contract, orchestratorText(host.state, dir));
+				if (active) await detachActive();
+				if (cancelled || closed) {
+					release();
+					lastIfCancelled = dir.root;
+					return false;
+				}
 				if (record) pi.appendEntry(ROLE_ENTRY, record);
 				ensureWired();
-				active = { dir, host, release, lost: false };
-				host.start();
+				active = { dir, host, release, lost };
+				if (!lost) host.start();
 				return true;
 			} catch (e) {
 				release();
@@ -581,7 +605,6 @@ export function offerStart(pi: ExtensionAPI, slot: OrchestratorSlot): void {
 				attached,
 			});
 			if (result.action === "attach") {
-				if (slot.current) await slot.detach();
 				await slot.attach({ run: result.dir.root }, ctx, {
 					record: { role: "orchestrator", run: result.dir.root, session_id: ctx.sessionManager.getSessionId() },
 					throwOnHeld: true,
