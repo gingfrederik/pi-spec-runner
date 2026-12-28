@@ -724,3 +724,62 @@ test("refused delivery to a custom target_branch diffs Changes against target_br
 	assert.ok(report.includes("run-change.txt"), report);
 	assert.ok(!report.includes("release-only.txt"), report);
 });
+
+test("RunHost applies carried < setup.env < lane_env < step-required & runner overrides, including careFor TMPDIR", async (t) => {
+	const tmp = makeTmp(t);
+	const s = setUp(
+		t,
+		{
+			setup: {
+				...withChecks(),
+				env: { PORT: "4000", PI_HIDE_STATUS: "0", SPEC_RUNNER_ROLE: "bogus", PI_CODING_AGENT_DIR: "/repo" },
+				lane_env: [{ TMPDIR: tmp }],
+			},
+		},
+		{ env: { DOCKER_HOST: "unix:///orb", PORT: "3000", TMPDIR: "/shell-tmp", PI_CODING_AGENT_DIR: "/runner", SPEC_RUNNER_ROLE: "wrong" } },
+	);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "p1-plan launched");
+	const launch = fs.readFileSync(s.dir.step("p1-plan").launch, "utf8");
+	assert.match(launch, /^export DOCKER_HOST='unix:\/\/\/orb'$/m);
+	assert.match(launch, /^export PORT='4000'$/m);
+	assert.match(launch, new RegExp(`^export TMPDIR='${tmp}'$`, "m"));
+	assert.match(launch, /^export PI_HIDE_STATUS='1'$/m);
+	assert.match(launch, /^export PI_PROGRAM_STATUS='0'$/m);
+	assert.match(launch, /^export PI_CODING_AGENT_DIR='\/runner'$/m);
+	assert.match(launch, /^export SPEC_RUNNER_ROLE='\{.*"step":"p1-plan".*\}'$/m);
+
+	// careFor must also let lane_env TMPDIR override carried TMPDIR when finding subagents:
+	const status = { state: "running", pid: process.pid, bootId: bootId(), sessionId: s.step("p1-plan")!.session_id };
+	const statusFile = path.join(tmp, "pi-subagents-uid-1/async-subagent-runs/r1/status.json");
+	write(tmp, { "pi-subagents-uid-1/async-subagent-runs/r1/status.json": JSON.stringify(status) });
+	await s.minutes(20);
+	const mtime = new Date(Date.now() + s.clock.ahead);
+	fs.utimesSync(statusFile, mtime, mtime);
+	await s.minutes(20);
+	await ticks(5);
+	assert.equal(s.step("p1-plan")!.reopened, 0);
+});
+
+test("model_config takes effect on newly launched and reopened steps without restarting the run", async (t) => {
+	let current = { model: "first/m1", thinking: "medium" };
+	const s = setUp(t, {}, { model_config: () => current });
+	s.sim.play = (step) => (step === "p1-plan" ? "gone" : "silent");
+	s.host.start();
+	await until(() => s.openings("p1-plan") === 1, "first open");
+	assert.match(fs.readFileSync(s.dir.step("p1-plan").launch, "utf8"), /'--model' 'first\/m1' '--thinking' 'medium'/);
+
+	// Change model/thinking before reopen:
+	current = { model: "second/m2", thinking: "xhigh" };
+	await until(() => s.openings("p1-plan") === 2, "reopened with new model");
+	assert.match(fs.readFileSync(s.dir.step("p1-plan").launch, "utf8"), /'--model' 'second\/m2' '--thinking' 'xhigh'/);
+
+	// Finish p1-plan and switch model again before p1-execute launches:
+	current = { model: "third/m3", thinking: "low" };
+	const planFile = path.join(s.host.state.plans[0].worktree!, "docs/superpowers/plans/p1-plan.md");
+	write(s.host.state.plans[0].worktree!, { "docs/superpowers/plans/p1-plan.md": "# plan\n" });
+	s.say("p1-plan", { plan_path: planFile, recommended_executor: "executing-plans", recommended_executor_reason: "small" });
+	await until(() => s.sim.opened.includes("p1-execute"), "p1-execute launched");
+	assert.match(fs.readFileSync(s.dir.step("p1-execute").launch, "utf8"), /'--model' 'third\/m3' '--thinking' 'low'/);
+});

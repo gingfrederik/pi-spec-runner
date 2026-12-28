@@ -21,7 +21,7 @@ registerHooks({
 	},
 });
 
-const { offerStart, startOrchestrator, tellLeft } = await import("../host/tools.ts");
+const { modelConfigOf, offerStart, startOrchestrator, tellLeft } = await import("../host/tools.ts");
 
 function fakePi() {
 	const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
@@ -157,4 +157,17 @@ test("offerStart registers start_run with optional base_branch", () => {
 	offerStart(pi);
 	const start = tools.find((t) => t.name === "start_run");
 	assert.ok(start && start.parameters?.properties && "base_branch" in start.parameters.properties);
+});
+
+test("modelConfigOf reads live ctx.model and pi.getThinkingLevel with fallback to run model", () => {
+	let thinking = "high";
+	const pi = { getThinkingLevel: () => thinking } as Pick<ExtensionAPI, "getThinkingLevel">;
+	const ctx: { model?: { provider: string; id: string } } = { model: { provider: "anthropic", id: "claude-a" } };
+	const read = modelConfigOf(pi, ctx as Pick<ExtensionContext, "model">, () => "fallback/m");
+	assert.deepEqual(read(), { model: "anthropic/claude-a", thinking: "high" });
+	ctx.model = { provider: "openai", id: "gpt-b" };
+	thinking = "low";
+	assert.deepEqual(read(), { model: "openai/gpt-b", thinking: "low" });
+	ctx.model = undefined;
+	assert.deepEqual(read(), { model: "fallback/m", thinking: "low" });
 });

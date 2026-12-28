@@ -21,7 +21,7 @@ import {
 } from "../io/dir.ts";
 import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
-import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { closeStep, laneEnv, launchStep, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -43,6 +43,7 @@ export type HostOptions = {
 	agent_dir: string;
 	mux: Multiplexer;
 	model: Model;
+	model_config?: () => { model: string; thinking: string };
 	show(text: string): void; // to the owner, in the orchestrator's tab
 	draft?: () => string; // what the owner is typing there
 	skills?: () => string[]; // the names of the skills this Pi has
@@ -575,7 +576,7 @@ export class RunHost {
 		const now = this.clock();
 		const { awake_since } = this;
 		const state = readIntact<StepState>(this.dir.step(name).state);
-		const env = { ...process.env, ...laneEnv(this.state.setup, lane), ...this.options.env }; // as the step's launch file sets it
+		const env = { ...process.env, ...this.options.env, ...laneEnv(this.state.setup, lane), ...runnerEnv(this.options.env) }; // as the step's launch file sets it
 		const subagents = liveSubagents(session_id, env);
 		return careOf({
 			now,
@@ -631,7 +632,14 @@ export class RunHost {
 			...(plan && work.kind === "sync" && { lacks: lacks(run, plan) }),
 			...(plan && work.kind === "review" && { head: git(plan.worktree!, "rev-parse", "HEAD") }),
 		});
-		return { ...launch, env: { ...launch.env, ...this.options.env }, flags: this.options.flags };
+		const live = this.options.model_config?.();
+		return {
+			...launch,
+			carried: this.options.env,
+			env: { ...launch.env, ...runnerEnv(this.options.env) },
+			...(live && { model: live.model, thinking: live.thinking }),
+			flags: this.options.flags,
+		};
 	}
 
 	/** Ends the session, and reports for a step that did not do so itself. */
