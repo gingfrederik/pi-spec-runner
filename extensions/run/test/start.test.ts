@@ -1,71 +1,47 @@
-/** `startRun` on a real repo: only the multiplexer is a fake. */
+/** `startRun` on a real repo: pure preparation, validation, and attachment checks. */
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { newRun } from "../core/state.ts";
-import { orchestratorText } from "../host/ask.ts";
+import { statusText } from "../host/ask.ts";
 import { type Caller, type HandOver, startRun } from "../host/start.ts";
-import { loadState, readJson, runDir, runRoot, runsRoot, writeJson } from "../io/dir.ts";
+import { loadState, runDir, runRoot, writeJson } from "../io/dir.ts";
 import { openIntegration } from "../io/git.ts";
 import { bootId } from "../io/lease.ts";
-import type { Multiplexer } from "../io/mux.ts";
-import { REX_TAB } from "../io/orchestrator.ts";
 import { commit, git, makeRepo, makeTmp, ownTmux, SPEC, type T, write } from "./repo.ts";
 
 const NAME = "docs/2026-01-01-my-feature-design.md";
 
-/** A repo with a committed spec, and a session of its owner whose multiplexer only records. */
+/** A repo with a committed spec and a caller session. */
 function setUp(t: T) {
 	const main = makeRepo(t);
 	commit(main, { [NAME]: SPEC }, "spec");
 	const agent_dir = makeTmp(t);
-	const calls: string[][] = [];
-	const mux = {
-		open: async (...args: string[]) => {
-			calls.push(["open", ...args]);
-			return "@7";
-		},
-		focus: async (handle: string) => void calls.push(["focus", handle]),
-		close: async (handle: string) => void calls.push(["close", handle]),
-		alive: async () => true,
-	} as unknown as Multiplexer;
 	const caller: Caller = {
-		cwd: main, agent_dir, mux, kind: "tmux", model: "a/b", thinking: "high", trust: false, session_file: "/s/owner.jsonl",
-		env: { PI_CODING_AGENT_DIR: "/x y" }, flags: ["-e", "/some/extension.ts"],
+		cwd: main, agent_dir, kind: "tmux", model: "a/b", thinking: "high", trust: false, session_file: "/s/owner.jsonl",
 	};
 	const hand: HandOver = { spec: NAME, references: [], notes: [], language: "de" };
 	const dir = runDir(runRoot(agent_dir, main, "my-feature"));
-	return { main, agent_dir, calls, mux, caller, hand, dir, spec: path.join(main, NAME) };
+	return { main, agent_dir, caller, hand, dir, spec: path.join(main, NAME) };
 }
 
 type Given = ReturnType<typeof setUp>;
 
-const opened = ({ main, dir }: Given) => ["open", "tmux", "my-feature", "orchestrator", main, dir.orchestrator.launch];
-const sessionIn = (file: string) => /'--session-id' '([^']*)'/.exec(fs.readFileSync(file, "utf8"))![1];
 const branches = (main: string) => git(main, "branch", "--format=%(refname:short)").split("\n");
 const excluded = (main: string) => fs.readFileSync(path.join(main, ".git/info/exclude"), "utf8");
 
 /** Fails with `message`, and neither the repo nor the agent folder has got anything. */
-async function assertRefused(s: Given, message: RegExp, hand: HandOver = s.hand): Promise<void> {
+async function assertRefused(s: Given, message: RegExp, hand: HandOver = s.hand, caller: Caller = s.caller): Promise<void> {
 	const before = [branches(s.main), excluded(s.main), git(s.main, "status", "--porcelain")];
-	await assert.rejects(startRun(hand, s.caller), message);
+	await assert.rejects(startRun(hand, caller), message);
 	assert.deepEqual([branches(s.main), excluded(s.main), git(s.main, "status", "--porcelain")], before);
 	assert.deepEqual(fs.readdirSync(s.agent_dir), []);
-	assert.deepEqual(s.calls, []);
 }
 
-/** The record of the tab that opened, as its shell would write it, and no driver unless `driver` is given. */
-function tabLeft({ dir }: Given, shell: number, driver?: number): void {
-	if (driver) writeJson(dir.owner, { pid: driver, boot_id: bootId(), session_id: "s", beat: new Date().toISOString() });
-	else fs.rmSync(dir.owner, { force: true });
-	const session_id = sessionIn(dir.orchestrator.launch);
-	writeJson(dir.orchestrator.process, { pid: shell, boot_id: bootId(), session_id, handle: "@3", exit_code: null });
-}
-
-test("a run is prepared and its tab opened", async (t) => {
+test("a run is prepared for inline attachment without creating separate-tab files", async (t) => {
 	const s = setUp(t);
 	write(s.main, { "one/shot.png": "one", "two/shot.png": "two", "api/schema/a.json": "{}" });
 	s.hand.references = [
@@ -77,9 +53,12 @@ test("a run is prepared and its tab opened", async (t) => {
 	const [head, status] = [git(s.main, "rev-parse", "main"), git(s.main, "status", "--porcelain")];
 	const before = Date.now();
 
-	await startRun(s.hand, s.caller);
+	const result = await startRun(s.hand, s.caller);
 
+	assert.equal(result.action, "attach");
+	assert.equal(result.dir.root, s.dir.root);
 	const run = loadState(s.dir)!;
+	assert.deepEqual(result.run, run);
 	const copy = (name: string) => path.join(s.dir.references, name);
 	const worktree = path.join(s.main, ".worktrees/my-feature");
 	assert.ok(Date.parse(run.started) >= before);
@@ -101,19 +80,14 @@ test("a run is prepared and its tab opened", async (t) => {
 	assert.equal(git(worktree, "branch", "--show-current"), "my-feature");
 	assert.match(excluded(s.main), /^\.worktrees\/$/m);
 	assert.deepEqual([git(s.main, "rev-parse", "main"), git(s.main, "status", "--porcelain")], [head, status]);
-
-	assert.deepEqual(s.calls, [opened(s)]);
-	assert.equal(fs.readFileSync(s.dir.orchestrator.contract, "utf8"), orchestratorText(run, s.dir));
-	const launch = fs.readFileSync(s.dir.orchestrator.launch, "utf8");
-	assert.match(launch, /^export PI_CODING_AGENT_DIR='\/x y'$/m);
-	assert.ok(launch.includes(`export SPEC_RUNNER_ROLE='{"role":"orchestrator","run":"${s.dir.root}"}'`), launch);
-	assert.match(launch, /'--no-approve' '-e' '\/some\/extension\.ts'/);
+	assert.equal(fs.existsSync(s.dir.orchestrator.launch), false);
+	assert.equal(fs.existsSync(s.dir.orchestrator.process), false);
 });
 
-test("the command to watch a run reaches a session with a dot in its name", { skip: spawnSync("tmux", ["-V"]).status !== 0 && "no tmux" }, async (t) => {
+test("the command to watch steps reaches a session with a dot in its name", { skip: spawnSync("tmux", ["-V"]).status !== 0 && "no tmux" }, async (t) => {
 	const s = setUp(t);
 	write(s.main, { "docs/v1.2-port.md": SPEC });
-	const text = await startRun({ ...s.hand, spec: "docs/v1.2-port.md" }, s.caller);
+	const { text } = await startRun({ ...s.hand, spec: "docs/v1.2-port.md" }, s.caller);
 	const target = /`tmux attach -t '?([^'`]*)'?`/.exec(text)![1];
 	const own = ownTmux(t);
 	const tmux = (...args: string[]) => spawnSync("tmux", [...own, ...args]).stdout.toString().trim();
@@ -122,63 +96,79 @@ test("the command to watch a run reaches a session with a dot in its name", { sk
 	assert.equal(tmux("list-panes", "-t", target, "-F", "#{session_name}"), "v1_2-port");
 });
 
-test("a second call shows the run or opens it again", async (t) => {
+test("calling startRun for an existing run checks live lease and returns attach with summary", async (t) => {
 	const s = setUp(t);
 	await startRun(s.hand, s.caller);
-	const [session, state] = [sessionIn(s.dir.orchestrator.launch), fs.readFileSync(s.dir.state, "utf8")];
-	const shell = spawn("sleep", ["60"]);
-	t.after(() => void shell.kill());
+	const state = fs.readFileSync(s.dir.state, "utf8");
 
-	tabLeft(s, shell.pid!, process.pid);
-	s.calls.length = 0;
-	const shown = await startRun(s.hand, s.caller);
-	assert.deepEqual(s.calls, [["focus", "@3"]]);
-	assert.match(shown, /its tab was shown/);
-	assert.doesNotMatch(shown, /not taken|report/);
+	// Live lease held by another process is refused.
+	writeJson(s.dir.owner, { pid: process.pid, boot_id: bootId(), session_id: "other-session", beat: new Date().toISOString() });
+	await assert.rejects(startRun(s.hand, s.caller), /Process \d+ drives run `my-feature` now/);
 
-	tabLeft(s, spawnSync("true").pid);
-	s.calls.length = 0;
-	const reopened = await startRun({ ...s.hand, notes: ["and another thing"] }, s.caller);
-	assert.deepEqual(s.calls, [opened(s)]);
-	assert.equal(sessionIn(s.dir.orchestrator.launch), session);
-	assert.match(reopened, /its tab was reopened/);
-	assert.match(reopened, /notes and references of this call were not taken/);
+	// Dead lease or truncated owner.json allows attaching.
+	write(s.dir.root, { "owner.json": "" });
+	const attached = await startRun({ ...s.hand, notes: ["and another thing"], base_branch: "other" }, s.caller);
+	assert.equal(attached.action, "attach");
+	assert.equal(attached.dir.root, s.dir.root);
+	assert.match(attached.text, /The run `my-feature` exists and is now attached to this session\./);
+	assert.match(attached.text, /notes and references of this call were not taken/);
+	assert.match(attached.text, /base branch `other` of this call was not taken; this run keeps `main`/);
+	assert.doesNotMatch(attached.text, /report/);
 	assert.equal(fs.readFileSync(s.dir.state, "utf8"), state);
 
 	writeJson(s.dir.state, { ...JSON.parse(state), ended: "2026-01-02T00:00:00Z" });
-	assert.ok((await startRun(s.hand, s.caller)).includes(`has ended. Its report: ${s.dir.report}`));
+	const ended = await startRun(s.hand, s.caller);
+	assert.equal(ended.action, "attach");
+	assert.ok(ended.text.includes(`It has ended. Its report: ${s.dir.report}`), ended.text);
 });
 
-test("a call from the orchestrator's own tab, which opening would close, is refused", async (t) => {
+test("calling startRun when this session is already attached handles active, ended, colliding spec, and other active run", async (t) => {
 	const s = setUp(t);
-	await startRun(s.hand, s.caller);
-	s.calls.length = 0;
-	tabLeft(s, process.ppid); // our parent stands for the tab's shell
-	await assert.rejects(startRun(s.hand, s.caller), /orchestrator's tab of run my-feature.*call start_run from/s);
-	assert.deepEqual(s.calls, []);
-	assert.equal(readJson<{ handle: string }>(s.dir.orchestrator.process)!.handle, "@3");
+	const first = await startRun(s.hand, s.caller);
 
-	const written = new Date(Date.now() - 3 * 86_400_000);
-	fs.utimesSync(s.dir.orchestrator.process, written, written); // our parent only has the id that the tab's shell had then
-	await startRun(s.hand, s.caller);
-	assert.deepEqual(s.calls, [opened(s)]);
+	// 1. Same active run returns already_attached with statusText.
+	const sameActive = await startRun(s.hand, { ...s.caller, attached: { root: first.dir.root, run: first.run } });
+	assert.equal(sameActive.action, "already_attached");
+	assert.equal(sameActive.dir.root, first.dir.root);
+	assert.equal(sameActive.text, statusText(first.run, new Date().toISOString(), first.dir));
 
-	s.calls.length = 0;
-	tabLeft(s, process.ppid, process.pid); // the run is driven: nothing is closed
-	await startRun(s.hand, s.caller);
-	assert.deepEqual(s.calls, [["focus", "@3"]]);
-});
+	// 2. Same slug, DIFFERENT spec path while active in this session must refuse with spec collision (Review Focus #1).
+	write(s.main, { "other/my-feature.md": SPEC });
+	await assert.rejects(
+		startRun({ ...s.hand, spec: "other/my-feature.md" }, { ...s.caller, attached: { root: first.dir.root, run: first.run } }),
+		/is of another spec.*Rename/,
+	);
 
-test("a tab that does not open is opened by the next call", async (t) => {
-	const s = setUp(t);
-	const open = s.mux.open;
-	s.mux.open = async () => {
-		throw new Error("no server");
-	};
-	await assert.rejects(startRun(s.hand, s.caller), /is prepared, but its tab did not open: no server.*start_run again/s);
-	s.mux.open = open;
-	assert.match(await startRun(s.hand, s.caller), /its tab was reopened/);
-	assert.deepEqual(s.calls, [opened(s)]);
+	// 3. Same already-ended run still attached (with live owner.json of this process) must NOT fail lease check (Review Focus #2).
+	const endedRun = { ...first.run, ended: "2026-01-02T00:00:00Z" };
+	writeJson(s.dir.state, endedRun);
+	writeJson(s.dir.owner, { pid: process.pid, boot_id: bootId(), session_id: "this-session", beat: new Date().toISOString() });
+	const sameEnded = await startRun(s.hand, { ...s.caller, attached: { root: first.dir.root, run: endedRun } });
+	assert.equal(sameEnded.action, "already_attached");
+	assert.match(sameEnded.text, /The run `my-feature` is already attached to this session\./);
+	assert.ok(sameEnded.text.includes(`It has ended. Its report: ${s.dir.report}`), sameEnded.text);
+
+	// 4. Different active run refuses BEFORE creating any worktree, branch, or run directory.
+	const s2 = setUp(t);
+	const otherDir = runDir(runRoot(s2.agent_dir, s2.main, "other"));
+	const activeOther = newRun({
+		slug: "other", spec: path.join(s2.main, "docs/other.md"), references: [], notes: [], language: "en",
+		owner_session: null, trust: false, main_checkout: s2.main, main_branch: "main",
+		integration_worktree: path.join(s2.main, ".worktrees/other"), base_commit: git(s2.main, "rev-parse", "main"),
+		mux: "tmux", model: "a/b", thinking: "high", started: new Date().toISOString(),
+	});
+	await assertRefused(
+		s2,
+		/already driving active run `other`.*(wait for it to end|another tab)/i,
+		s2.hand,
+		{ ...s2.caller, attached: { root: otherDir.root, run: activeOther } },
+	);
+
+	// 5. Different ended run succeeds with action: "attach" so caller can switch cleanly.
+	const endedOther = { ...activeOther, ended: "2026-01-02T00:00:00Z" };
+	const switched = await startRun(s2.hand, { ...s2.caller, attached: { root: otherDir.root, run: endedOther } });
+	assert.equal(switched.action, "attach");
+	assert.match(switched.text, /Run `my-feature` has started in this session\./);
 });
 
 test("a start that broke off is repeated", async (t) => {
@@ -190,7 +180,7 @@ test("a start that broke off is repeated", async (t) => {
 	fs.rmSync(s.dir.state);
 
 	s.hand.references = [{ path: "b.png", about: "b" }];
-	assert.match(await startRun(s.hand, s.caller), /has started/);
+	assert.match((await startRun(s.hand, s.caller)).text, /has started in this session/);
 	const again = loadState(s.dir)!;
 	assert.deepEqual([again.integration_worktree, again.base_commit], [first.integration_worktree, first.base_commit]);
 	assert.deepEqual(branches(s.main), ["main", "my-feature"]);
@@ -206,23 +196,9 @@ test("a branch of the run's name with commits of its own is used, and the answer
 	const tip = commit(s.main, { "wip.txt": "y" }, "more wip");
 	git(s.main, "switch", "-q", "main");
 	commit(s.main, { "c.txt": "c" }, "main goes on");
-	const lines = (await startRun(s.hand, s.caller)).split("\n");
+	const lines = (await startRun(s.hand, s.caller)).text.split("\n");
 	assert.equal(loadState(s.dir)!.base_commit, tip);
-	assert.deepEqual(lines.slice(3, 5), [TAKEN, ""]); // after "Watch it" and "Run directory", before "Handed over:"
-});
-
-test("the commits of a branch that was there are named also when the tab does not open", async (t) => {
-	const s = setUp(t);
-	git(s.main, "switch", "-q", "-c", "my-feature");
-	commit(s.main, { "wip.txt": "x" }, "wip");
-	commit(s.main, { "wip.txt": "y" }, "more wip");
-	git(s.main, "switch", "-q", "main");
-	s.mux.open = () => Promise.reject(new Error("no server"));
-	await assert.rejects(startRun(s.hand, s.caller), (e: Error) => {
-		assert.match(e.message, /its tab did not open: no server\nCall start_run again to open it\./);
-		assert.ok(e.message.endsWith(`\n${TAKEN}`), e.message);
-		return true;
-	});
+	assert.deepEqual(lines.slice(3, 5), [TAKEN, ""]); // after "Steps:" and "Run directory:", before "Handed over:"
 });
 
 test("a branch of the run's name without a main branch starts the run, and nothing is counted", async (t) => {
@@ -230,8 +206,8 @@ test("a branch of the run's name without a main branch starts the run, and nothi
 	git(s.main, "branch", "my-feature");
 	git(s.main, "branch", "-m", "trunk");
 	git(s.main, "checkout", "-q", "--detach");
-	const text = await startRun(s.hand, s.caller);
-	assert.match(text, /has started/);
+	const { text } = await startRun(s.hand, s.caller);
+	assert.match(text, /has started in this session/);
 	assert.doesNotMatch(text, /was there already/);
 });
 
@@ -250,17 +226,15 @@ test("an old run of another spec does not stand in the way", async (t) => {
 	const worktree = path.join(s.main, ".worktrees/x");
 	git(s.main, "worktree", "add", "-q", "-b", "old", worktree);
 	write(worktree, { ".spec-runner/run.json": JSON.stringify({ spec: "/elsewhere.md" }) });
-	assert.match(await startRun(s.hand, s.caller), /has started/);
+	assert.match((await startRun(s.hand, s.caller)).text, /has started in this session/);
 });
 
 test("another spec with the same name is refused", async (t) => {
 	const s = setUp(t);
 	await startRun(s.hand, s.caller);
 	write(s.main, { "other/my-feature.md": SPEC });
-	s.calls.length = 0;
 	await assert.rejects(startRun({ ...s.hand, spec: "other/my-feature.md" }, s.caller), (e: Error) =>
 		e.message.includes(s.spec) && /Rename/.test(e.message));
-	assert.deepEqual(s.calls, []);
 });
 
 test("a gitignored spec is read from the integration worktree", async (t) => {
@@ -272,7 +246,7 @@ test("a gitignored spec is read from the integration worktree", async (t) => {
 	await startRun(s.hand, s.caller);
 	assert.equal(loadState(s.dir)!.spec, path.join(s.main, "specs/my-feature.md"));
 	assert.equal(fs.readFileSync(s.dir.spec, "utf8"), "# Only here\n");
-	assert.match(await startRun(s.hand, s.caller), /exists/);
+	assert.match((await startRun(s.hand, s.caller)).text, /exists/);
 });
 
 test("a spec that is nowhere is an error that names the places", async (t) => {
@@ -362,7 +336,7 @@ async function assertNotCopied(s: Given, given: string): Promise<void> {
 	await assert.rejects(startRun(s.hand, s.caller), (e: Error) =>
 		e.message.startsWith(`The reference ${path.join(s.main, given)} cannot be copied: `) && /call start_run again/.test(e.message));
 	assert.equal(loadState(s.dir), null);
-	assert.match(await startRun({ ...s.hand, references: [] }, s.caller), /has started/);
+	assert.match((await startRun({ ...s.hand, references: [] }, s.caller)).text, /has started in this session/);
 }
 
 test("an unreadable reference is named", { skip: asRoot }, async (t) => {
@@ -412,7 +386,7 @@ test("from inside a linked worktree the run belongs to the main checkout", async
 	assert.equal(run.base_commit, linkedHead);
 	assert.equal(run.integration_worktree, path.join(s.main, ".worktrees/my-feature"));
 	assert.equal(fs.readFileSync(s.dir.spec, "utf8"), "# Changed here\n"); // the file of the caller's folder
-	assert.match(await startRun(s.hand, s.caller), /exists/);
+	assert.match((await startRun(s.hand, s.caller)).text, /exists/);
 });
 
 test("what was handed over is in the text", async (t) => {
@@ -420,9 +394,9 @@ test("what was handed over is in the text", async (t) => {
 	write(s.main, { "shot.png": "x" });
 	s.hand.references = [{ path: "shot.png", about: "the look" }];
 	s.hand.notes = ["use SQLite", "no new\ndependency"];
-	assert.equal(await startRun(s.hand, s.caller), [
-		"Run `my-feature` has started.",
-		"Watch it: `tmux attach -t '=my-feature:'`",
+	assert.equal((await startRun(s.hand, s.caller)).text, [
+		"Run `my-feature` has started in this session.",
+		"Steps: `tmux attach -t '=my-feature:'`",
 		`Run directory: ${s.dir.root}`,
 		"",
 		"Handed over:",
@@ -440,22 +414,10 @@ test("what was handed over is in the text", async (t) => {
 
 	const rex = setUp(t);
 	rex.caller.kind = "rex";
-	const text = await startRun(rex.hand, rex.caller);
-	assert.match(text, /^Watch it: Rex session `my-feature`, tab `orchestrator`$/m);
+	const { text } = await startRun(rex.hand, rex.caller);
+	assert.match(text, /^Steps: Rex session `my-feature`$/m);
 	assert.match(text, /^- references: none\n- notes: none$/m);
-	const line = `Rex restarts: the run goes on by itself when your Rex configuration trusts \`${REX_TAB}\` for paths under \`${runsRoot(rex.agent_dir)}\`. The rule is in the README, under "Rex restarts".`;
-	assert.equal(text.split("\n")[3], line);
-	assert.deepEqual(rex.calls, [["open", "rex", "my-feature", "orchestrator", rex.main, REX_TAB, rex.dir.orchestrator.launch]]);
-	assert.equal((await startRun(rex.hand, rex.caller)).split("\n")[3], line); // the run exists now
-});
-
-test("a truncated owner.json does not block opening an existing run", async (t) => {
-	const s = setUp(t);
-	await startRun(s.hand, s.caller);
-	write(s.dir.root, { "owner.json": "" });
-	s.calls.length = 0;
-	await startRun(s.hand, s.caller);
-	assert.deepEqual(s.calls, [opened(s)]);
+	assert.doesNotMatch(text, /Rex restarts|rex-tab/);
 });
 
 test("base branch defaults to current branch, falls back on detached HEAD, and honors base_branch override", async (t) => {
@@ -463,7 +425,7 @@ test("base branch defaults to current branch, falls back on detached HEAD, and h
 	const s1 = setUp(t);
 	git(s1.main, "switch", "-q", "-c", "feat/x");
 	const featHead = commit(s1.main, { "feat.txt": "x" }, "feat");
-	const text1 = await startRun(s1.hand, s1.caller);
+	const { text: text1 } = await startRun(s1.hand, s1.caller);
 	const run1 = loadState(s1.dir)!;
 	assert.deepEqual([run1.main_branch, run1.base_commit], ["feat/x", featHead]);
 	assert.match(text1, /^- base branch: feat\/x$/m);
@@ -506,10 +468,10 @@ test("missing explicit base_branch is refused even if integration branch exists,
 test("re-calling start_run on an existing run with a different base_branch notes that the run keeps its base branch", async (t) => {
 	const s = setUp(t);
 	await startRun(s.hand, s.caller);
-	const same = await startRun({ ...s.hand, base_branch: "  main  " }, s.caller);
+	const same = (await startRun({ ...s.hand, base_branch: "  main  " }, s.caller)).text;
 	assert.doesNotMatch(same, /base branch/i);
-	const blank = await startRun({ ...s.hand, base_branch: "   " }, s.caller);
+	const blank = (await startRun({ ...s.hand, base_branch: "   " }, s.caller)).text;
 	assert.doesNotMatch(blank, /base branch/i);
-	const diff = await startRun({ ...s.hand, base_branch: "release" }, s.caller);
+	const diff = (await startRun({ ...s.hand, base_branch: "release" }, s.caller)).text;
 	assert.match(diff, /base branch `release` of this call was not taken; this run keeps `main`/);
 });
