@@ -324,6 +324,57 @@ test("stuck turn notifies warning instead of calling process.exit, and index.ts 
 	await f.shutdown();
 });
 
+test("index.ts does not append ROLE_ENTRY for an orchestrator when attach fails, and appends it when attach succeeds", async (t) => {
+	const prevRole = process.env.SPEC_RUNNER_ROLE;
+	t.after(() => {
+		if (prevRole === undefined) delete process.env.SPEC_RUNNER_ROLE;
+		else process.env.SPEC_RUNNER_ROLE = prevRole;
+	});
+
+	// 1. Missing run directory: attach returns false, ROLE_ENTRY must NOT be appended.
+	const missingRoot = `${makeTmp(t)}/missing`;
+	process.env.SPEC_RUNNER_ROLE = JSON.stringify({ role: "orchestrator", run: missingRoot });
+	const fMissing = fakePi();
+	registerExtension(fMissing.pi);
+	await fMissing.emitSessionStart();
+	assert.deepEqual(fMissing.entries, []);
+	await fMissing.shutdown();
+
+	// 2. Lease held by another process: attach returns false, ROLE_ENTRY must NOT be appended.
+	const dirHeld = runDir(makeTmp(t));
+	saveState(dirHeld, aRun(makeTmp(t)));
+	writeJson(dirHeld.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	process.env.SPEC_RUNNER_ROLE = JSON.stringify({ role: "orchestrator", run: dirHeld.root });
+	const fHeld = fakePi();
+	registerExtension(fHeld.pi);
+	await fHeld.emitSessionStart();
+	assert.deepEqual(fHeld.entries, []);
+	await fHeld.shutdown();
+
+	// 3. Attach throws EISDIR: ROLE_ENTRY must NOT be appended.
+	const dirErr = runDir(makeTmp(t));
+	saveState(dirErr, aRun(makeTmp(t)));
+	fs.mkdirSync(dirErr.owner, { recursive: true });
+	process.env.SPEC_RUNNER_ROLE = JSON.stringify({ role: "orchestrator", run: dirErr.root });
+	const fErr = fakePi();
+	registerExtension(fErr.pi);
+	await fErr.emitSessionStart();
+	assert.deepEqual(fErr.entries, []);
+	await fErr.shutdown();
+
+	// 4. Attach succeeds: ROLE_ENTRY IS appended once.
+	const dirOk = runDir(makeTmp(t));
+	saveState(dirOk, aRun(makeTmp(t)));
+	process.env.SPEC_RUNNER_ROLE = JSON.stringify({ role: "orchestrator", run: dirOk.root });
+	const fOk = fakePi();
+	t.after(() => fOk.shutdown());
+	registerExtension(fOk.pi);
+	await fOk.emitSessionStart();
+	assert.deepEqual(fOk.entries, [
+		{ customType: ROLE_ENTRY, data: { role: "orchestrator", run: dirOk.root, session_id: "s-test" } },
+	]);
+});
+
 test("offerStart registers start_run with optional base_branch", () => {
 	const f = fakePi();
 	const slot = createOrchestratorSlot(f.pi);

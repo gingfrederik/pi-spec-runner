@@ -22,8 +22,7 @@ export default function (pi: ExtensionAPI) {
 		offerStart(pi, slot);
 		if (role?.role === "orchestrator") {
 			try {
-				if (record) pi.appendEntry(ROLE_ENTRY, record);
-				await slot.attach(role, ctx);
+				await slot.attach(role, ctx, { record: record?.role === "orchestrator" ? record : undefined });
 			} catch (e) {
 				ctx.ui.notify((e as Error).message, "warning");
 			}
