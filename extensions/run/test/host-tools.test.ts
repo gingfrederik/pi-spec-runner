@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { orchestratorText, statusText } from "../host/ask.ts";
-import { runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
+import { readIntact, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
 import { ROLE_ENTRY } from "../role.ts";
 import { aRun, commit, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
@@ -187,6 +187,20 @@ test("session_shutdown releases lease cleanly when leaving during takeLease sett
 	const attached = await attaching;
 	assert.equal(attached, false);
 	assert.equal(fs.existsSync(dir.owner), false);
+
+	// 4. Cancellation during settle releases at most once: a replacement session's lease written right after shutdown survives.
+	const settling2 = fakePi();
+	const slot3 = createOrchestratorSlot(settling2.pi);
+	const attaching2 = slot3.attach({ run: dir.root }, settling2.ctx);
+	await settling2.shutdown();
+	const replacement = { pid: process.pid, boot_id: bootId(), session_id: "replacement", beat: new Date().toISOString() };
+	writeJson(dir.owner, replacement);
+	assert.equal(await attaching2, false);
+	assert.deepEqual(readIntact(dir.owner), replacement);
+
+	// 5. attach() called after session_shutdown returns false without touching dir.owner.
+	assert.equal(await slot3.attach({ run: dir.root }, settling2.ctx), false);
+	assert.deepEqual(readIntact(dir.owner), replacement);
 });
 
 test("start_run attaches inline, returns statusText when re-called on same active run, handles same ended run, refuses other active run, and switches cleanly after end", async (t) => {

@@ -90,6 +90,7 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 	});
 
 	const attach: OrchestratorSlot["attach"] = async (role, ctx, { record, throwOnHeld = false } = {}) => {
+		if (closed) return false;
 		const dir = runDir(role.run);
 		// Before the lease, which would make that folder.
 		if (!loadState(dir)) {
@@ -105,17 +106,10 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 			}
 			ctx.ui.notify(`Process ${by.pid} drives this run now. Use its tab.`, "warning");
 		};
-		const taking = takeLease(dir.owner, ctx.sessionManager.getSessionId(), onLost);
-		const done = taking.then(
-			(taken) => {
-				if ((cancelled || closed) && "lease" in taken) {
-					taken.lease.release();
-					return dir.root;
-				}
-				return null;
-			},
-			() => null,
-		);
+		let resolveDone!: (last: string | null) => void;
+		const done = new Promise<string | null>((resolve) => {
+			resolveDone = resolve;
+		});
 		const token = {
 			dir,
 			cancel: () => {
@@ -125,38 +119,51 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 		};
 		pending = token;
 
-		let taken: Awaited<typeof taking>;
+		let lastIfCancelled: string | null = null;
+		let release = () => {};
 		try {
-			taken = await taking;
+			const taken = await takeLease(dir.owner, ctx.sessionManager.getSessionId(), onLost);
+			if ("lease" in taken) {
+				let released = false;
+				release = () => {
+					if (released) return;
+					released = true;
+					taken.lease.release();
+				};
+			}
+			if (cancelled || closed) {
+				if ("lease" in taken) {
+					release();
+					lastIfCancelled = dir.root;
+				}
+				return false;
+			}
+			if ("held_by" in taken) {
+				if (throwOnHeld) throw new Error(`Process ${taken.held_by.pid} drives this run. Use its tab.`);
+				ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
+				return false;
+			}
+
+			try {
+				const host = createHost(pi, ctx, dir, () =>
+					ctx.ui.notify(`Run \`${host.state.slug}\`: an aborted turn is stuck. Press Escape if Pi stays unresponsive.`, "warning"),
+				);
+				writeAtomic(dir.orchestrator.contract, orchestratorText(host.state, dir));
+				if (record) pi.appendEntry(ROLE_ENTRY, record);
+				ensureWired();
+				active = { dir, host, release, lost: false };
+				host.start();
+				return true;
+			} catch (e) {
+				release();
+				throw e;
+			}
 		} catch (e) {
-			if (pending === token) pending = null;
 			if (cancelled || closed) return false;
 			throw e;
-		}
-		if (pending === token) pending = null;
-		if (cancelled || closed) {
-			if ("lease" in taken) taken.lease.release();
-			return false;
-		}
-		if ("held_by" in taken) {
-			if (throwOnHeld) throw new Error(`Process ${taken.held_by.pid} drives this run. Use its tab.`);
-			ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
-			return false;
-		}
-
-		try {
-			const host = createHost(pi, ctx, dir, () =>
-				ctx.ui.notify(`Run \`${host.state.slug}\`: an aborted turn is stuck. Press Escape if Pi stays unresponsive.`, "warning"),
-			);
-			writeAtomic(dir.orchestrator.contract, orchestratorText(host.state, dir));
-			if (record) pi.appendEntry(ROLE_ENTRY, record);
-			ensureWired();
-			active = { dir, host, release: () => taken.lease.release(), lost: false };
-			host.start();
-			return true;
-		} catch (e) {
-			taken.lease.release();
-			throw e;
+		} finally {
+			if (pending === token) pending = null;
+			resolveDone(lastIfCancelled);
 		}
 	};
 
