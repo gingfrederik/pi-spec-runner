@@ -57,13 +57,11 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 	let wired = false;
 	let closed = false;
 
-	const live = () => (active && !active.lost ? active : null);
-
 	const ensureWired = () => {
 		if (wired) return;
 		wired = true;
-		addTools(pi, live);
-		follow(pi, live);
+		addTools(pi, () => active);
+		follow(pi, () => active);
 	};
 
 	const detach = async (): Promise<string | null> => {
