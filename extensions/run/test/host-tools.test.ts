@@ -3,10 +3,11 @@ import fs from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { runDir, saveState, writeJson } from "../io/dir.ts";
+import { orchestratorText, statusText } from "../host/ask.ts";
+import { runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
-import { leftFile } from "../io/orchestrator.ts";
-import { aRun, makeTmp, write } from "./repo.ts";
+import { ROLE_ENTRY } from "../role.ts";
+import { aRun, commit, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
 const PEERS = new Set(["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]);
 registerHooks({
@@ -21,141 +22,313 @@ registerHooks({
 	},
 });
 
-const { modelConfigOf, offerStart, startOrchestrator, tellLeft } = await import("../host/tools.ts");
+const { createOrchestratorSlot, modelConfigOf, offerStart, tellLeft } = await import("../host/tools.ts");
+const { default: registerExtension } = await import("../index.ts");
 
-function fakePi() {
+const ORCHESTRATOR_TOOLS = [
+	"run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish",
+	"run_note", "run_rule", "run_feedback", "run_integrate", "run_status",
+];
+
+type RegisteredTool = {
+	name: string;
+	parameters?: { properties?: Record<string, unknown> };
+	execute: (...args: unknown[]) => Promise<{ content: { text: string }[] }>;
+};
+
+function fakePi(cwd = "/tmp") {
 	const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
-	const notifications: string[] = [];
+	const tools = new Map<string, RegisteredTool>();
+	const registerCounts = new Map<string, number>();
+	const entries: { customType: string; data: unknown }[] = [];
+	const notifications: { msg: string; level?: string }[] = [];
 	const pi = {
 		on: (event: string, fn: (...args: unknown[]) => unknown) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
 		},
-		registerTool() {},
+		registerTool: (tool: RegisteredTool) => {
+			tools.set(tool.name, tool);
+			registerCounts.set(tool.name, (registerCounts.get(tool.name) ?? 0) + 1);
+		},
+		appendEntry: (customType: string, data: unknown) => {
+			entries.push({ customType, data });
+		},
 		sendMessage() {},
 		getCommands: () => [],
+		getThinkingLevel: () => "high",
 	} as unknown as ExtensionAPI;
 	const ctx = {
-		sessionManager: { getSessionId: () => "s-test", getSessionFile: () => "/tmp/s-test.jsonl" },
-		ui: { notify: (msg: string) => void notifications.push(msg), getEditorText: () => "" },
+		cwd,
+		model: { provider: "a", id: "b" },
+		isProjectTrusted: () => false,
+		sessionManager: {
+			getSessionId: () => "s-test",
+			getSessionFile: () => "/tmp/s-test.jsonl",
+			getEntries: () => [],
+		},
+		ui: {
+			notify: (msg: string, level?: string) => void notifications.push({ msg, level }),
+			getEditorText: () => "",
+		},
 		isIdle: () => true,
 		abort() {},
 	} as unknown as ExtensionContext;
-	const shutdown = async () => {
-		for (const fn of handlers.get("session_shutdown") ?? []) await fn();
+	const emitBeforeAgentStart = () => {
+		const event = { type: "before_agent_start", systemPrompt: "", systemPromptOptions: { sections: {} as Record<string, string> } };
+		for (const fn of handlers.get("before_agent_start") ?? []) fn(event, ctx);
+		return event.systemPromptOptions.sections;
 	};
-	return { pi, ctx, notifications, shutdown };
+	const emitSettled = (aborted = false) => {
+		for (const fn of handlers.get("agent_settled") ?? []) fn({ aborted }, ctx);
+	};
+	const emitSessionStart = async () => {
+		for (const fn of handlers.get("session_start") ?? []) await fn({}, ctx);
+	};
+	const shutdown = async () => {
+		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
+	};
+	return {
+		pi, ctx, handlers, tools, registerCounts, entries, notifications,
+		emitBeforeAgentStart, emitSettled, emitSessionStart, shutdown,
+	};
 }
 
-test("startOrchestrator cleans up SIGTERM and does not set driven[LAST] when another process holds the lease", async (t) => {
+test("slot.attach injects orchestratorText via before_agent_start sections['spec-runner'], writes contract.md, and wires tools/listeners once", async (t) => {
+	const dir = runDir(makeTmp(t));
+	const run = aRun(makeTmp(t));
+	saveState(dir, run);
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+
+	const ok = await slot.attach({ run: dir.root }, f.ctx);
+	assert.equal(ok, true);
+	assert.ok(slot.current);
+	const expected = orchestratorText(slot.current.host.state, dir);
+	assert.equal(fs.readFileSync(dir.orchestrator.contract, "utf8"), expected);
+	assert.equal(f.emitBeforeAgentStart()["spec-runner"], expected);
+	for (const name of ORCHESTRATOR_TOOLS) assert.equal(f.registerCounts.get(name), 1, name);
+	assert.equal(f.handlers.get("before_agent_start")?.length, 1);
+
+	// After the run ends, before_agent_start still injects sections["spec-runner"] for post-report guidance.
+	slot.current.host.state.ended = "2026-01-02T00:00:00Z";
+	assert.equal(f.emitBeforeAgentStart()["spec-runner"], orchestratorText(slot.current.host.state, dir));
+});
+
+test("slot.attach does not set driven[LAST] or wire tools when another process holds the lease, and rejects when throwOnHeld is true", async (t) => {
+	const LAST = Symbol.for("pi-spec-runner.last-run");
+	const prev = (globalThis as Record<symbol, unknown>)[LAST];
+	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
+	(globalThis as Record<symbol, unknown>)[LAST] = undefined;
+
 	const dir = runDir(makeTmp(t));
 	saveState(dir, aRun(makeTmp(t)));
 	writeJson(dir.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
-	const before = process.listenerCount("SIGTERM");
-	const { pi, ctx, notifications, shutdown } = fakePi();
 
-	await startOrchestrator(pi, { run: dir.root }, ctx);
-	assert.equal(process.listenerCount("SIGTERM"), before);
-	assert.match(notifications[0] ?? "", new RegExp(`Process ${process.ppid} drives this run`));
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	const ok = await slot.attach({ run: dir.root }, f.ctx);
+	assert.equal(ok, false);
+	assert.equal(slot.current, null);
+	assert.match(f.notifications[0]?.msg ?? "", new RegExp(`Process ${process.ppid} drives this run`));
+	assert.equal(f.tools.size, 0);
 
-	await shutdown();
+	await f.shutdown();
 	fs.rmSync(dir.owner, { force: true });
-	notifications.length = 0;
-	tellLeft(ctx);
-	assert.deepEqual(notifications, []);
+	f.notifications.length = 0;
+	tellLeft(f.ctx);
+	assert.deepEqual(f.notifications, []);
+
+	// Race case (Review Focus #5): throwOnHeld rejects and must NOT append ROLE_ENTRY or wire tools.
+	writeJson(dir.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	const r = fakePi();
+	const slot2 = createOrchestratorSlot(r.pi);
+	await assert.rejects(
+		slot2.attach({ run: dir.root }, r.ctx, {
+			record: { role: "orchestrator", run: dir.root, session_id: "s-test" },
+			throwOnHeld: true,
+		}),
+		new RegExp(`Process ${process.ppid} drives this run`),
+	);
+	assert.deepEqual(r.entries, []);
+	assert.equal(r.tools.size, 0);
+	assert.equal(slot2.current, null);
 });
 
-test("session_shutdown does not reject when takeLease rejects, and tellLeft handles empty owner.json", async (t) => {
+test("session_shutdown releases lease cleanly when leaving during takeLease settle or when takeLease rejects, and tellLeft handles empty owner.json", async (t) => {
+	const LAST = Symbol.for("pi-spec-runner.last-run");
+	const prev = (globalThis as Record<symbol, unknown>)[LAST];
+	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
+
+	// 1. EISDIR inside takeLease rejects attach and shutdown does not reject.
 	const dir = runDir(makeTmp(t));
 	saveState(dir, aRun(makeTmp(t)));
-	fs.mkdirSync(dir.owner, { recursive: true }); // forces EISDIR inside takeLease
-	const { pi, ctx, shutdown } = fakePi();
-	const before = process.listenerCount("SIGTERM");
+	fs.mkdirSync(dir.owner, { recursive: true });
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	await assert.rejects(slot.attach({ run: dir.root }, f.ctx), { code: "EISDIR" });
+	await assert.doesNotReject(f.shutdown());
 
-	await assert.rejects(startOrchestrator(pi, { run: dir.root }, ctx), { code: "EISDIR" });
-	assert.equal(process.listenerCount("SIGTERM"), before);
-	await assert.doesNotReject(shutdown());
-
-	// Also verify tellLeft treats a truncated owner.json as no driver rather than throwing NotJson.
+	// 2. Truncated owner.json notifies "Nobody drives the run" in tellLeft (with updated guidance).
 	fs.rmSync(dir.owner, { recursive: true, force: true });
 	write(dir.root, { "owner.json": "" });
-	const LAST = Symbol.for("pi-spec-runner.last-run");
-	const prev = (globalThis as Record<symbol, unknown>)[LAST];
-	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
 	(globalThis as Record<symbol, unknown>)[LAST] = dir.root;
-	const { ctx: leftCtx, notifications } = fakePi();
-	assert.doesNotThrow(() => tellLeft(leftCtx));
-	assert.match(notifications[0] ?? "", /Nobody drives the run/);
-});
+	const left = fakePi();
+	assert.doesNotThrow(() => tellLeft(left.ctx));
+	assert.match(left.notifications[0]?.msg ?? "", /Nobody drives the run/);
+	assert.match(left.notifications[0]?.msg ?? "", /\/resume/);
 
-test("tellLeft writes leftFile even after the run has ended, and startOrchestrator removes it", async (t) => {
-	const dir = runDir(makeTmp(t));
-	fs.mkdirSync(dir.orchestrator.root, { recursive: true });
-	saveState(dir, { ...aRun(makeTmp(t)), ended: "2026-01-02T00:00:00Z" });
-	const LAST = Symbol.for("pi-spec-runner.last-run");
-	const prev = (globalThis as Record<symbol, unknown>)[LAST];
-	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
-	(globalThis as Record<symbol, unknown>)[LAST] = dir.root;
-
-	const { ctx, notifications } = fakePi();
-	tellLeft(ctx);
-	assert.equal(fs.existsSync(leftFile(dir)), true);
-	assert.deepEqual(notifications, []);
-
-	const { pi, ctx: resumeCtx, shutdown } = fakePi();
-	t.after(() => shutdown());
-	await startOrchestrator(pi, { run: dir.root }, resumeCtx);
-	assert.equal(fs.existsSync(leftFile(dir)), false);
-});
-
-test("session_shutdown writes leftFile when leaving via /resume (without tellLeft) or during settle, but not when lease was held by another", async (t) => {
-	const LAST = Symbol.for("pi-spec-runner.last-run");
-	const prev = (globalThis as Record<symbol, unknown>)[LAST];
-	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
-
-	// 1. Leaving an active orchestrator via /resume to a step session (tellLeft is not called):
-	const dir = runDir(makeTmp(t));
-	fs.mkdirSync(dir.orchestrator.root, { recursive: true });
-	saveState(dir, aRun(makeTmp(t)));
-	const first = fakePi();
-	await startOrchestrator(first.pi, { run: dir.root }, first.ctx);
-	assert.equal(fs.existsSync(leftFile(dir)), false);
-	await first.shutdown();
-	assert.equal(fs.existsSync(leftFile(dir)), true);
-
-	// Resuming the orchestrator removes leftFile again:
-	const resumed = fakePi();
-	await startOrchestrator(resumed.pi, { run: dir.root }, resumed.ctx);
-	assert.equal(fs.existsSync(leftFile(dir)), false);
-	await resumed.shutdown();
-	assert.equal(fs.existsSync(leftFile(dir)), true);
-
-	// 2. Leaving during takeLease's settle window (before drive() sets drove = true):
-	fs.rmSync(leftFile(dir), { force: true });
+	// 3. Leaving during takeLease's settle window releases the lease on shutdown.
+	fs.rmSync(dir.owner, { force: true });
 	const settling = fakePi();
-	const starting = startOrchestrator(settling.pi, { run: dir.root }, settling.ctx);
+	const slot2 = createOrchestratorSlot(settling.pi);
+	const attaching = slot2.attach({ run: dir.root }, settling.ctx);
 	await settling.shutdown();
-	await starting;
-	assert.equal(fs.existsSync(leftFile(dir)), true);
+	const attached = await attaching;
+	assert.equal(attached, false);
+	assert.equal(fs.existsSync(dir.owner), false);
+});
 
-	// 3. Another process holds the lease -> session_shutdown must NOT write leftFile:
-	const other = runDir(makeTmp(t));
-	fs.mkdirSync(other.orchestrator.root, { recursive: true });
-	saveState(other, aRun(makeTmp(t)));
-	writeJson(other.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
-	const blocked = fakePi();
-	await startOrchestrator(blocked.pi, { run: other.root }, blocked.ctx);
-	await blocked.shutdown();
-	assert.equal(fs.existsSync(leftFile(other)), false);
+test("start_run attaches inline, returns statusText when re-called on same active run, handles same ended run, refuses other active run, and switches cleanly after end", async (t) => {
+	const main = makeRepo(t);
+	commit(main, { "docs/first.md": SPEC, "docs/second.md": "# Second\n\nBuild two.\n" }, "specs");
+	const home = makeTmp(t);
+	const prevHome = process.env.SPEC_RUNNER_HOME;
+	process.env.SPEC_RUNNER_HOME = home;
+	t.after(() => {
+		if (prevHome === undefined) delete process.env.SPEC_RUNNER_HOME;
+		else process.env.SPEC_RUNNER_HOME = prevHome;
+	});
+
+	const f = fakePi(main);
+	const slot = createOrchestratorSlot(f.pi);
+	offerStart(f.pi, slot);
+	t.after(() => f.shutdown());
+
+	const startTool = f.tools.get("start_run")!;
+	assert.ok(startTool);
+
+	const hand = (spec: string) => ({ spec, references: [], notes: [], language: "English" });
+
+	// 1. Start first run inline.
+	const res1 = await startTool.execute("c1", hand("docs/first.md"), undefined, undefined, f.ctx);
+	assert.match(res1.content[0].text, /Run `first` has started in this session\./);
+	const dir1 = runDir(runRoot(home, main, "first"));
+	assert.equal(slot.current?.dir.root, dir1.root);
+	assert.equal(fs.existsSync(dir1.owner), true);
+	assert.equal(fs.readFileSync(dir1.orchestrator.contract, "utf8"), orchestratorText(slot.current!.host.state, dir1));
+	assert.equal(f.entries.length, 1);
+	assert.deepEqual(f.entries[0], {
+		customType: ROLE_ENTRY,
+		data: { role: "orchestrator", run: dir1.root, session_id: "s-test" },
+	});
+	for (const name of ORCHESTRATOR_TOOLS) assert.equal(f.registerCounts.get(name), 1, name);
+	assert.equal(f.handlers.get("before_agent_start")?.length, 1);
+	assert.equal(f.emitBeforeAgentStart()["spec-runner"], orchestratorText(slot.current!.host.state, dir1));
+
+	// 2. Re-calling start_run on same active run returns statusText without re-attaching or duplicating tools.
+	const resAgain = await startTool.execute("c2", hand("docs/first.md"), undefined, undefined, f.ctx);
+	assert.equal(resAgain.content[0].text, statusText(slot.current!.host.state, new Date().toISOString(), dir1));
+	assert.equal(f.entries.length, 1);
+	assert.equal(f.registerCounts.get("run_setup"), 1);
+
+	// 3. Calling start_run for another spec while active refuses.
+	await assert.rejects(
+		startTool.execute("c3", hand("docs/second.md"), undefined, undefined, f.ctx),
+		/already driving active run `first`/,
+	);
+
+	// 4. Mark first ended: re-calling start_run on first returns already_attached with report (Review Focus #2).
+	slot.current!.host.state.ended = "2026-01-02T00:00:00Z";
+	const resEnded = await startTool.execute("c4", hand("docs/first.md"), undefined, undefined, f.ctx);
+	assert.match(resEnded.content[0].text, /already attached to this session/);
+	assert.match(resEnded.content[0].text, /Its report:/);
+
+	// 5. Call start_run for second: detaches first, attaches second, no duplicate tools/listeners (Review Focus #4).
+	const res2 = await startTool.execute("c5", hand("docs/second.md"), undefined, undefined, f.ctx);
+	assert.match(res2.content[0].text, /Run `second` has started in this session\./);
+	const dir2 = runDir(runRoot(home, main, "second"));
+	assert.equal(fs.existsSync(dir1.owner), false);
+	assert.equal(slot.current?.dir.root, dir2.root);
+	assert.equal(fs.existsSync(dir2.owner), true);
+	assert.equal(f.entries.length, 2);
+	assert.deepEqual(f.entries[1], {
+		customType: ROLE_ENTRY,
+		data: { role: "orchestrator", run: dir2.root, session_id: "s-test" },
+	});
+	for (const name of ORCHESTRATOR_TOOLS) assert.equal(f.registerCounts.get(name), 1, name);
+	assert.equal(f.handlers.get("before_agent_start")?.length, 1);
+	assert.equal(f.emitBeforeAgentStart()["spec-runner"], orchestratorText(slot.current!.host.state, dir2));
+});
+
+test("losing the lease stops injecting spec-runner section and allows start_run to start a new run", async (t) => {
+	const main = makeRepo(t);
+	commit(main, { "docs/first.md": SPEC, "docs/second.md": "# Second\n\nBuild two.\n" }, "specs");
+	const home = makeTmp(t);
+	const prevHome = process.env.SPEC_RUNNER_HOME;
+	process.env.SPEC_RUNNER_HOME = home;
+	t.after(() => {
+		if (prevHome === undefined) delete process.env.SPEC_RUNNER_HOME;
+		else process.env.SPEC_RUNNER_HOME = prevHome;
+	});
+
+	const f = fakePi(main);
+	const slot = createOrchestratorSlot(f.pi);
+	offerStart(f.pi, slot);
+	t.after(() => f.shutdown());
+
+	const startTool = f.tools.get("start_run")!;
+	const hand = (spec: string) => ({ spec, references: [], notes: [], language: "English" });
+
+	await startTool.execute("c1", hand("docs/first.md"), undefined, undefined, f.ctx);
+	assert.ok(f.emitBeforeAgentStart()["spec-runner"]);
+
+	// Simulate lease loss (Review Focus #3).
+	slot.current!.lost = true;
+	assert.equal(f.emitBeforeAgentStart()["spec-runner"], undefined);
+
+	// Starting a new run succeeds instead of refusing as active.
+	const res2 = await startTool.execute("c2", hand("docs/second.md"), undefined, undefined, f.ctx);
+	assert.match(res2.content[0].text, /Run `second` has started in this session\./);
+	assert.ok(f.emitBeforeAgentStart()["spec-runner"]?.includes("`second`"));
+});
+
+test("stuck turn notifies warning instead of calling process.exit, and index.ts registers start_run on non-step sessions without giveUp", async (t) => {
+	const dir = runDir(makeTmp(t));
+	saveState(dir, aRun(makeTmp(t)));
+	fs.mkdirSync(dir.owner, { recursive: true }); // forces EISDIR on attach
+
+	const prevRole = process.env.SPEC_RUNNER_ROLE;
+	process.env.SPEC_RUNNER_ROLE = JSON.stringify({ role: "orchestrator", run: dir.root });
+	t.after(() => {
+		if (prevRole === undefined) delete process.env.SPEC_RUNNER_ROLE;
+		else process.env.SPEC_RUNNER_ROLE = prevRole;
+	});
+
+	const origExit = process.exit;
+	let exited = false;
+	process.exit = ((() => {
+		exited = true;
+	}) as unknown) as typeof process.exit;
+	t.after(() => {
+		process.exit = origExit;
+	});
+
+	const f = fakePi();
+	registerExtension(f.pi);
+	await f.emitSessionStart();
+	assert.equal(exited, false);
+	assert.ok(f.tools.has("start_run"));
+	assert.equal(f.notifications[0]?.level, "warning");
+	assert.match(f.notifications[0]?.msg ?? "", /EISDIR/);
+	await f.shutdown();
 });
 
 test("offerStart registers start_run with optional base_branch", () => {
-	const tools: { name: string; parameters?: { properties?: Record<string, unknown> } }[] = [];
-	const { pi } = fakePi();
-	pi.registerTool = ((tool: { name: string; parameters?: { properties?: Record<string, unknown> } }) => {
-		tools.push(tool);
-	}) as ExtensionAPI["registerTool"];
-	offerStart(pi);
-	const start = tools.find((t) => t.name === "start_run");
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	offerStart(f.pi, slot);
+	const start = f.tools.get("start_run");
 	assert.ok(start && start.parameters?.properties && "base_branch" in start.parameters.properties);
 });
 
