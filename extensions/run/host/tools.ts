@@ -560,8 +560,19 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 		parameters: Type.Object({}),
 		...ALL,
 		async execute() {
-			const host = currentHost();
-			return textResult(statusText(host.state, new Date().toISOString(), host.dir));
+			const current = getActive();
+			if (!current) throw new Error("No spec-runner run is attached to this session.");
+			if (current.lost) {
+				const fresh = loadState(current.dir);
+				if (!fresh) throw new Error(`This session lost its lease for this run, and there is no run in ${current.dir.root}.`);
+				const driver = readIntact<Owner>(current.dir.owner);
+				const notice =
+					driver && holds(driver)
+						? `This session lost its lease; process ${driver.pid} drives this run now.`
+						: "This session lost its lease and no longer drives this run.";
+				return textResult(`${notice}\n\n${statusText(fresh, new Date().toISOString(), current.dir)}`);
+			}
+			return textResult(statusText(current.host.state, new Date().toISOString(), current.dir));
 		},
 	});
 }

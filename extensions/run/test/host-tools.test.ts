@@ -301,6 +301,23 @@ test("losing the lease stops injecting spec-runner section and allows start_run 
 	slot.current!.lost = true;
 	assert.equal(f.emitBeforeAgentStart()["spec-runner"], undefined);
 
+	// run_status after lease loss reports lease loss and reads current disk state instead of stale pre-loss state.
+	const dir1 = slot.current!.dir;
+	const runStatus = f.tools.get("run_status")!;
+	saveState(dir1, { ...slot.current!.host.state, ended: "2026-01-03T00:00:00Z" });
+	writeJson(dir1.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	const lostWithDriver = await runStatus.execute("st1", {}, undefined, undefined, f.ctx);
+	assert.match(lostWithDriver.content[0].text, new RegExp(`lost its lease; process ${process.ppid} drives this run now`));
+	assert.match(lostWithDriver.content[0].text, /The run ended at 2026-01-03T00:00:00Z/);
+
+	fs.rmSync(dir1.owner, { force: true });
+	const lostNoDriver = await runStatus.execute("st2", {}, undefined, undefined, f.ctx);
+	assert.match(lostNoDriver.content[0].text, /lost its lease and no longer drives this run/);
+	assert.match(lostNoDriver.content[0].text, /The run ended at 2026-01-03T00:00:00Z/);
+
+	fs.rmSync(dir1.state, { force: true });
+	await assert.rejects(runStatus.execute("st3", {}, undefined, undefined, f.ctx), /lost its lease/);
+
 	// Starting a new run succeeds instead of refusing as active.
 	const res2 = await startTool.execute("c2", hand("docs/second.md"), undefined, undefined, f.ctx);
 	assert.match(res2.content[0].text, /Run `second` has started in this session\./);
