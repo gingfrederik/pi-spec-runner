@@ -30,7 +30,7 @@ import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { askText, mergeLine } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
-import { careOf } from "./watch.ts";
+import { awakeElapsed, careOf, type Sleep } from "./watch.ts";
 
 /** The orchestrator's model, as the host sees it. */
 export type Model = {
@@ -102,7 +102,7 @@ export class RunHost {
 	private timer: NodeJS.Timeout | undefined;
 	private watchers: fs.FSWatcher[] = [];
 	private ticked: number; // when the clock was last read
-	private awake_since: number;
+	private sleeps: Sleep[] = [];
 
 	/** Throws when there is no run. */
 	constructor(options: HostOptions) {
@@ -114,7 +114,8 @@ export class RunHost {
 		this.now = options.now ?? Date.now;
 		this.tick_ms = options.tick_ms ?? 30_000;
 		this.inherited = new Set(state.doing.map(({ work }) => workKey(work)));
-		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
+		this.sleeps = [];
+		this.ticked = this.ran_at = this.quiet_from = this.now();
 	}
 
 	start(): void {
@@ -127,7 +128,8 @@ export class RunHost {
 	/** Looks at every tick, and when a step writes something, until the run ends. */
 	private drive(): void {
 		this.rest(); // the end of the run may not have done it yet
-		this.ticked = this.awake_since = this.ran_at = this.quiet_from = this.now();
+		this.sleeps = [];
+		this.ticked = this.ran_at = this.quiet_from = this.now();
 		this.timer = setInterval(() => {
 			this.clock();
 			this.wake();
@@ -182,7 +184,7 @@ export class RunHost {
 	/** Reads the time. A gap since the last reading is one in which no session did anything, and that is not its fault. */
 	private clock(): number {
 		const now = this.now();
-		if (now - this.ticked > this.tick_ms + SLEPT_MS) this.awake_since = now;
+		if (now - this.ticked > this.tick_ms + SLEPT_MS) this.sleeps.push({ from: this.ticked + this.tick_ms, to: now });
 		this.ticked = now;
 		return now;
 	}
@@ -438,7 +440,7 @@ export class RunHost {
 		const busy = this.options.model.busy();
 		if (busy) this.ran_at = now;
 		else [this.quiet_from, this.aborted] = [now, null];
-		if (this.turn && now - Math.max(this.ran_at, this.awake_since) >= IDLE_MS) this.endTurn("other");
+		if (this.turn && awakeElapsed(this.ran_at, now, this.sleeps) >= IDLE_MS) this.endTurn("other");
 		const { turn_quiet_min, owner_present } = this.turnFacts();
 		if (!busy || owner_present) return;
 		if (this.aborted) return this.lookAtAborted(this.aborted, now);
@@ -449,7 +451,7 @@ export class RunHost {
 
 	/** While the turn goes on nothing can be asked, so the run could not end. */
 	private lookAtAborted(aborted: { at: number; told: boolean }, now: number): void {
-		if (aborted.told || now - Math.max(aborted.at, this.awake_since) < ABORT_MS) return;
+		if (aborted.told || awakeElapsed(aborted.at, now, this.sleeps) < ABORT_MS) return;
 		if (this.turn) this.endTurn("other");
 		if (!this.flush()) return; // the next process has to know that this turn counts
 		aborted.told = true;
@@ -458,7 +460,7 @@ export class RunHost {
 
 	private turnFacts(): Pick<Facts, "now" | "turn_quiet_min" | "owner_present"> {
 		const now = this.clock();
-		const quiet_ms = now - Math.max(this.quiet_from, this.awake_since);
+		const quiet_ms = awakeElapsed(this.quiet_from, now, this.sleeps);
 		return {
 			now: new Date(now).toISOString(),
 			turn_quiet_min: this.options.model.busy() ? quiet_ms / MIN_MS : null,
@@ -574,17 +576,16 @@ export class RunHost {
 	/** runs: null while its launch file has written no record. Without an `await`: what it looks at is from one moment. */
 	private careFor({ name, session_id, started, opened, reopened }: Step, lane: number, runs: boolean | null) {
 		const now = this.clock();
-		const { awake_since } = this;
 		const state = readIntact<StepState>(this.dir.step(name).state);
 		const env = { ...process.env, ...this.options.env, ...laneEnv(this.state.setup, lane), ...runnerEnv(this.options.env) }; // as the step's launch file sets it
 		const subagents = liveSubagents(session_id, env);
 		return careOf({
 			now,
-			awake_since,
+			sleeps: this.sleeps,
 			started: Date.parse(started),
 			opened: Date.parse(opened),
 			reopened,
-			runs: runs ?? now - Math.max(Date.parse(opened), awake_since) < STARTING_MS,
+			runs: runs ?? awakeElapsed(Date.parse(opened), now, this.sleeps) < STARTING_MS,
 			paused: fs.existsSync(this.pauseFile(session_id)),
 			subagents: subagents.length,
 			written: lastWrite([...(state?.session_file ? [state.session_file] : []), ...subagents]),

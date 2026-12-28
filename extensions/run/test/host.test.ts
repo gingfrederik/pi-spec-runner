@@ -179,7 +179,10 @@ test("a step whose subagents work in a folder that the setup names is not quiet"
 	await until(() => !!s.step("p1-plan")?.handle, "the window");
 	const status = { state: "running", pid: process.pid, bootId: bootId(), sessionId: s.step("p1-plan")!.session_id };
 	write(tmp, { "pi-subagents-uid-1/async-subagent-runs/r1/status.json": JSON.stringify(status) });
-	await s.minutes(40);
+	await s.minutes(20);
+	const mtime = new Date(Date.now() + s.clock.ahead);
+	fs.utimesSync(path.join(tmp, "pi-subagents-uid-1/async-subagent-runs/r1/status.json"), mtime, mtime);
+	await s.minutes(20);
 	await ticks(5);
 	assert.deepEqual([s.sim.opened, s.step("p1-plan")!.reopened], [["p1-plan"], 0]);
 });
@@ -782,4 +785,20 @@ test("model_config takes effect on newly launched and reopened steps without res
 	s.say("p1-plan", { plan_path: planFile, recommended_executor: "executing-plans", recommended_executor_reason: "small" });
 	await until(() => s.sim.opened.includes("p1-execute"), "p1-execute launched");
 	assert.match(fs.readFileSync(s.dir.step("p1-execute").launch, "utf8"), /'--model' 'third\/m3' '--thinking' 'low'/);
+});
+
+test("a brief sleep preserves prior awake quiet time instead of resetting it to zero", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	await s.minutes(25);
+	assert.equal(s.step("p1-plan")!.reopened, 0);
+	// 3-minute lid sleep (> tick_ms + SLEPT_MS = 2 min)
+	s.clock.ahead += 3 * MIN;
+	await ticks(3);
+	await s.minutes(4);
+	assert.equal(s.step("p1-plan")!.reopened, 0);
+	await s.minutes(1);
+	await until(() => s.step("p1-plan")!.reopened === 1, "reopened after 30 awake minutes");
 });

@@ -686,3 +686,26 @@ test("a good answer counts while the fallback cannot be saved", { skip }, async 
 	await ticks(5);
 	assert.deepEqual([s.host.state.halt, s.count("fell_back"), s.count("decided")], [null, 0, 1]);
 });
+
+test("a brief sleep preserves prior awake quiet and abort time on orchestrator turns", async (t) => {
+	const stuck: number[] = [];
+	const s = await askedOnce(t, NEW, { stuck: () => stuck.push(1) });
+	await s.minutes(25);
+	assert.equal(s.model.aborted, 0);
+	s.clock.ahead += 3 * MIN; // > tick_ms + SLEPT_MS
+	await s.look();
+	await s.minutes(4);
+	assert.equal(s.model.aborted, 0);
+	await s.minutes(1);
+	assert.equal(s.model.aborted, 1);
+
+	// 2 min awake after abort + 3 min sleep + 2 min awake = 4 min (< 5 min ABORT_MS), then +1 min triggers stuck:
+	await s.minutes(2);
+	assert.deepEqual(stuck, []);
+	s.clock.ahead += 3 * MIN;
+	await s.look();
+	await s.minutes(2);
+	assert.deepEqual(stuck, []);
+	await s.minutes(1);
+	assert.deepEqual(stuck, [1]);
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isOutage } from "../host/outage.ts";
-import { careOf, type Seen } from "../host/watch.ts";
+import { awakeElapsed, careOf, type Seen, type Sleep } from "../host/watch.ts";
 import type { StepState } from "../step/session.ts";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -12,7 +12,7 @@ const st = (x: Partial<StepState> & { quiet?: number } = {}) =>
 	({ at: iso(NOW - (x.quiet ?? 0)), tools: [], error: null, answered: iso(NOW - HOUR), ...x }) as StepState;
 const tool = [{ id: "1", name: "bash", since: iso(NOW - 5 * HOUR) }];
 const seen = (x: Partial<Seen> = {}): Seen => ({
-	now: NOW, awake_since: NOW - 9 * DAY, started: NOW - 9 * DAY, opened: NOW - 9 * DAY, reopened: 0,
+	now: NOW, sleeps: [] as readonly Sleep[], started: NOW - 9 * DAY, opened: NOW - 9 * DAY, reopened: 0,
 	runs: true, paused: false, subagents: 0, written: 0, state: st(), ...x,
 });
 const care = (x: Partial<Seen>) => {
@@ -25,13 +25,15 @@ for (const [name, x, want] of [
 	["quiet for 29 minutes", { state: st({ quiet: 29 * MIN }) }, "wait"],
 	["quiet for 30 minutes", { state: st({ quiet: 30 * MIN }) }, "reopen"],
 	["quiet, but it was opened 5 minutes ago", { state: st({ quiet: 40 * MIN }), opened: NOW - 5 * MIN }, "wait"],
-	["quiet for a night in which the computer slept", { state: st({ quiet: 8 * HOUR }), awake_since: NOW - MIN }, "wait"],
+	["quiet for a night in which the computer slept", { state: st({ quiet: 8 * HOUR }), sleeps: [{ from: NOW - 8 * HOUR + MIN, to: NOW }] }, "wait"],
 	["no state file, and opened 30 minutes ago", { state: null, opened: NOW - 30 * MIN }, "reopen"],
 	["quiet, and auto-resume will continue it", { state: st({ quiet: 5 * HOUR, error: LIMIT }), paused: true }, "wait"],
-	["a tool that says nothing for 2 hours", { state: st({ quiet: 2 * HOUR, tools: tool }) }, "wait"],
-	["a tool that says nothing for 3 hours", { state: st({ quiet: 3 * HOUR, tools: tool }) }, "reopen"],
-	["a subagent that wrote an hour ago", { state: st({ quiet: 5 * HOUR }), subagents: 1, written: NOW - HOUR }, "wait"],
-	["a subagent that wrote nothing for 3 hours", { state: st({ quiet: 5 * HOUR }), subagents: 1, written: NOW - 3 * HOUR }, "reopen"],
+	["a tool that says nothing for 29 minutes", { state: st({ quiet: 29 * MIN, tools: tool }) }, "wait"],
+	["a tool that says nothing for 30 minutes", { state: st({ quiet: 30 * MIN, tools: tool }) }, "reopen"],
+	["a subagent that wrote 29 minutes ago", { state: st({ quiet: 5 * HOUR }), subagents: 1, written: NOW - 29 * MIN }, "wait"],
+	["a subagent that wrote nothing for 30 minutes", { state: st({ quiet: 5 * HOUR }), subagents: 1, written: NOW - 30 * MIN }, "reopen"],
+	["25 min quiet, 3 min sleep, 4 min awake (29 min awake total)", { state: st({ quiet: 32 * MIN }), sleeps: [{ from: NOW - 7 * MIN, to: NOW - 4 * MIN }] }, "wait"],
+	["25 min quiet, 3 min sleep, 5 min awake (30 min awake total)", { state: st({ quiet: 33 * MIN }), sleeps: [{ from: NOW - 8 * MIN, to: NOW - 5 * MIN }] }, "reopen"],
 	["its process is gone", { runs: false }, "reopen"],
 	["its process is gone, whatever auto-resume planned", { runs: false, paused: true }, "reopen"],
 	["gone, after two reopenings", { runs: false, reopened: 2 }, "give_up"],
@@ -178,3 +180,15 @@ for (const [error, want] of [
 	["request req_5031 refused", false],
 ] as const)
 	test(`${want ? "passes by itself" : "stays"}: ${error}`, () => assert.equal(isOutage(error), want));
+
+test("awakeElapsed subtracts the union of sleep overlaps within [from, now] and never goes negative", () => {
+	assert.equal(awakeElapsed(100, 100, []), 0);
+	assert.equal(awakeElapsed(200, 100, []), 0);
+	assert.equal(awakeElapsed(0, 100, []), 100);
+	// Sleep entirely outside [from, now]
+	assert.equal(awakeElapsed(50, 100, [{ from: 0, to: 40 }, { from: 110, to: 150 }]), 50);
+	// Partial overlaps on both ends + interior sleep
+	assert.equal(awakeElapsed(10, 100, [{ from: 0, to: 20 }, { from: 40, to: 50 }, { from: 90, to: 120 }]), 60);
+	// Overlapping / unsorted sleep intervals must not double-subtract
+	assert.equal(awakeElapsed(0, 100, [{ from: 30, to: 70 }, { from: 10, to: 50 }]), 40);
+});
