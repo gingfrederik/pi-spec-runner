@@ -6,11 +6,11 @@ import { newPlan } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { Halt, RunState } from "../core/state.ts";
-import { readJson, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
-import { closeStep, type StepProcess } from "../io/launch.ts";
+import { orchestratorText } from "../host/ask.ts";
+import { loadState, readIntact, readJson, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { bootId, isAlive, type Owner } from "../io/lease.ts";
-import { FAUX_FLAGS, type Look, muxOf, type Orchestrator, runOrchestrator, runStep, type Say, skip } from "./pi.ts";
-import { aDraft, makeStep, makeTmp, ownTmux, SPEC, type T, until, write } from "./repo.ts";
+import { type Look, type Orchestrator, runInline, runOrchestrator, runStep, type Say, skip } from "./pi.ts";
+import { aDraft, commit, makeRepo, makeStep, makeTmp, SPEC, type T, until, write } from "./repo.ts";
 import { aCheck } from "./sim.ts";
 
 const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish"];
@@ -44,14 +44,14 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 
 	it("a model that answers nothing still ends with a report", async (t) => {
 		const o = await runOrchestrator(t, { says: [] });
-		const { run, seen, owner, tab } = await o.until(({ run }) => run.ended !== null, "the end of the run");
+		const { run, seen, owner, pid } = await o.until(({ run }) => run.ended !== null, "the end of the run");
 		assert.equal(run.halt?.why, "setup");
 		assert.match(fs.readFileSync(o.dir.report, "utf8"), /^# demo: halted/);
 		assert.ok(seen.some((text) => text.startsWith("Reminder 2 of 2")), seen.join("\n\n"));
 
 		const now = o.look();
-		assert.ok(runs(now) && isAlive(tab!) && (await o.mux.alive(o.handle)));
-		assert.deepEqual([now.owner!.pid, now.owner!.session_id], [owner!.pid, tab!.session_id]);
+		assert.ok(runs(now) && pid !== null && isAlive({ pid, boot_id: bootId() }) && (await o.mux.alive(o.handle)));
+		assert.deepEqual([now.owner!.pid, now.owner!.session_id], [owner!.pid, o.session_id]);
 		assert.equal(now.seen.length, 6); // three times each of the two questions, and no turn for the report
 	});
 
@@ -96,7 +96,7 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 	});
 
 	it("plans and changes together, or none of them, are a refused answer", async (t) => {
-		const plan = { slug: "a", scope: "all", depends_on: [], paths: [], stop_point: null };
+		const plan = { slug: "a", scope: "all", depends_on: [], paths: ["."], stop_point: null };
 		const o = await runOrchestrator(t, {
 			says: [setup(), [["run_plans", { plans: [plan], changes: [{ n: 1, carry: [] }], choices: [] }]], [["run_plans", { choices: [] }]], HANG],
 		});
@@ -106,7 +106,7 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 	});
 
 	it("an empty list next to the plans or the changes counts as left out", async (t) => {
-		const plan = { slug: "No branch", scope: "all", depends_on: [], paths: [], stop_point: null };
+		const plan = { slug: "No branch", scope: "all", depends_on: [], paths: ["."], stop_point: null };
 		const both = (plans: unknown[], changes: unknown[]): Say => [["run_plans", { plans, changes, choices: [] }]];
 		const o = await runOrchestrator(t, { says: [setup(), both([plan], []), both([], [{ n: 1, carry: ["x"] }]), both([], []), HANG] });
 		const { seen } = await o.until(({ seen }) => seen.length === 5, "the three answers");
@@ -134,31 +134,19 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.match(report, /\(de\)/);
 	});
 
-	it("a killed orchestrator comes back and goes on", async (t) => {
+	it("resuming a session re-attaches via ROLE_ENTRY without SPEC_RUNNER_ROLE", async (t) => {
 		const o = await runOrchestrator(t, { says: [setup(), HANG, HANG] });
 		const before = await o.until(({ seen }) => seen.some(isSplit), "the question about the split");
-		process.kill(before.owner!.pid, "SIGKILL");
-		const after = await o.until(({ seen }) => seen.filter(isSplit).length === 2, "the question once more");
+		await o.close();
+		assert.equal(o.look().owner, null);
+		assert.ok(before.pid !== null && !isAlive({ pid: before.pid, boot_id: bootId() }));
+		await o.reopen();
+		const after = await o.until(({ seen }) => seen.filter((s) => s.includes("Decision: split")).length === 2, "the question once more");
 		assert.ok(runs(after) && after.owner!.pid !== before.owner!.pid);
-		assert.deepEqual([after.owner!.session_id, after.tab!.pid], [before.owner!.session_id, before.tab!.pid]);
+		assert.equal(after.owner!.session_id, o.session_id);
 		assert.equal(count(after, "baseline_done"), 1);
-		assert.deepEqual([after.run.decision?.turn, after.run.decision?.missed], [true, 0]);
-	});
-
-	it("an orchestrator that a signal ends comes back too: that was not the owner", async (t) => {
-		const o = await runOrchestrator(t, { says: [HANG, HANG] });
-		const before = await o.until(({ seen }) => seen.length === 1, "the question about the setup");
-		process.kill(before.owner!.pid, "SIGTERM");
-		const after = await o.until(({ seen }) => seen.length === 2, "the question once more");
-		assert.ok(runs(after) && after.owner!.pid !== before.owner!.pid);
-		assert.deepEqual([after.owner!.session_id, after.tab!.pid], [before.owner!.session_id, before.tab!.pid]);
-	});
-
-	it("an owner who quits pi ends the loop", async (t) => {
-		const o = await runOrchestrator(t, { says: [], prepare: inBaseline });
-		const { tab } = await o.until(runs, "the lease");
-		await o.mux.send(o.handle, "/quit");
-		await o.until(() => !isAlive(tab!), "the end of the tab");
+		assert.ok(after.section?.includes(orchestratorText(after.run, o.dir)), after.section ?? "null");
+		assert.equal(after.run.decision?.turn, true);
 	});
 
 	it("a new session in the orchestrator's tab says that nobody drives the run, and an ended run says nothing", async (t) => {
@@ -177,24 +165,31 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.doesNotMatch(await ended.mux.tail(ended.handle), /Nobody drives/);
 	});
 
-	it("an error at the start ends pi, and the run goes on when the error has passed", async (t) => {
-		const o = await runOrchestrator(t, { says: [HANG, HANG] });
-		const { owner } = await o.until(({ seen }) => seen.length === 1, "the question about the setup");
-		process.kill(owner!.pid, "SIGKILL");
-		fs.rmSync(o.dir.owner);
-		fs.mkdirSync(o.dir.owner); // long before the next pi is there
-		await o.shows("This run cannot be driven now: EISDIR");
-		await o.shows("[pi ended with 1 and starts again in 0 s]");
-		fs.rmdirSync(o.dir.owner);
-		const now = await o.until(({ seen }) => seen.length === 2, "the question once more");
-		assert.ok(runs(now));
-		assert.equal(now.owner!.session_id, owner!.session_id);
+	it("an error at attach notifies a warning and keeps Pi open without exiting", async (t) => {
+		const o = await runOrchestrator(t, {
+			says: ["hello"],
+			prepare: (_run, dir) => fs.mkdirSync(dir.owner, { recursive: true }),
+		});
+		await o.shows("EISDIR");
+		const pid = o.look().pid;
+		assert.ok(pid !== null && isAlive({ pid, boot_id: bootId() }));
+		await o.mux.send(o.handle, "Hi");
+		const after = await o.until(({ seen }) => seen.length === 1, "response after attach error");
+		assert.ok(after.tools.includes("start_run"));
+		assert.deepEqual(OWN.filter((name) => after.tools.includes(name)), []);
+		assert.ok(isAlive({ pid, boot_id: bootId() }));
 	});
 
-	it("an error after the lease is taken gives it back", async (t) => {
-		const o = await runOrchestrator(t, { says: [], env: { SPEC_RUNNER_FLAGS: "no json" } });
-		await o.shows("This run cannot be driven now: Unexpected token");
+	it("an error after the lease is taken gives it back and keeps Pi open without exiting", async (t) => {
+		const o = await runOrchestrator(t, { says: ["hello"], env: { SPEC_RUNNER_FLAGS: "no json" } });
+		await o.shows("Unexpected token");
 		await o.until(({ owner }) => owner === null, "the free lease");
+		const pid = o.look().pid;
+		assert.ok(pid !== null && isAlive({ pid, boot_id: bootId() }));
+		await o.mux.send(o.handle, "Hi");
+		const after = await o.until(({ seen }) => seen.length === 1, "response after post-lease error");
+		assert.ok(after.tools.includes("start_run"));
+		assert.deepEqual(OWN.filter((name) => after.tools.includes(name)), []);
 	});
 
 	/**
@@ -238,14 +233,13 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.equal(o.look().seen[0], "from an extension");
 	});
 
-	it("a pi whose turn does not end is ended, and the session goes on in a new one", async (t) => {
-		const o = await runOrchestrator(t, { says: [{ hang: "for ever" }, HANG], env: { FAUX_SPEED: "150" } });
+	it("a stuck aborted turn notifies the owner and marks the turn ended without exiting Pi", async (t) => {
+		const o = await runOrchestrator(t, { says: [{ hang: "for ever" }], env: { FAUX_SPEED: "150" } });
 		const before = await o.until(({ seen }) => seen.length === 1, "the question about the setup");
-		const after = await o.until(({ seen }) => seen.length === 2, "the question once more");
-		assert.ok(runs(after) && after.owner!.pid !== before.owner!.pid && !runs(before));
-		assert.equal(after.owner!.session_id, before.owner!.session_id);
-		assert.match(after.seen[1], /^Reminder 1 of 2/);
-		assert.deepEqual(after.events.flatMap((e) => (e.type === "turn_ended" ? [e.ending] : [])), ["other"]);
+		await o.until(({ events }) => events.some((e) => e.type === "turn_ended" && e.ending === "other"), "turn_ended other");
+		await o.shows("aborted turn is stuck");
+		const after = o.look();
+		assert.ok(runs(after) && after.owner!.pid === before.owner!.pid);
 	});
 
 	it("a message of the owner reaches the notes, and the turn that he joins is not a missed one", async (t) => {
@@ -272,11 +266,11 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.equal(seen[0], "How did it go?");
 		assert.ok(seen[1].includes(`The run ended at ${ended}. Its report: \`${o.dir.report}\``), seen[1]);
 		assert.deepEqual(OWN.filter((name) => !tools.includes(name)), []);
-		assert.ok(!tools.includes("start_run"));
+		assert.ok(tools.includes("start_run"));
 		assert.deepEqual(events, []);
 		assert.equal(owner!.pid, before.owner!.pid);
 		assert.notEqual(owner!.beat, before.owner!.beat); // released, and taken again
-		await closeStep(o.dir.orchestrator, o.mux);
+		await o.close();
 		assert.equal(o.look().owner, null);
 	});
 
@@ -290,7 +284,7 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		};`);
 		const feedback = (scope: string): Say => [["run_feedback", { scope, paths: [], choices: [] }]];
 		const merge: Say = [["run_integrate", {}]];
-		const plan = newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null });
+		const plan = newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: ["."], stop_point: null });
 		const o = await runOrchestrator(t, {
 			says: ["hello", merge, "a", feedback("red"), "b", feedback("blue"), "c", HANG],
 			prepare: (run) => void Object.assign(run, { plans: [{ ...plan, status: "merged" }], head: "c1", opening: { text: "Done." }, ended: "2026-01-02T00:00:00Z" }),
@@ -343,7 +337,7 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 				},
 			});
 		};`);
-		const plan = newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: [], stop_point: null });
+		const plan = newPlan(1, "split", { slug: "a", scope: "a", depends_on: [], paths: ["."], stop_point: null });
 		const o = await runOrchestrator(t, {
 			says: [[["run_integrate", {}]], "a", [["run_feedback", { scope: "blue", paths: [], choices: [] }]], "b", HANG],
 			prepare: (run) => void Object.assign(run, { plans: [{ ...plan, status: "merged" }], head: "c1", opening: { text: "Done." }, ended: "2026-01-02T00:00:00Z" }),
@@ -357,7 +351,6 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.equal(refused.seen[0], "merge it");
 		assert.match(refused.seen[1], /^Only a message that the owner types in this tab can start this\./);
 		await o.shows("a turn is over");
-
 		await o.mux.send(o.handle, "/arm");
 		await o.shows("it is armed");
 		await o.mux.send(o.handle, "Make it blue");
@@ -379,7 +372,7 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		const { seen, run } = await o.until(({ seen }) => seen.length === 3, "the refused note");
 		assert.match(seen[2], /^This is not recorded/);
 		assert.deepEqual(run.notes, []);
-		await closeStep(o.dir.orchestrator, o.mux);
+		await o.close();
 		assert.deepEqual(readJson(o.dir.owner), taker);
 	});
 
@@ -393,12 +386,13 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual([count(now, "baseline_done"), count(now, "asked_model")], [1, 1]);
 	});
 
-	it("a second session of an orchestrator gets no tools while the first one runs", async (t) => {
+	it("a second session of an orchestrator gets no orchestrator tools while the first one runs", async (t) => {
 		const s = makeStep(t, "execute");
 		const other = ofThisTest();
 		writeJson(s.dir.owner, other);
 		const ran = await runStep(t, s, ["x"], { role: { role: "orchestrator", run: s.dir.root }, until: (now) => now.seen.length === 1 });
-		assert.deepEqual([...OWN, "start_run"].filter((name) => ran.tools.includes(name)), []);
+		assert.deepEqual(OWN.filter((name) => ran.tools.includes(name)), []);
+		assert.ok(ran.tools.includes("start_run"));
 		assert.deepEqual(readJson(s.dir.owner), other);
 	});
 
@@ -407,6 +401,7 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		const run = path.join(path.dirname(s.dir.root), "gone");
 		const ran = await runStep(t, s, ["x"], { role: { role: "orchestrator", run }, until: (now) => now.seen.length === 1 });
 		assert.deepEqual([ran.exit, OWN.filter((name) => ran.tools.includes(name)), fs.existsSync(run)], [null, [], false]);
+		assert.ok(ran.tools.includes("start_run"));
 	});
 
 	it("an ordinary session gets start_run and nothing else of ours; a step does not get it", async (t) => {
@@ -429,36 +424,92 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.match(ran.seen[1], /is of another spec, \/of\/another\.md/);
 	});
 
-	it("start_run opens a tab whose orchestrator drives the run, with the caller's model and our variables", async (t) => {
-		const s = makeStep(t, "execute");
-		const home = path.join(path.dirname(s.dir.root), "home");
-		const dir = runDir(runRoot(home, s.repo, "my-feature"));
-		const answers = path.join(home, "answers.json");
-		// A new tab gets only what the run carries: this file gives the scripted model its answers.
-		const env = `process.env.FAUX_ANSWERS = ${JSON.stringify(answers)};\nexport default () => {};\n`;
-		write(home, { "answers.json": JSON.stringify([HANG]), "env.ts": env });
-		write(s.repo, { "docs/my-feature.md": SPEC });
-		const flags = ["-e", path.join(home, "env.ts"), ...FAUX_FLAGS];
-		const tmux = ownTmux(t);
-		const hand = { spec: "docs/my-feature.md", references: [], notes: ["use SQLite"], language: "German" };
-		try {
-			const ran = await runStep(t, s, [[["start_run", hand]], "started"], {
-				role: null, tmux, until: (now) => now.seen.length === 2,
-				env: { SPEC_RUNNER_HOME: home, SPEC_RUNNER_FLAGS: JSON.stringify(flags) },
-			});
-			assert.match(ran.seen[1], /^Run `my-feature` has started\./);
-			await until(() => fs.existsSync(`${answers}.seen`), "the question about the setup", 60_000);
-			assert.match(JSON.parse(fs.readFileSync(`${answers}.seen`, "utf8").split("\n")[0]), /^Decision: setup/);
-			const run = readJson<Look["run"]>(dir.state)!;
-			assert.deepEqual([run.model, run.thinking, run.trust, run.mux, run.notes], ["faux/m", "off", true, "tmux", ["use SQLite"]]);
-			assert.ok(run.owner_session?.endsWith(".jsonl"), `${run.owner_session}`);
-			assert.ok(isAlive(readJson<Owner>(dir.owner)!) && isAlive(readJson<StepProcess>(dir.orchestrator.process)!));
-			const launch = fs.readFileSync(dir.orchestrator.launch, "utf8");
-			for (const name of ["SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS", "PI_CODING_AGENT_DIR"])
-				assert.match(launch, new RegExp(`^export ${name}=`, "m"));
-			assert.doesNotMatch(launch, /^export PI_(HIDE|PROGRAM)_STATUS/m);
-		} finally {
-			await closeStep(dir.orchestrator, muxOf(tmux));
-		}
+	it("inline start_run attaches in the same session, injects spec-runner section, drives decisions to report, and supports post-report interaction", async (t) => {
+		const repo = makeRepo(t);
+		commit(repo, { "docs/my-feature.md": SPEC }, "spec");
+		const hand = { spec: "docs/my-feature.md", references: [], notes: ["use SQLite"], language: "English" };
+		const missingSkill = [{ name: "look", source: "AGENTS.md", prompt: "/skill:no-such-skill" }];
+		const p = await runInline(t, {
+			cwd: repo,
+			says: [
+				[["start_run", hand]],
+				"started",
+				setup({ checks: missingSkill }),
+				[["run_finish", { opening: "Halted cleanly." }]],
+				[["run_status", {}]],
+				"done",
+			],
+		});
+		const dir = runDir(runRoot(p.agent_dir, repo, "my-feature"));
+		await p.shows("faux.ts, run");
+		await p.mux.send(p.handle, "start it");
+
+		// Wait until setup decision arrives in the same session and verify section + tools + contract.
+		const atFinish = await p.until(({ seen }) => seen.some((s) => s.startsWith("Decision: finish")), "finish decision");
+		assert.match(atFinish.seen[1], /^Run `my-feature` has started in this session\./);
+		assert.match(atFinish.seen[2], /^Decision: setup/);
+		const run = loadState(dir)!;
+		assert.ok(atFinish.section?.includes(orchestratorText(run, dir)), atFinish.section ?? "null");
+		assert.equal(fs.readFileSync(dir.orchestrator.contract, "utf8"), orchestratorText(run, dir));
+		assert.deepEqual(OWN.filter((name) => !atFinish.tools.includes(name)), []);
+		assert.ok(atFinish.tools.includes("start_run"));
+		assert.deepEqual([run.model, run.thinking, run.trust, run.mux, run.notes], ["faux/m", "off", true, "tmux", ["use SQLite"]]);
+		assert.ok(run.owner_session?.endsWith(".jsonl"), `${run.owner_session}`);
+
+		// Wait for run_finish to end the run and write the report.
+		await until(() => Boolean(loadState(dir)?.ended), "run ended", 60_000);
+		assert.ok(fs.existsSync(dir.report));
+		assert.match(fs.readFileSync(dir.report, "utf8"), /Halted cleanly\./);
+
+		// Post-report interaction in the same session.
+		await p.mux.send(p.handle, "status please");
+		const afterStatus = await p.until(({ seen }) => seen.length >= 6, "post-report status");
+		assert.equal(afterStatus.seen[4], "status please");
+		assert.ok(afterStatus.seen[5].includes(dir.report), afterStatus.seen[5]);
+	});
+
+	it("inline orchestrator refuses a second active run, returns status on re-call, and switches cleanly to a second run after the first ends", async (t) => {
+		const repo = makeRepo(t);
+		commit(repo, { "docs/first.md": SPEC, "docs/second.md": "# Second\n\nBuild two.\n" }, "specs");
+		const hand = (spec: string) => ({ spec, references: [], notes: [], language: "English" });
+		const missingSkill = [{ name: "look", source: "AGENTS.md", prompt: "/skill:no-such-skill" }];
+		const p = await runInline(t, {
+			cwd: repo,
+			says: [
+				[["start_run", hand("docs/first.md")]],
+				"started first",
+				[["start_run", hand("docs/second.md")]],
+				[["start_run", hand("docs/first.md")]],
+				setup({ checks: missingSkill }),
+				[["run_finish", { opening: "First done." }]],
+				[["start_run", hand("docs/second.md")]],
+				"started second",
+				HANG,
+			],
+		});
+		const dir1 = runDir(runRoot(p.agent_dir, repo, "first"));
+		const dir2 = runDir(runRoot(p.agent_dir, repo, "second"));
+		await p.shows("faux.ts, run");
+		await p.mux.send(p.handle, "start first");
+
+		// Wait for first run to finish after refusing second and returning status on re-call.
+		await until(() => Boolean(loadState(dir1)?.ended), "first run ended", 60_000);
+		const afterFirst = p.heard();
+		assert.match(afterFirst.seen[3], /already driving active run `first`/);
+		assert.match(afterFirst.seen[4], /Open decision: setup/);
+
+		// Start second run in the same session.
+		const piPid = p.pid();
+		assert.ok(piPid !== null);
+		await p.mux.send(p.handle, "start second");
+		const afterSecond = await p.until(
+			({ seen }) => seen.filter((s) => s.startsWith("Decision: setup")).length === 2,
+			"setup decision for second run",
+		);
+		assert.equal(fs.existsSync(dir1.owner), false);
+		assert.equal(readIntact<Owner>(dir2.owner)?.pid, piPid);
+		assert.equal(afterSecond.seen.filter((s) => s.startsWith("Decision: setup")).length, 2);
+		assert.ok(afterSecond.section?.includes("`second`"), afterSecond.section ?? "null");
+		assert.ok(!afterSecond.section?.includes("`first`"), afterSecond.section ?? "null");
 	});
 });

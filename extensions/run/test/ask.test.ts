@@ -668,6 +668,28 @@ test("the orchestrator's instructions list the notes and point to the owner's co
 	assert.ok(alone.endsWith(`**Owner's notes.** None.\n\n${conversation}\n`), alone);
 });
 
+test("the orchestrator's instructions distinguish autonomous decisions from direct owner requests", () => {
+	const text = orchestratorText(new Host({ plans: [draft("a")] }).state, dir);
+	assert.doesNotMatch(text, /\*\*Boundaries\.\*\* Read only\./);
+	for (const part of [
+		"During an unattended run",
+		"setup",
+		"step sessions",
+		"running step's tab",
+		"When the owner asks you directly",
+		"not read-only",
+		"rebasing",
+		"worktrees",
+		"`run_status`",
+		"Do not reject owner requests",
+	]) {
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	}
+	const prohibited = /Never call one of these on your own:[\s\S]*?(?=\nOne message is one order\.)/.exec(text)?.[0] ?? "";
+	assert.ok(prohibited.includes("`run_rule`") && prohibited.includes("`run_feedback`") && prohibited.includes("`run_integrate`"));
+	assert.equal(prohibited.includes("`run_status`"), false, `run_status must not be under "Never call one of these on your own":\n${prohibited}`);
+});
+
 test("orderedText, statusText, mergeLine, compareFacts, and answerFacts name the delivery's target branch", () => {
 	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
 	h.finish();

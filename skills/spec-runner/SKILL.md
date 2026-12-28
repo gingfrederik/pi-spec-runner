@@ -5,9 +5,10 @@ description: "Use when the user gives an approved spec and wants it built end to
 
 # Spec runner
 
-You hand one approved spec over to an unattended run. Code drives it from a tab of its own, with an
-empty context: it knows the spec and what you pass on now, not this conversation. Ask the owner
-nothing. Do not split, build or review anything yourself.
+You hand one approved spec over to an unattended run. `start_run` drives the orchestrator **inline
+in this session**, while each plan step runs as its own quiet Pi session in tmux or Rex with an
+empty context: step sessions know only the spec and what you pass on now, not this conversation. Ask
+the owner nothing. Do not split, build or review anything yourself.
 
 1. Collect, from this conversation and the spec:
    - `spec`: the path that was given.
@@ -17,9 +18,16 @@ nothing. Do not split, build or review anything yourself.
    - `notes`: every decision made in this conversation that the spec does not contain, one per entry,
      so that someone who was not here understands it. `[]` when there is none.
    - `language`: the language the owner writes in.
-2. Call `start_run` with them. When a run for this spec exists, it shows or reopens that one.
-3. Print what it returns, so the owner sees what was passed on and where the run is. Then you are
-   done: the run reports in its own tab. What comes after the report, also "merge it", the owner types there.
+   - `base_branch` (optional): pass only if the owner explicitly asked to branch from a specific
+     local branch; otherwise omit it so `start_run` defaults to the currently checked-out branch
+     (falling back to `main`/`master` only on detached HEAD).
+2. Call `start_run` with them. When a run for this spec already exists and is not driven elsewhere,
+   it attaches it to this session (or reports its current status if already attached here).
+3. Print what it returns so the owner sees what was passed on, then end your turn. Once your turn
+   ends, the engine sends the first decision (`setup`) right here in this session, runs step
+   sessions in tmux or Rex tabs, and posts the report here. After the report, the owner can type
+   follow-up orders (`run_rule`, `run_feedback`, `run_integrate` with optional `target_branch`) or
+   direct requests here, or start another run.
 
 If `start_run` refuses, tell the owner its reason and stop. If there is no such tool, say: "Enable the
 `run` extension of the pi-spec-runner package. It needs Pi 1.11.0 or later."

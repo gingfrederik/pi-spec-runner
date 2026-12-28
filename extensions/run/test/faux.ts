@@ -19,6 +19,13 @@ export default function (pi: ExtensionAPI) {
 	const says: Say[] = JSON.parse(fs.readFileSync(file, "utf8")).slice(before); // the session was opened again
 	const answer = async ({ messages }: TranscriptContext, options?: StreamOptions) => {
 		const last = messages.findLast((m) => m.role !== "system");
+		let section: string | null = null;
+		for (const m of messages) {
+			if (m.role === "system" && m.sections && "spec-runner" in m.sections) {
+				section = m.sections["spec-runner"] ?? null;
+			}
+		}
+		fs.writeFileSync(`${file}.section`, JSON.stringify(section));
 		fs.writeFileSync(`${file}.tools`, JSON.stringify(pi.getAllTools().map((tool) => tool.name)));
 		fs.appendFileSync(`${file}.seen`, `${JSON.stringify(last ? contentText(last.content) : "")}\n`);
 		const say = says.shift() ?? "nothing left";

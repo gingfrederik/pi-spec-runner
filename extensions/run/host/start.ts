@@ -1,17 +1,13 @@
-/** What `start_run` does: prepares a run's directory and opens its orchestrator's tab, or shows the run that exists. */
-import { execFileSync } from "node:child_process";
+/** What `start_run` does: prepares a run's directory for inline attachment, or validates an existing run to attach. */
 import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
 import { newRun, type RunState } from "../core/state.ts";
-import { loadState, readIntact, type RunDir, runDir, runRoot, runsRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
+import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
 import { branchRef, currentBranch, git, mainBranch, openIntegration } from "../io/git.ts";
-import { shellOf } from "../io/launch.ts";
 import { holds, type Owner } from "../io/lease.ts";
-import { type Multiplexer, type Mux, tmuxTarget } from "../io/mux.ts";
-import { openOrchestrator, REX_TAB } from "../io/orchestrator.ts";
-import { roleEnv } from "../role.ts";
-import { orchestratorText } from "./ask.ts";
+import { type Mux, tmuxTarget } from "../io/mux.ts";
+import { statusText } from "./ask.ts";
 import { bullets } from "./prompts.ts";
 
 /** What the owner's session gathered from its conversation. */
@@ -20,13 +16,20 @@ export type HandOver = {
 };
 /** The session that calls `start_run`. */
 export type Caller = {
-	cwd: string; agent_dir: string; mux: Multiplexer; kind: Mux;
+	cwd: string; agent_dir: string; kind: Mux;
 	model: string; thinking: string; trust: boolean; session_file: string | null;
-	env: Record<string, string>; flags: string[];
+	attached?: { root: string; run: RunState } | null;
+};
+/** Prepared run and operator summary returned by `startRun`. */
+export type StartResult = {
+	dir: RunDir;
+	run: RunState;
+	text: string;
+	action: "attach" | "already_attached";
 };
 
-/** Returns the text for the owner. Throws, with what to do, when no run can start. */
-export async function startRun(hand: HandOver, caller: Caller): Promise<string> {
+/** Prepares or validates a run for inline attachment. Throws, with what to do, when no run can start. */
+export async function startRun(hand: HandOver, caller: Caller): Promise<StartResult> {
 	const cwd = fs.realpathSync.native(caller.cwd);
 	const main = mainCheckout(cwd);
 	const slug = slugOf(hand.spec);
@@ -36,9 +39,41 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 	const spec = inMain(found, main);
 
 	const dir = runDir(runRoot(caller.agent_dir, main, slug));
-	refuseOwnTab(dir, slug);
 	const existing = loadState(dir);
-	if (existing) return showRun(existing, spec, hand, dir, caller);
+	const known = existing ?? (caller.attached?.root === dir.root ? caller.attached.run : null);
+	if (known && known.spec !== spec) {
+		throw new Error(`The run ${known.slug} is of another spec, ${known.spec}. Rename this one, so that the two have different names.`);
+	}
+
+	if (caller.attached && caller.attached.root === dir.root) {
+		if (!caller.attached.run.ended) {
+			return {
+				dir,
+				run: caller.attached.run,
+				text: statusText(caller.attached.run, new Date().toISOString(), dir),
+				action: "already_attached",
+			};
+		}
+		return {
+			dir,
+			run: caller.attached.run,
+			text: showRunText(caller.attached.run, hand, dir, true),
+			action: "already_attached",
+		};
+	}
+	if (caller.attached && !caller.attached.run.ended) {
+		throw new Error(
+			`This session is already driving active run \`${caller.attached.run.slug}\`. Wait for it to end, or start \`${slug}\` in another tab.`,
+		);
+	}
+
+	if (existing) {
+		const driver = readIntact<Owner>(dir.owner);
+		if (driver && holds(driver)) {
+			throw new Error(`Process ${driver.pid} drives run \`${existing.slug}\` now. Use its tab.`);
+		}
+		return { dir, run: existing, text: showRunText(existing, hand, dir, false), action: "attach" };
+	}
 
 	refuseOldRun(main, slug, spec);
 	const references = hand.references.map(({ path: given, about }) => {
@@ -63,18 +98,15 @@ export async function startRun(hand: HandOver, caller: Caller): Promise<string> 
 	});
 	const taken = takenOver(run); // before run.json: with it, a second call only shows the run
 	saveState(dir, run);
-	await openTab(run, dir, caller).catch((e: Error) => {
-		const failed = `The run ${slug} is prepared, but its tab did not open: ${e.message}\nCall start_run again to open it.`;
-		throw new Error([failed, ...taken].join("\n"));
-	});
-	return [
-		`Run \`${slug}\` has started.`,
-		...whereIs(run, dir, caller.agent_dir),
+	const text = [
+		`Run \`${slug}\` has started in this session.`,
+		...whereIs(run, dir),
 		...taken,
 		"",
 		"Handed over:",
 		...handedOver(run, references),
 	].join("\n");
+	return { dir, run, text, action: "attach" };
 }
 
 function mainCheckout(cwd: string): string {
@@ -104,32 +136,6 @@ function inMain(file: string, main: string): string {
 	const named = path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
 	const linked = listWorktrees(main).find((wt) => wt.path !== main && named.startsWith(wt.path + path.sep));
 	return linked ? path.join(main, path.relative(linked.path, named)) : named;
-}
-
-/** Opening the tab closes the old one of a run that nobody drives, and with it a caller that runs in there. */
-function refuseOwnTab(dir: RunDir, slug: string): void {
-	const driver = readIntact<Owner>(dir.owner);
-	const tab = shellOf(dir.orchestrator);
-	if ((driver && holds(driver)) || !tab || !runsUnder(tab.pid)) return;
-	throw new Error(
-		`This session runs in the orchestrator's tab of run ${slug}, which nobody drives now: opening it again would close ` +
-			"this tab. Quit Pi here, or call start_run from a session in another tab.",
-	);
-}
-
-/** This process is a child, or a later descendant, of `ancestor`. */
-function runsUnder(ancestor: number): boolean {
-	for (let pid = process.pid; pid > 1; pid = parentOf(pid)) if (pid === ancestor) return true;
-	return false;
-}
-
-/** 0 when it cannot be found out. */
-function parentOf(pid: number): number {
-	try {
-		return Number(execFileSync("ps", ["-o", "ppid=", "-p", `${pid}`], { stdio: "pipe" }).toString());
-	} catch {
-		return 0;
-	}
 }
 
 /** A run of the old version keeps its run.json in its integration worktree. */
@@ -204,21 +210,15 @@ function copyReferences(dir: RunDir, references: HandOver["references"]): HandOv
 	});
 }
 
-async function openTab(run: RunState, dir: RunDir, caller: Caller) {
-	const env = { ...caller.env, ...roleEnv({ role: "orchestrator", run: dir.root }) };
-	return openOrchestrator(run, dir, { contract: orchestratorText(run, dir), env, flags: caller.flags }, caller.mux);
-}
-
 /** A run that exists keeps what it started with: nothing of this call's hand-over is taken. */
-async function showRun(run: RunState, spec: string, hand: HandOver, dir: RunDir, caller: Caller): Promise<string> {
-	if (run.spec !== spec) {
-		throw new Error(`The run ${run.slug} is of another spec, ${run.spec}. Rename this one, so that the two have different names.`);
-	}
-	const { how } = await openTab(run, dir, caller);
+function showRunText(run: RunState, hand: HandOver, dir: RunDir, alreadyAttached: boolean): string {
 	const requested = hand.base_branch?.trim() || "";
+	const lead = alreadyAttached
+		? `The run \`${run.slug}\` is already attached to this session.`
+		: `The run \`${run.slug}\` exists and is now attached to this session.`;
 	return [
-		`The run \`${run.slug}\` exists; its tab was ${how === "shown" ? "shown" : "reopened"}.`,
-		...whereIs(run, dir, caller.agent_dir),
+		lead,
+		...whereIs(run, dir),
 		...(run.ended ? [`It has ended. Its report: ${dir.report}`] : []),
 		...(hand.notes.length || hand.references.length ? ["The notes and references of this call were not taken."] : []),
 		...(requested && requested !== run.main_branch
@@ -227,13 +227,9 @@ async function showRun(run: RunState, spec: string, hand: HandOver, dir: RunDir,
 	].join("\n");
 }
 
-function whereIs({ mux, slug }: RunState, dir: RunDir, agent_dir: string): string[] {
-	const tab = mux === "tmux" ? `\`tmux attach -t '${tmuxTarget(slug)}'\`` : `Rex session \`${slug}\`, tab \`orchestrator\``;
-	const where = [`Watch it: ${tab}`, `Run directory: ${dir.root}`];
-	if (mux === "tmux") return where;
-	// The rule is the owner's to write, and its two paths differ from computer to computer. Nobody checks that it is there.
-	const rule = `your Rex configuration trusts \`${REX_TAB}\` for paths under \`${runsRoot(agent_dir)}\``;
-	return [...where, `Rex restarts: the run goes on by itself when ${rule}. The rule is in the README, under "Rex restarts".`];
+function whereIs({ mux, slug }: RunState, dir: RunDir): string[] {
+	const steps = mux === "tmux" ? `\`tmux attach -t '${tmuxTarget(slug)}'\`` : `Rex session \`${slug}\``;
+	return [`Steps: ${steps}`, `Run directory: ${dir.root}`];
 }
 
 /** The run's branch was there before the run, with commits that the main branch does not have: a merge of the run brings them along. */
