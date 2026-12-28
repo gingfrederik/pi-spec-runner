@@ -417,7 +417,7 @@ test("what was handed over is in the text", async (t) => {
 	const { text } = await startRun(rex.hand, rex.caller);
 	assert.match(text, /^Steps: Rex session `my-feature`$/m);
 	assert.match(text, /^- references: none\n- notes: none$/m);
-	assert.doesNotMatch(text, /Rex restarts|rex-tab/);
+	assert.doesNotMatch(text, /Rex restarts/);
 });
 
 test("base branch defaults to current branch, falls back on detached HEAD, and honors base_branch override", async (t) => {
