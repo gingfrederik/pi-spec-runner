@@ -802,3 +802,25 @@ test("a brief sleep preserves prior awake quiet time instead of resetting it to 
 	await s.minutes(1);
 	await until(() => s.step("p1-plan")!.reopened === 1, "reopened after 30 awake minutes");
 });
+
+test("a restarted RunHost does not count pre-startup downtime against running steps", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the window");
+	await s.host.stop();
+	// 40 minutes pass with no host watching (or computer asleep)
+	s.clock.ahead += 40 * MIN;
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false },
+		show() {}, tick_ms: TICK, now: () => (s.clock.asked++, Date.now() + s.clock.ahead),
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await ticks(5);
+	assert.equal(stepOf(next.state, "p1-plan")!.step.reopened, 0);
+	await s.minutes(29);
+	assert.equal(stepOf(next.state, "p1-plan")!.step.reopened, 0);
+	await s.minutes(1);
+	await until(() => stepOf(next.state, "p1-plan")!.step.reopened === 1, "reopened after 30 awake minutes post-restart");
+});

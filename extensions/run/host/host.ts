@@ -114,8 +114,9 @@ export class RunHost {
 		this.now = options.now ?? Date.now;
 		this.tick_ms = options.tick_ms ?? 30_000;
 		this.inherited = new Set(state.doing.map(({ work }) => workKey(work)));
-		this.sleeps = [];
-		this.ticked = this.ran_at = this.quiet_from = this.now();
+		const started = this.now();
+		this.sleeps = [{ from: 0, to: started }];
+		this.ticked = this.ran_at = this.quiet_from = started;
 	}
 
 	start(): void {
@@ -128,8 +129,9 @@ export class RunHost {
 	/** Looks at every tick, and when a step writes something, until the run ends. */
 	private drive(): void {
 		this.rest(); // the end of the run may not have done it yet
-		this.sleeps = [];
-		this.ticked = this.ran_at = this.quiet_from = this.now();
+		const started = this.now();
+		this.sleeps = [{ from: 0, to: started }];
+		this.ticked = this.ran_at = this.quiet_from = started;
 		this.timer = setInterval(() => {
 			this.clock();
 			this.wake();
