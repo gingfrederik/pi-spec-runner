@@ -30,7 +30,7 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 	const host = new RunHost({
 		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model: { ask() {}, abort() {}, busy: () => false },
 		show: (text) => shown.push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
-		recorded: (event) => recorded.push(event), other_run_active: async () => false, ...options,
+		recorded: (event) => recorded.push(event), ...options,
 	});
 	atEnd(t, () => host.stop());
 	const file = (step: string, name: "process" | "state" | "report") => s.dir.step(step)[name];
@@ -98,20 +98,6 @@ test("a fix gets the findings in a file, and a sync is told what merged", async 
 	const launch = fs.readFileSync(s.dir.step("p2-sync").launch, "utf8");
 	assert.match(launch, /these plans merged:\n- plan 1 `a`: did p1-execute/);
 	assert.match(launch, /export SIM='yes'\n[\s\S]*'--sim'/);
-});
-
-test("a second plan waits when nobody can say whether another run is active", async (t) => {
-	let asked = 0;
-	const other_run_active = async () => {
-		asked++;
-		throw new Error("no pgrep");
-	};
-	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
-	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, { other_run_active });
-	s.sim.play = () => "silent";
-	s.host.start();
-	await until(() => !!s.step("p1-plan")?.handle && asked > 5, "a look at the other runs");
-	assert.deepEqual([s.sim.opened, s.host.state.plans[1].status], [["p1-plan"], "pending"]);
 });
 
 test("a question reaches the state, and its answer reaches the file with its other fields", async (t) => {
@@ -480,15 +466,13 @@ test("an answer reaches its step also when the question's file is no JSON any mo
 
 test("a wake that came while a look failed is not lost", { skip }, async (t) => {
 	let looks = 0;
-	const plans = [newPlan(1, "split", draft("a", { paths: ["a"] })), newPlan(2, "split", draft("b", { paths: ["b"] }))];
-	const s = setUp(t, { plans, setup: { ...withChecks(), lane_env: [{}, {}] } }, {
+	const s = setUp(t, {}, {
 		tick_ms: HOUR,
-		other_run_active: async () => {
-			if (!fs.existsSync(s.dir.question("p1-plan-q1"))) return true;
+		draft: () => {
+			if (!fs.existsSync(s.dir.question("p1-plan-q1"))) return "";
 			if (looks++) fs.chmodSync(s.dir.questions, 0o700);
 			else s.host.wake();
-			await ticks(3);
-			return true;
+			return "";
 		},
 	});
 	s.sim.play = () => "silent";

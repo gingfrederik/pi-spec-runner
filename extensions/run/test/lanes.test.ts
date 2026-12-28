@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { nextPlan } from "../core/lanes.ts";
-import { newRun, type Plan, type RunState } from "../core/state.ts";
+import { allowsParallel, maxLanes, newRun, type Plan, type RunState } from "../core/state.ts";
 
 const info = {
 	slug: "demo", spec: "/r/spec.md", references: [], notes: [], language: "en", owner_session: null, trust: true,
@@ -14,7 +14,7 @@ const plan = (n: number, status: string, depends_on: number[], paths: string[]) 
 	({ n, status, depends_on, paths, stop_point: null, lane: null }) as unknown as Plan;
 const start = (p: Plan, lane = 0) => Object.assign(p, { status: "running", lane });
 
-const cases: [string, string, (p: Plans, s: RunState) => void, boolean?][] = [
+const cases: [string, string, (p: Plans, s: RunState) => void][] = [
 	["nothing running", "2 0", () => {}],
 	["second lane", "3 1", (p) => start(p[2])],
 	["lowest free lane", "3 0", (p) => start(p[2], 1)],
@@ -31,12 +31,16 @@ const cases: [string, string, (p: Plans, s: RunState) => void, boolean?][] = [
 	["a plan with a stop point is passed over", "5 1", (p) => { start(p[2]); p[3].stop_point = "stop"; }],
 	["a plan with a stop point runs alone", "", (p) => { start(p[2]).stop_point = "stop"; }],
 	["a plan with a stop point may start alone", "2 0", (p) => { p[2].stop_point = "stop"; }],
-	["one lane", "", (p, s) => { s.setup!.lane_env = [{}]; start(p[2]); }],
+	["one lane", "", (p, s) => { s.setup!.lane_env = [{}]; s.setup!.max_lanes = 1; start(p[2]); }],
 	["all merged", "", (p) => { for (const x of Object.values(p)) x.status = "merged"; }],
-	["another run is active", "", (p) => start(p[2]), true],
-	["another run, first lane", "2 0", () => {}, true],
+	["default unbounded opens lane 2", "5 2", (p, s) => { s.setup!.lane_env = [{}]; start(p[2], 0); start(p[3], 1); }],
+	["default unbounded reuses lowest free lane", "5 1", (p, s) => { s.setup!.lane_env = [{}]; start(p[2], 0); start(p[3], 2); }],
+	["max_lanes null is unbounded", "5 2", (p, s) => { s.setup!.lane_env = [{}]; s.setup!.max_lanes = null; start(p[2], 0); start(p[3], 1); }],
+	["max_lanes caps unbounded lane_env", "", (p, s) => { s.setup!.lane_env = [{}]; s.setup!.max_lanes = 2; start(p[2], 0); start(p[3], 1); }],
+	["lane_env length caps when > 1", "", (p, s) => { s.setup!.lane_env = [{ PORT: "1" }, { PORT: "2" }]; start(p[2], 0); start(p[3], 1); }],
+	["max_lanes caps below lane_env length", "", (p, s) => { s.setup!.lane_env = [{}, {}, {}]; s.setup!.max_lanes = 2; start(p[2], 0); start(p[3], 1); }],
 ];
-for (const [name, want, change, other] of cases)
+for (const [name, want, change] of cases)
 	test(`next plan: ${name}`, () => {
 		const s = newRun(info);
 		s.setup = { install_command: null, checks: [], env: {}, lane_env: [{}, {}], pi_flags: [] };
@@ -45,9 +49,26 @@ for (const [name, want, change, other] of cases)
 			plan(4, "pending", [2, 3], ["src"]), plan(5, "pending", [1], ["docs"]),
 		];
 		change(Object.fromEntries(s.plans.map((p) => [p.n, p])), s);
-		const got = nextPlan(s, other ?? false);
+		const got = nextPlan(s);
 		assert.equal(got ? `${got.plan} ${got.lane}` : "", want);
 	});
+
+test("maxLanes and allowsParallel compute lane limits", () => {
+	const base = { install_command: null, checks: [], env: {}, lane_env: [{}], pi_flags: [] };
+	assert.equal(maxLanes(null), 1);
+	assert.equal(maxLanes(base), null);
+	assert.equal(maxLanes({ ...base, max_lanes: null }), null);
+	assert.equal(maxLanes({ ...base, max_lanes: 1 }), 1);
+	assert.equal(maxLanes({ ...base, max_lanes: 3 }), 3);
+	assert.equal(maxLanes({ ...base, lane_env: [{ PORT: "1" }, { PORT: "2" }] }), 2);
+	assert.equal(maxLanes({ ...base, lane_env: [{}, {}, {}], max_lanes: 2 }), 2);
+	const s = newRun(info);
+	assert.equal(allowsParallel(s), false);
+	s.setup = base;
+	assert.equal(allowsParallel(s), true);
+	s.setup = { ...base, max_lanes: 1 };
+	assert.equal(allowsParallel(s), false);
+});
 
 test("a new run survives JSON and names its version", () => {
 	const s = newRun(info);

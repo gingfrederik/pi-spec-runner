@@ -7,7 +7,6 @@ export type At = number | "end" | "main";
 /** What the host looks up before it calls `decide`. */
 export type Facts = {
 	now: Time;
-	other_run_active: boolean;
 	behind: number[]; // running plans whose branch lacks the integration branch's head
 	stale: At[]; // running plans, and the end of the run, whose worktree is no longer what their last checks saw
 	turn_quiet_min: number | null; // minutes without an event in the running decision turn

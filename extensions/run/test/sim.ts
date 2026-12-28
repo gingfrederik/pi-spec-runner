@@ -261,7 +261,7 @@ export const aCheck = (x: Partial<CommandCheck> = {}): CommandCheck => ({
 
 export type Simulated = {
 	plans: PlanDraft[];
-	lanes?: 1 | 2;
+	lanes?: number | null;
 	checks?: Check[];
 	install?: string;
 	play?: Sim["play"];
@@ -284,7 +284,8 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	const model = new SimModel();
 	if (play) sim.play = play;
 	if (answer) model.answer = answer;
-	const setup = { install_command: install, checks, env: {}, lane_env: lanes === 2 ? [{}, {}] : [{}], pi_flags: [] };
+	const lane_env = typeof lanes === "number" && lanes > 1 ? Array.from({ length: lanes }, () => ({})) : [{}];
+	const setup = { install_command: install, checks, env: {}, lane_env, ...(lanes === 1 && { max_lanes: 1 }), pi_flags: [] };
 	model.usual = (d, state) =>
 		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d, state);
 
@@ -296,7 +297,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	sim.onOpen = (step) => void (step === stop_in && stop());
 	const drive = () => {
 		host = new RunHost({
-			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50, other_run_active: async () => false,
+			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50,
 			show(text) {
 				shown.push(text);
 				if (stop_in === "write_report" && text.startsWith("# demo: ")) stop();

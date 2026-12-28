@@ -50,9 +50,22 @@ export type Setup = {
 	install_command: string | null;
 	checks: Check[];
 	env: Record<string, string>; // for every session and check
-	lane_env: Record<string, string>[]; // added per lane; one object per lane, 1 or 2; the first is {}
+	lane_env: Record<string, string>[]; // added per lane; at least one object, default [{}]
+	max_lanes?: number | null; // null or omitted: unbounded when lane_env has 1 entry, else lane_env.length
 	pi_flags: string[]; // extra flags for every step session
 };
+
+/** Maximum concurrent lanes allowed by setup; null means unbounded. */
+export function maxLanes(setup: Setup | null): number | null {
+	if (!setup) return 1;
+	if (setup.max_lanes !== undefined && setup.max_lanes !== null) return setup.max_lanes;
+	return setup.lane_env.length > 1 ? setup.lane_env.length : null;
+}
+
+/** Whether more than one plan may run concurrently. */
+export function allowsParallel(state: RunState): boolean {
+	return maxLanes(state.setup) !== 1;
+}
 
 export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "check" | "audit";
 export type Filed = { text: string; category: string; blocking: boolean };

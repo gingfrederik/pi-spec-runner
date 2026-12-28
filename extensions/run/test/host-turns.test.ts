@@ -61,8 +61,7 @@ function setUp<M extends Model = NotingModel>(
 	const [shown, recorded]: [string[], RunEvent[]] = [[], []];
 	const host = new RunHost({
 		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model, show: (text) => shown.push(text), tick_ms: TICK,
-		now: () => Date.now() + clock.ahead, draft: () => (clock.looks++, draft()), recorded: (event) => recorded.push(event),
-		other_run_active: async () => false, ...options,
+		now: () => Date.now() + clock.ahead, draft: () => (clock.looks++, draft()), recorded: (event) => recorded.push(event), ...options,
 	});
 	const look = async () => {
 		const { looks } = clock;

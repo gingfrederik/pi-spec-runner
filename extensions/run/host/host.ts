@@ -22,7 +22,7 @@ import {
 import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
 import { closeStep, laneEnv, launchStep, pauseDir, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
-import { isAlive, otherRunActive } from "../io/lease.ts";
+import { isAlive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
 import { doWork, type RepoWork, type WithoutTime } from "../io/work.ts";
@@ -53,7 +53,6 @@ export type HostOptions = {
 	retry_ms?: number; // 10_000: between two tries to start a plan, or to merge into the main branch, after a crash
 	now?: () => number;
 	recorded?: (event: RunEvent) => void; // after an event is saved
-	other_run_active?: () => Promise<boolean>; // otherRunActive
 };
 type Unsent = WithoutTime<RunEvent>;
 
@@ -210,11 +209,10 @@ export class RunHost {
 		// After a restart this also picks up what the last host had begun.
 		for (const { work } of this.state.doing) if (!this.under_way.has(workKey(work))) this.carry(work);
 
-		const other_run_active = this.couldRunTwo() && (await this.otherRunActive());
 		this.lookAtTurn();
 		this.lookAtTip();
 		if (!this.flush()) return; // events can have come meanwhile
-		const facts = { ...this.turnFacts(), other_run_active, behind: behind(this.state), stale: stale(this.state) };
+		const facts = { ...this.turnFacts(), behind: behind(this.state), stale: stale(this.state) };
 		const action = decide(this.state, facts).find((a) => this.can(a)); // one, because it changes what is next
 		const before = this.state;
 		if (action) this.act(action);
@@ -225,21 +223,6 @@ export class RunHost {
 	private lookAtTip(): void {
 		const commit = tipCounts(this.state) ? movedTip(this.state) : null;
 		if (commit !== null) this.send({ type: "tip_moved", commit });
-	}
-
-	/** Only then it matters whether another run is active. */
-	private couldRunTwo(): boolean {
-		const { setup, plans } = this.state;
-		return (setup?.lane_env.length ?? 1) > 1 && ["running", "pending"].every((status) => plans.some((p) => p.status === status));
-	}
-
-	private async otherRunActive(): Promise<boolean> {
-		const { other_run_active, agent_dir } = this.options;
-		try {
-			return await (other_run_active ? other_run_active() : otherRunActive(agent_dir, this.dir.root));
-		} catch {
-			return true; // it cannot be found out
-		}
 	}
 
 	private can(action: Action): boolean {

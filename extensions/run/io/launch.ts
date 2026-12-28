@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultRun } from "../../worktree/fill.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
-import type { RunInfo, RunState, Setup } from "../core/state.ts";
+import { maxLanes, type RunInfo, type RunState, type Setup } from "../core/state.ts";
 import { readIntact, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
 import { isAlive, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
@@ -47,9 +47,12 @@ export function contractText(template: string, values: Record<string, string>, r
 
 /** The repo's variables for a session or a command in this lane. */
 export function laneEnv(setup: Setup | null, lane: number): Record<string, string> {
-	const own = (setup?.lane_env ?? [{}])[lane];
-	if (!own) throw new Error(`there is no lane ${lane}`);
-	return { ...setup?.env, ...own };
+	const cap = maxLanes(setup);
+	if (!Number.isInteger(lane) || lane < 0 || (cap !== null && lane >= cap)) throw new Error(`there is no lane ${lane}`);
+	const lanes = setup?.lane_env ?? [{}];
+	if (lane < lanes.length) return { ...setup?.env, ...lanes[lane] };
+	if (lanes.length === 1) return { ...setup?.env, ...lanes[0] };
+	throw new Error(`there is no lane ${lane}`);
 }
 
 export function exportLines(env: Record<string, string>): string {

@@ -712,3 +712,17 @@ test("choices.md holds every choice while report.md shows the curated key choice
 	assert.match(report, /- \*\*Use SQLite\*\*\n  - Reason: keeps it local\n  - Alternatives: Redis\n\nAll choices \(2\): `.*choices\.md`/);
 	assert.doesNotMatch(report, /renamed err/);
 });
+
+test("unbounded default runs three independent plans in parallel", async (t) => {
+	const { run, repo, events } = await simulate(t, {
+		lanes: null,
+		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"] })],
+		play: async (step, _, sim) => {
+			if (step === "p1-plan") await until(() => isOpen(sim, "p2-plan") && isOpen(sim, "p3-plan"), "all three lanes open", LONG_MS);
+			return {};
+		},
+	});
+	assert.deepEqual(run.plans.map((p) => p.lane), [0, 1, 2]);
+	assert.ok(launched(events, "p3-plan") < reported(events, "p1-plan"));
+	assert.deepEqual([outcome(run).result, branches(repo)], ["complete", ["demo", "main"]]);
+});

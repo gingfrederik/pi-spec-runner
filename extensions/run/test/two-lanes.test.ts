@@ -77,8 +77,15 @@ test("one lane syncs too when the integration branch moved", () => {
 	assert.deepEqual(h.report("p1-sync"), ["p1-review1"]);
 });
 
-test("another active run keeps the second lane empty", () => {
-	const h = three();
-	h.facts.other_run_active = true;
-	assert.equal(h.go().at(-1), "p1-plan");
+test("three independent plans run concurrently by default with unbounded lanes", () => {
+	const h = new Host({
+		lanes: null,
+		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"] })],
+	});
+	assert.deepEqual(h.go().slice(3), [
+		"start p1 lane 0", "verify p1 start", "p1-plan",
+		"start p2 lane 1", "verify p2 start", "p2-plan",
+		"start p3 lane 2", "verify p3 start", "p3-plan",
+	]);
+	assert.deepEqual(h.running(), ["p1-plan", "p2-plan", "p3-plan"]);
 });
