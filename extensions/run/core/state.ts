@@ -51,15 +51,20 @@ export type Setup = {
 	checks: Check[];
 	env: Record<string, string>; // for every session and check
 	lane_env: Record<string, string>[]; // added per lane; at least one object, default [{}]
-	max_lanes?: number | null; // null or omitted: unbounded when lane_env has 1 entry, else lane_env.length
+	max_lanes?: number | null; // null or omitted: unbounded when lane_env is [{}], else lane_env.length
 	pi_flags: string[]; // extra flags for every step session
 };
+
+/** Whether lane_env defines distinct per-lane resource slots rather than the empty default [{}]. */
+export function hasLaneSlots(lane_env: Setup["lane_env"]): boolean {
+	return lane_env.length > 1 || (lane_env.length === 1 && Object.keys(lane_env[0]).length > 0);
+}
 
 /** Maximum concurrent lanes allowed by setup; null means unbounded. */
 export function maxLanes(setup: Setup | null): number | null {
 	if (!setup) return 1;
 	if (setup.max_lanes !== undefined && setup.max_lanes !== null) return setup.max_lanes;
-	return setup.lane_env.length > 1 ? setup.lane_env.length : null;
+	return hasLaneSlots(setup.lane_env) ? setup.lane_env.length : null;
 }
 
 /** Whether more than one plan may run concurrently. */

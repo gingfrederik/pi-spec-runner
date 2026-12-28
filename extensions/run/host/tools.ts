@@ -276,7 +276,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 			lane_env: Type.Array(env("The variables of one lane."), { description: "One object per lane, at least one (use [{}] when lanes need no extra variables)." }),
 			max_lanes: Type.Optional(
 				Type.Union([Type.Number(), Type.Null()], {
-					description: "Optional cap on concurrent plans (positive integer), or null/omitted for unlimited (or lane_env.length when lane_env has more than one entry).",
+					description: "Optional cap on concurrent plans (positive integer), or null/omitted for unlimited (or lane_env.length when lane_env defines resource slots).",
 				}),
 			),
 			pi_flags: list("More flags for the `pi` of every step. Usually []."),

@@ -3,7 +3,7 @@ import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
 import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
-import { allowsParallel, type Plan, type RunState, type Setup } from "./state.ts";
+import { allowsParallel, hasLaneSlots, type Plan, type RunState, type Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
 
 /** The report's first 10 lines say the outcome and what to look at first; these are the model's share. */
@@ -134,7 +134,7 @@ function setupProblems({ checks, env, lane_env, max_lanes }: Pick<Setup, "env" |
 	if (max_lanes !== undefined && max_lanes !== null) {
 		if (!Number.isInteger(max_lanes) || max_lanes < 1)
 			problems.push("max_lanes must be a positive integer, or null for unlimited.");
-		else if (lane_env.length > 1 && max_lanes > lane_env.length)
+		else if (hasLaneSlots(lane_env) && max_lanes > lane_env.length)
 			problems.push(`max_lanes (${max_lanes}) cannot exceed the number of lane_env entries (${lane_env.length}).`);
 	}
 	problems.push(...envNameProblems([env, ...lane_env].flatMap(Object.keys)));

@@ -38,6 +38,7 @@ const cases: [string, string, (p: Plans, s: RunState) => void][] = [
 	["max_lanes null is unbounded", "5 2", (p, s) => { s.setup!.lane_env = [{}]; s.setup!.max_lanes = null; start(p[2], 0); start(p[3], 1); }],
 	["max_lanes caps unbounded lane_env", "", (p, s) => { s.setup!.lane_env = [{}]; s.setup!.max_lanes = 2; start(p[2], 0); start(p[3], 1); }],
 	["lane_env length caps when > 1", "", (p, s) => { s.setup!.lane_env = [{ PORT: "1" }, { PORT: "2" }]; start(p[2], 0); start(p[3], 1); }],
+	["single non-empty lane_env slot caps at 1", "", (p, s) => { s.setup!.lane_env = [{ PORT: "1" }]; start(p[2], 0); }],
 	["max_lanes caps below lane_env length", "", (p, s) => { s.setup!.lane_env = [{}, {}, {}]; s.setup!.max_lanes = 2; start(p[2], 0); start(p[3], 1); }],
 ];
 for (const [name, want, change] of cases)
@@ -60,6 +61,8 @@ test("maxLanes and allowsParallel compute lane limits", () => {
 	assert.equal(maxLanes({ ...base, max_lanes: null }), null);
 	assert.equal(maxLanes({ ...base, max_lanes: 1 }), 1);
 	assert.equal(maxLanes({ ...base, max_lanes: 3 }), 3);
+	assert.equal(maxLanes({ ...base, lane_env: [{ PORT: "1" }] }), 1);
+	assert.equal(maxLanes({ ...base, lane_env: [{ PORT: "1" }], max_lanes: null }), 1);
 	assert.equal(maxLanes({ ...base, lane_env: [{ PORT: "1" }, { PORT: "2" }] }), 2);
 	assert.equal(maxLanes({ ...base, lane_env: [{}, {}, {}], max_lanes: 2 }), 2);
 	const s = newRun(info);
@@ -67,6 +70,8 @@ test("maxLanes and allowsParallel compute lane limits", () => {
 	s.setup = base;
 	assert.equal(allowsParallel(s), true);
 	s.setup = { ...base, max_lanes: 1 };
+	assert.equal(allowsParallel(s), false);
+	s.setup = { ...base, lane_env: [{ PORT: "1" }] };
 	assert.equal(allowsParallel(s), false);
 });
 

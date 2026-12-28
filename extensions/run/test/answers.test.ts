@@ -154,6 +154,8 @@ test("a bad setup is answered with what to change", () => {
 	assert.match(setup({ checks: [{ ...check, at: [] }] }), /at/);
 	assert.match(setup({ lane_env: [] }), /^lane_env needs one object per lane/);
 	assert.equal(setup({ lane_env: [{ PORT: "3001" }] }), "");
+	assert.equal(setup({ lane_env: [{ PORT: "3001" }], max_lanes: 1 }), "");
+	assert.match(setup({ lane_env: [{ PORT: "3001" }], max_lanes: 2 }), /max_lanes.*lane_env/);
 	assert.equal(setup({ lane_env: [{ PORT: "3001" }, { PORT: "3002" }, { PORT: "3003" }] }), "");
 	assert.equal(setup({ lane_env: [{}], max_lanes: null }), "");
 	assert.equal(setup({ lane_env: [{}], max_lanes: 1 }), "");

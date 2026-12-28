@@ -364,6 +364,10 @@ test("laneEnv resolves unbounded lanes, explicit max_lanes, and lane 0 variables
 	assert.throws(() => laneEnv({ ...base, max_lanes: 1 }, 1), /there is no lane 1/);
 	assert.throws(() => laneEnv(base, -1), /there is no lane -1/);
 	assert.throws(() => laneEnv(base, 1.5), /there is no lane 1\.5/);
+	const singleSlot: Setup = { ...base, lane_env: [{ PORT: "3001" }] };
+	assert.deepEqual(laneEnv(singleSlot, 0), { A: "1", PORT: "3001" });
+	assert.throws(() => laneEnv(singleSlot, 1), /there is no lane 1/);
+	assert.throws(() => laneEnv({ ...singleSlot, max_lanes: 2 }, 1), /there is no lane 1/);
 	const slots: Setup = { ...base, lane_env: [{ PORT: "3001" }, { PORT: "3002" }] };
 	assert.deepEqual(laneEnv(slots, 0), { A: "1", PORT: "3001" });
 	assert.deepEqual(laneEnv(slots, 1), { A: "1", PORT: "3002" });

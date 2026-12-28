@@ -51,7 +51,7 @@ export function laneEnv(setup: Setup | null, lane: number): Record<string, strin
 	if (!Number.isInteger(lane) || lane < 0 || (cap !== null && lane >= cap)) throw new Error(`there is no lane ${lane}`);
 	const lanes = setup?.lane_env ?? [{}];
 	if (lane < lanes.length) return { ...setup?.env, ...lanes[lane] };
-	if (lanes.length === 1) return { ...setup?.env, ...lanes[0] };
+	if (lanes.length === 1 && Object.keys(lanes[0]).length === 0) return { ...setup?.env };
 	throw new Error(`there is no lane ${lane}`);
 }
 
