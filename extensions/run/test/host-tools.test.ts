@@ -716,6 +716,52 @@ test("cancelling a pending slot.attach via detach() or superseding attach() does
 	assert.equal(fs.existsSync(dir1.owner), false);
 });
 
+test("session_shutdown clears driven[LAST] when shutting down unattached or after lease loss", async (t) => {
+	const LAST = Symbol.for("pi-spec-runner.last-run");
+	const prev = (globalThis as Record<symbol, unknown>)[LAST];
+	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
+	delete (globalThis as Record<symbol, unknown>)[LAST];
+
+	const dirA = runDir(makeTmp(t));
+	saveState(dirA, aRun(makeTmp(t), { slug: "run-a" }));
+	const dirB = runDir(makeTmp(t));
+	saveState(dirB, aRun(makeTmp(t), { slug: "run-b" }));
+
+	// 1. Session 1 drives Run A and shuts down -> Session 2 warns once.
+	const s1 = fakePi();
+	const slot1 = createOrchestratorSlot(s1.pi);
+	assert.equal(await slot1.attach({ run: dirA.root }, s1.ctx), true);
+	await s1.shutdown();
+
+	const s2 = fakePi();
+	createOrchestratorSlot(s2.pi);
+	tellLeft(s2.ctx);
+	assert.equal(s2.notifications.length, 1);
+	assert.match(s2.notifications[0].msg, /Nobody drives the run run-a/);
+
+	// 2. Session 2 shuts down unattached -> Session 3 must NOT repeat the stale warning.
+	await s2.shutdown();
+	const s3 = fakePi();
+	tellLeft(s3.ctx);
+	assert.deepEqual(s3.notifications, []);
+
+	// 3. Session 4 drives Run A and shuts down -> Session 5 drives Run B, loses lease, and shuts down -> Session 6 must NOT warn about Run A.
+	const s4 = fakePi();
+	const slot4 = createOrchestratorSlot(s4.pi);
+	assert.equal(await slot4.attach({ run: dirA.root }, s4.ctx), true);
+	await s4.shutdown();
+
+	const s5 = fakePi();
+	const slot5 = createOrchestratorSlot(s5.pi);
+	assert.equal(await slot5.attach({ run: dirB.root }, s5.ctx), true);
+	slot5.current!.lost = true;
+	await s5.shutdown();
+
+	const s6 = fakePi();
+	tellLeft(s6.ctx);
+	assert.deepEqual(s6.notifications, []);
+});
+
 test("offerStart registers start_run with optional base_branch", () => {
 	const f = fakePi();
 	const slot = createOrchestratorSlot(f.pi);

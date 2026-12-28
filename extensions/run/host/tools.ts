@@ -91,6 +91,7 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 		closed = true;
 		const last = await detach();
 		if (last) driven[LAST] = last;
+		else delete driven[LAST];
 	});
 
 	const attach: OrchestratorSlot["attach"] = async (role, ctx, { record, throwOnHeld = false } = {}) => {
