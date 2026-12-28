@@ -617,6 +617,67 @@ test("losing the lease before active is assigned stops host, skips ROLE_ENTRY, a
 	assert.equal(eventsAfter, eventsBefore);
 });
 
+test("start_run rejects when slot.attach returns false and slot.attach rejects on missing state when throwOnHeld is true", async (t) => {
+	// 1. slot.attach with throwOnHeld: true rejects when run.json is missing.
+	const missingDir = runDir(`${makeTmp(t)}/missing`);
+	const fMissing = fakePi();
+	const slotMissing = createOrchestratorSlot(fMissing.pi);
+	await assert.rejects(
+		slotMissing.attach({ run: missingDir.root }, fMissing.ctx, { throwOnHeld: true }),
+		new RegExp(`There is no run in ${missingDir.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
+	);
+	assert.deepEqual(fMissing.notifications, []);
+
+	// 2. start_run rejects when session is already shut down (slot.attach returns false).
+	const main = makeRepo(t);
+	commit(main, { "docs/first.md": SPEC, "docs/second.md": "# Second\n\nBuild two.\n" }, "specs");
+	const home = makeTmp(t);
+	const prevHome = process.env.SPEC_RUNNER_HOME;
+	process.env.SPEC_RUNNER_HOME = home;
+	t.after(() => {
+		if (prevHome === undefined) delete process.env.SPEC_RUNNER_HOME;
+		else process.env.SPEC_RUNNER_HOME = prevHome;
+	});
+
+	const hand = (spec: string) => ({ spec, references: [], notes: [], language: "English" });
+
+	const fClosed = fakePi(main);
+	const slotClosed = createOrchestratorSlot(fClosed.pi);
+	offerStart(fClosed.pi, slotClosed);
+	await fClosed.shutdown();
+	await assert.rejects(
+		fClosed.tools.get("start_run")!.execute("c1", hand("docs/first.md"), undefined, undefined, fClosed.ctx),
+		/Could not attach/,
+	);
+	assert.equal(slotClosed.current, null);
+
+	// 3. start_run rejects when cancelled during takeLease settle via slot.detach().
+	const fCancel = fakePi(main);
+	const slotCancel = createOrchestratorSlot(fCancel.pi);
+	let attachStarted!: () => void;
+	const enteredAttach = new Promise<void>((r) => {
+		attachStarted = r;
+	});
+	const observedSlot = {
+		get current() {
+			return slotCancel.current;
+		},
+		attach: (...args: Parameters<typeof slotCancel.attach>) => {
+			attachStarted();
+			return slotCancel.attach(...args);
+		},
+		detach: () => slotCancel.detach(),
+	};
+	offerStart(fCancel.pi, observedSlot);
+	t.after(() => fCancel.shutdown());
+
+	const starting = fCancel.tools.get("start_run")!.execute("c2", hand("docs/second.md"), undefined, undefined, fCancel.ctx);
+	await enteredAttach;
+	await slotCancel.detach();
+	await assert.rejects(starting, /Could not attach/);
+	assert.equal(slotCancel.current, null);
+});
+
 test("offerStart registers start_run with optional base_branch", () => {
 	const f = fakePi();
 	const slot = createOrchestratorSlot(f.pi);

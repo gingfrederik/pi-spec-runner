@@ -98,7 +98,9 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 		const dir = runDir(role.run);
 		// Before the lease, which would make that folder.
 		if (!loadState(dir)) {
-			ctx.ui.notify(`There is no run in ${dir.root}.`, "warning");
+			const msg = `There is no run in ${dir.root}.`;
+			if (throwOnHeld) throw new Error(msg);
+			ctx.ui.notify(msg, "warning");
 			return false;
 		}
 		if (pending) {
@@ -640,10 +642,11 @@ export function offerStart(pi: ExtensionAPI, slot: OrchestratorSlot): void {
 				attached,
 			});
 			if (result.action === "attach") {
-				await slot.attach({ run: result.dir.root }, ctx, {
+				const didAttach = await slot.attach({ run: result.dir.root }, ctx, {
 					record: { role: "orchestrator", run: result.dir.root, session_id: ctx.sessionManager.getSessionId() },
 					throwOnHeld: true,
 				});
+				if (!didAttach) throw new Error(`Could not attach run in ${result.dir.root} to this session.`);
 			}
 			return textResult(result.text);
 		},
