@@ -227,7 +227,7 @@ const plans = Type.Array(
 		slug: Type.String({ description: "Lowercase words joined by dashes. It becomes part of a branch name." }),
 		scope: Type.String({ description: "What the plan covers of the spec, and what the spec cannot say." }),
 		depends_on: Type.Array(Type.Number(), { description: "The numbers of the plans that must merge before this one starts. [] for none." }),
-		paths: list("The files and directories it will write, relative to the repo's root. [] when the run has one lane."),
+		paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when max_lanes is 1.'),
 		stop_point: stopPoint,
 	}),
 	{ description: "All plans of the run, in their order: the answer to a `split`. Leave it out otherwise." },
@@ -273,7 +273,12 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 			install_command: Type.Union([Type.String(), Type.Null()], { description: "For example `npm ci`. null when the repo needs none." }),
 			checks,
 			env: env("For every session and check. Usually {}."),
-			lane_env: Type.Array(env("The variables of one lane."), { description: "One object per lane, 1 or 2, and the first is {}." }),
+			lane_env: Type.Array(env("The variables of one lane."), { description: "One object per lane, at least one (use [{}] when lanes need no extra variables)." }),
+			max_lanes: Type.Optional(
+				Type.Union([Type.Number(), Type.Null()], {
+					description: "Optional cap on concurrent plans (positive integer), or null/omitted for unlimited (or lane_env.length when lane_env has more than one entry).",
+				}),
+			),
 			pi_flags: list("More flags for the `pi` of every step. Usually []."),
 			choices,
 		}),
@@ -423,7 +428,7 @@ function addTools(pi: ExtensionAPI, host: RunHost): void {
 		description: "After the report: make a plan of what the owner wants to be different. The run goes on with it.",
 		parameters: Type.Object({
 			scope: Type.String({ description: "What the plan has to change, with everything its planner has to know." }),
-			paths: list("The files and directories it will write, relative to the repo's root. [] when the run has one lane."),
+			paths: list('The files and directories it will write, relative to the repo\'s root ("." when unsure). [] only when max_lanes is 1.'),
 			choices,
 		}),
 		...ALL,

@@ -11,7 +11,7 @@ import { promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { addPlan, haltAt, inTail, lastEndStep, skipDependents, stopOf } from "./plans.ts";
 import type { Work } from "./protocol.ts";
-import type { Delivery, Plan, RunState, Step, Time } from "./state.ts";
+import { allowsParallel, type Delivery, type Plan, type RunState, type Step, type Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
 
 export type Order = { do: "rule"; ruling: string } | { do: "feedback"; scope: string; paths: string[] } | { do: "integrate" };
@@ -31,6 +31,9 @@ export function orderProblems(state: RunState, order: Order): string[] {
 			return [
 				...(state.halt ? ["Record the owner's ruling first."] : []),
 				...(order.scope.trim() ? [] : ["The scope is empty: write what the owner wants to be different."]),
+				...(allowsParallel(state) && !order.paths.length
+					? ['Feedback needs paths, because this run allows parallel lanes: name what it writes, "." when unsure.']
+					: []),
 				...pathProblems(state, order.paths),
 			];
 		case "integrate":

@@ -6,7 +6,7 @@ import { inSpec } from "../core/stop.ts";
 import { draft, Host } from "./host.ts";
 
 const SPEC = "# Demo\n\n- **Stop and report** when the frame\n  takes longer than 50 ms.\n\n> 若基準測試\n> 失敗,停止並回報。\n";
-const at = (lanes: number) => {
+const at = (lanes: number | null) => {
 	const h = new Host({ lanes, plans: [draft("a"), draft("b"), draft("c", { depends_on: [2] })] });
 	h.go();
 	return h;
@@ -92,6 +92,7 @@ test("a split is accepted, or answered with what to change", () => {
 		[[draft("a", { stop_point: "when it feels slow" })], /not in the spec/],
 	];
 	for (const [plans, want] of cases) assert.match(split(h, plans), want);
+	assert.match(split(at(null), [draft("a")]), /needs paths/);
 	assert.match(split(at(2), [draft("a")]), /needs paths/);
 });
 
@@ -111,6 +112,7 @@ test("with two lanes a path that would overlap nothing is refused, in a split an
 	for (const path of [".", "./src/a", "src/a/", "app/[id]", ".github", "src/a..b", "src/.env"]) assert.equal(split(path), "", path);
 	const changes = [{ n: 3, paths: ["src/**"], carry: [] }];
 	assert.match(answerProblems(h.state, { kind: "revise", plan: 1 }, { kind: "revise", changes, choices: [] }, SPEC).join(), /"src\/\*\*" of plan 3 cannot be compared/);
+	assert.match(answerProblems(at(null).state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["src/**"] })], choices: [] }, SPEC).join(), /cannot be compared/);
 	assert.deepEqual(answerProblems(at(1).state, { kind: "split" }, { kind: "split", plans: [draft("a", { paths: ["src/**"] })], choices: [] }, SPEC), []);
 });
 
@@ -150,7 +152,15 @@ test("a bad setup is answered with what to change", () => {
 	assert.match(setup({ checks: [{ ...check, source: "" }] }), /no source/);
 	assert.match(setup({ checks: [{ ...check, timeout_min: 0 }] }), /timeout/);
 	assert.match(setup({ checks: [{ ...check, at: [] }] }), /at/);
-	for (const lane_env of [[], [{ A: "1" }], [{}, {}, {}]]) assert.match(setup({ lane_env }), /lane_env/);
+	assert.match(setup({ lane_env: [] }), /^lane_env needs one object per lane/);
+	assert.equal(setup({ lane_env: [{ PORT: "3001" }] }), "");
+	assert.equal(setup({ lane_env: [{ PORT: "3001" }, { PORT: "3002" }, { PORT: "3003" }] }), "");
+	assert.equal(setup({ lane_env: [{}], max_lanes: null }), "");
+	assert.equal(setup({ lane_env: [{}], max_lanes: 1 }), "");
+	assert.equal(setup({ lane_env: [{}], max_lanes: 4 }), "");
+	assert.equal(setup({ lane_env: [{}, {}, {}], max_lanes: 2 }), "");
+	for (const max_lanes of [0, -1, 1.5, Number.NaN]) assert.match(setup({ max_lanes }), /max_lanes/);
+	assert.match(setup({ lane_env: [{}, {}], max_lanes: 3 }), /max_lanes.*lane_env/);
 	for (const bad of [{ env: { "MY-VAR": "1" } }, { env: { "": "1" } }, { env: { "1A": "1" } }, { lane_env: [{}, { "A B": "1" }] }])
 		assert.match(setup(bad), /^The variable name ".*" cannot be exported: use letters, digits and _, and no digit first\.$/);
 	assert.equal(setup({ env: { _A1: "1" }, lane_env: [{}, { PORT: "2" }] }), "");

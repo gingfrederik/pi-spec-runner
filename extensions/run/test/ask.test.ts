@@ -50,8 +50,10 @@ test("the setup is asked with the main checkout and the rules for checks and lan
 		"`install_command`", "`env`", "`pi_flags`",
 		"every check the repo requires before a merge, none of your own",
 		"`timeout_min` 60 unless the repo says more",
-		"`lane_env` holds one object per lane, at most 2, the first `{}`.",
-		"instructions that do not say it mean one lane.",
+		"`max_lanes`",
+		"run in parallel by default",
+		"max_lanes: 1",
+		"lane_env",
 		"A check is a `command`, or a `prompt` where the repo's instructions name a skill or describe something that no command does.",
 		"Take the repo's own words, and never make up a check.",
 		"A command that these instructions name as the repo's verification or its tests, without saying when, is asked for before every merge.",
@@ -78,18 +80,21 @@ test("the split is asked with the rules, and names the baseline's red checks", (
 		"A `scope` names the spec sections or requirement ids the plan covers",
 		"Red before the run, in the baseline: `test`, `types`.",
 	]);
-	assert.doesNotMatch(text, /two lanes|8\. \*\*|section \d/);
+	assert.doesNotMatch(text, /parallel lanes|8\. \*\*|section \d/);
 });
 
-test("with two lanes every plan of the split needs paths", () => {
-	const h = new Host({ plans: twoPlans(), lanes: 2 });
-	const asked = recording(h);
-	h.go();
-	const text = textFor(asked, "split", [
-		"Give every plan `paths`: the directories or files it will write, repo-relative, including generated files it regenerates",
-		"when unsure, the wider directory.",
-	]);
-	assert.doesNotMatch(text, /exclusive|in the baseline: /);
+test("with parallel lanes every plan of the split needs paths", () => {
+	for (const lanes of [2, null] as const) {
+		const h = new Host({ plans: twoPlans(), lanes });
+		const asked = recording(h);
+		h.go();
+		const text = textFor(asked, "split", [
+			"This run allows parallel lanes.",
+			"Give every plan `paths`: the directories or files it will write, repo-relative, including generated files it regenerates",
+			"when unsure, the wider directory (`." ,
+		]);
+		assert.doesNotMatch(text, /exclusive|in the baseline: /);
+	}
 });
 
 test("a question is asked with its step, its plan and the run's plans", () => {

@@ -1,14 +1,13 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
 import type { Order } from "../core/after.ts";
-import { hasTwoLanes } from "../core/answers.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import type { CommandCheck, Plan, RunInfo, RunState, Step, Time } from "../core/state.ts";
+import { allowsParallel, type CommandCheck, type Plan, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -74,11 +73,9 @@ function setupFacts(run: RunState): string {
 			"when the repo says a result must not be reused. `timeout_min` 60 unless the repo says more;",
 		"- `env`: environment variables a rule in the repo's instructions needs in every session and check, usually `{}`;",
 		"- `pi_flags`: extra `pi` flags the repo requires for every step session, usually `[]`;",
-		"- `lane_env`, as follows.",
+		"- `max_lanes` and `lane_env`, as follows.",
 		"",
-		"**Lanes.** `lane_env` holds one object per lane, at most 2, the first `{}`. Add a second lane only when the repo's instructions " +
-			"say that two plans may run at the same time. The second object holds the environment variables those instructions give for " +
-			"the second lane, `{}` when they give none. You never infer this yourself: instructions that do not say it mean one lane.",
+		"**Lanes.** Independent plans with non-overlapping `paths` run in parallel by default, with no lane limit (`lane_env: [{}]`, `max_lanes` omitted). Only set `max_lanes: 1` when the repo's instructions forbid parallel runs due to a shared resource (single simulator/device, fixed port, shared database, etc.). When the repo defines per-lane resource slots (such as devices or ports), pass one object per slot in `lane_env` (lane 0 may have variables too) and optionally cap with `max_lanes`.",
 	].join("\n");
 }
 
@@ -102,8 +99,8 @@ const SCOPE_RULE =
 
 function splitFacts(run: RunState, dir: RunDir): string {
 	const lanes =
-		"This run has two lanes. Give every plan `paths`: the directories or files it will write, repo-relative, including generated " +
-		"files it regenerates; when unsure, the wider directory.";
+		"This run allows parallel lanes. Give every plan `paths`: the directories or files it will write, repo-relative, including generated " +
+		"files it regenerates; when unsure, the wider directory (`.` for the whole repo).";
 	const red = run.baseline!.results.filter((r) => !r.ok).map((r) => `\`${r.check}\``);
 	return [
 		`Split the spec \`${dir.spec}\` into the fewest plans these rules allow; every plan costs a full plan, execute and review ` +
@@ -113,7 +110,7 @@ function splitFacts(run: RunState, dir: RunDir): string {
 		SCOPE_RULE,
 		"",
 		"Give `plans` in their order: they are numbered from 1, and `depends_on` names those numbers.",
-		...(hasTwoLanes(run) ? ["", lanes] : []),
+		...(allowsParallel(run) ? ["", lanes] : []),
 		...(red.length ? ["", `Red before the run, in the baseline: ${red.join(", ")}.`] : []),
 	].join("\n");
 }
