@@ -142,6 +142,21 @@ test("ask emits minor step heartbeats while polling and refreshes state.json", a
 	const after = readJson<{ at: string }>(dir.step(step.name).state)!.at;
 	assert.ok(Date.parse(after) > Date.parse(before));
 });
+test("ask keeps polling and returns the answer after a transient step.seen throw", async (t) => {
+	const { step, dir } = setUp(t);
+	const orig = step.seen.bind(step);
+	let calls = 0;
+	step.seen = (change, minor) => {
+		calls++;
+		if (calls === 1) throw new Error("transient disk error");
+		orig(change, minor);
+	};
+	const waiting = ask(step, "still there?", 5000, undefined, 5);
+	const file = dir.question("p1-execute-q1");
+	setTimeout(() => writeJson(file, { ...readJson<QuestionFile>(file)!, answer: "yes" }), 15);
+	assert.equal(await waiting, "yes");
+	assert.ok(calls >= 2, `expected >= 2 heartbeat attempts, got ${calls}`);
+});
 test("Checks.run emits periodic heartbeats while waiting and clears the timer on finish, timeout, and abort", async (t) => {
 	const tmp = makeTmp(t);
 	const { step } = setUp(t, [check("slow", `until [ -e ${tmp}/go ]; do sleep 0.02; done`, { fresh: true })]);

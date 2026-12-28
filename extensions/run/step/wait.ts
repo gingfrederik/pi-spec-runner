@@ -25,7 +25,9 @@ export async function ask(step: StepSession, text: string, limit_ms: number, sig
 	const end = Date.now() + limit_ms;
 	for (;;) {
 		signal?.throwIfAborted();
-		step.seen?.({}, true);
+		try {
+			step.seen?.({}, true);
+		} catch {}
 		const answer = readIntact<QuestionFile>(file)?.answer ?? null;
 		const left = end - Date.now();
 		if (answer !== null || left <= 0) return answer;
