@@ -115,13 +115,12 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 		}
 
 		let cancelled = false;
-		let lost = false;
+		const lost: { by: Owner | null } = { by: null };
+		let host: RunHost | null = null;
 		const onLost = (by: Owner) => {
-			lost = true;
-			if (active?.dir.root === dir.root) {
-				active.lost = true;
-				void active.host.stop();
-			}
+			lost.by = by;
+			if (active?.host === host) active.lost = true;
+			void host?.stop();
 			ctx.ui.notify(`Process ${by.pid} drives this run now. Use its tab.`, "warning");
 		};
 		let resolveDone!: (last: string | null) => void;
@@ -151,9 +150,11 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 			}
 			if (cancelled || closed) {
 				if ("lease" in taken) {
-					if (record) pi.appendEntry(ROLE_ENTRY, record);
+					if (!lost.by) {
+						if (record) pi.appendEntry(ROLE_ENTRY, record);
+						lastIfCancelled = dir.root;
+					}
 					release();
-					lastIfCancelled = dir.root;
 				}
 				return false;
 			}
@@ -162,25 +163,41 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 				ctx.ui.notify(`Process ${taken.held_by.pid} drives this run. Use its tab.`, "warning");
 				return false;
 			}
+			if (lost.by) {
+				release();
+				if (throwOnHeld) throw new Error(`Process ${lost.by.pid} drives this run. Use its tab.`);
+				return false;
+			}
 
 			try {
-				const host = createHost(pi, ctx, dir, () =>
-					ctx.ui.notify(`Run \`${host.state.slug}\`: an aborted turn is stuck. Press Escape if Pi stays unresponsive.`, "warning"),
+				const created = createHost(pi, ctx, dir, () =>
+					ctx.ui.notify(`Run \`${created.state.slug}\`: an aborted turn is stuck. Press Escape if Pi stays unresponsive.`, "warning"),
 				);
-				writeAtomic(dir.orchestrator.contract, orchestratorText(host.state, dir));
+				host = created;
+				writeAtomic(dir.orchestrator.contract, orchestratorText(created.state, dir));
 				if (active) await detachActive();
 				if (cancelled || closed) {
-					if (record) pi.appendEntry(ROLE_ENTRY, record);
+					await created.stop();
+					if (!lost.by) {
+						if (record) pi.appendEntry(ROLE_ENTRY, record);
+						lastIfCancelled = dir.root;
+					}
 					release();
-					lastIfCancelled = dir.root;
+					return false;
+				}
+				if (lost.by) {
+					await created.stop();
+					release();
+					if (throwOnHeld) throw new Error(`Process ${lost.by.pid} drives this run. Use its tab.`);
 					return false;
 				}
 				if (record) pi.appendEntry(ROLE_ENTRY, record);
 				ensureWired();
-				active = { dir, host, release, lost };
-				if (!lost) host.start();
+				active = { dir, host: created, release, lost: false };
+				created.start();
 				return true;
 			} catch (e) {
+				await host?.stop();
 				release();
 				throw e;
 			}
@@ -237,6 +254,10 @@ function follow(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	let typed = false; // the owner has sent something that is to start a turn
 	let opening = false; // a turn has begun, and the message that began it has not come yet
 
+	const activeHost = () => {
+		const current = getActive();
+		return current && !current.lost ? current.host : null;
+	};
 	pi.on("before_agent_start", (event) => {
 		const current = getActive();
 		if (!current || current.lost) {
@@ -248,17 +269,17 @@ function follow(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	pi.on("agent_start", () => {
 		error = null;
 		opening = true;
-		getActive()?.host.turnStarted();
+		activeHost()?.turnStarted();
 	});
-	pi.on("message_update", () => getActive()?.host.turnEvent());
+	pi.on("message_update", () => activeHost()?.turnEvent());
 	pi.on("message_end", ({ message }) => {
-		getActive()?.host.turnEvent();
+		activeHost()?.turnEvent();
 		if (message.role === "assistant") error = message.errorMessage ?? null;
 	});
-	pi.on("tool_execution_start", () => getActive()?.host.turnEvent());
-	pi.on("tool_execution_update", () => getActive()?.host.turnEvent());
+	pi.on("tool_execution_start", () => activeHost()?.turnEvent());
+	pi.on("tool_execution_update", () => activeHost()?.turnEvent());
 	pi.on("tool_execution_end", ({ toolName, isError, durationMs }, ctx) => {
-		const host = getActive()?.host;
+		const host = activeHost();
 		if (!host) return;
 		host.turnEvent();
 		// Without a duration the tool did not run: Pi refused the call, because it breaks the schema.
@@ -266,7 +287,7 @@ function follow(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	});
 	pi.on("agent_settled", ({ aborted }) => {
 		typed = false;
-		const host = getActive()?.host;
+		const host = activeHost();
 		if (!host) return;
 		if (aborted) return host.turnEnded("other");
 		host.turnEnded(error === null ? "completed" : isOutage(error) ? "outage" : "other");
@@ -275,13 +296,13 @@ function follow(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	// What the owner sends while Pi is idle counts only when its message comes: another extension can take it, or it fails.
 	pi.on("input", ({ source, streamingBehavior }) => {
 		if (!streamingBehavior) typed = source === "interactive";
-		else if (source === "interactive") getActive()?.host.ownerSpoke();
+		else if (source === "interactive") activeHost()?.ownerSpoke();
 	});
 	// The first one of a turn began it; the later ones were queued. Pi can put an update of its system prompt before it.
 	pi.on("message_start", ({ message }) => {
 		if (!opening || (message.role !== "user" && message.role !== "custom")) return;
 		opening = false;
-		if (typed && message.role === "user") getActive()?.host.ownerSpoke();
+		if (typed && message.role === "user") activeHost()?.ownerSpoke();
 		typed = false;
 	});
 }
@@ -350,6 +371,7 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	const currentHost = (): RunHost => {
 		const current = getActive();
 		if (!current) throw new Error("No spec-runner run is attached to this session.");
+		if (current.lost) throw new Error("This session lost its lease and no longer drives this run.");
 		return current.host;
 	};
 	const failOn = (problems: string[]) => {

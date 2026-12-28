@@ -514,6 +514,109 @@ test("index.ts does not append ROLE_ENTRY for an orchestrator when attach fails,
 	assert.equal(fs.existsSync(dirReload.owner), false);
 });
 
+test("losing the lease before active is assigned stops host, skips ROLE_ENTRY, and currentHost rejects mutating tools after lease loss", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"] });
+	const tickAndFlush = async (ms: number) => {
+		t.mock.timers.tick(ms);
+		await new Promise<void>((r) => setImmediate(r));
+	};
+
+	const dirA = runDir(makeTmp(t));
+	saveState(dirA, aRun(makeTmp(t), { slug: "run-a" }));
+	const dirB = runDir(makeTmp(t));
+	saveState(dirB, aRun(makeTmp(t), { slug: "run-b" }));
+
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+
+	// 1. Attach Run A.
+	const attachA = slot.attach({ run: dirA.root }, f.ctx);
+	await tickAndFlush(200);
+	assert.equal(await attachA, true);
+	assert.equal(slot.current?.dir.root, dirA.root);
+
+	// Pause Run A's host.stop() so Run B's lease can be lost while detachActive() is awaiting.
+	const hostA = slot.current!.host;
+	const origStop = hostA.stop.bind(hostA);
+	let resumeStop!: () => void;
+	let stopEntered!: () => void;
+	const entered = new Promise<void>((r) => {
+		stopEntered = r;
+	});
+	const gate = new Promise<void>((r) => {
+		resumeStop = r;
+	});
+	hostA.stop = async () => {
+		stopEntered();
+		await gate;
+		await origStop();
+	};
+
+	// 2. Start switching to Run B; overwrite dirB.owner and fire heartbeat during detachActive().
+	const attachB = slot.attach({ run: dirB.root }, f.ctx, {
+		record: { role: "orchestrator", run: dirB.root, session_id: "s-test" },
+	});
+	await tickAndFlush(200);
+	await entered;
+	writeJson(dirB.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	await tickAndFlush(30_000);
+	resumeStop();
+
+	assert.equal(await attachB, false);
+	assert.equal(slot.current, null);
+	assert.deepEqual(f.entries, []);
+
+	// 3. Same race with throwOnHeld: true rejects instead of returning true/false.
+	fs.rmSync(dirB.owner, { force: true });
+	const reattachA = slot.attach({ run: dirA.root }, f.ctx);
+	await tickAndFlush(200);
+	assert.equal(await reattachA, true);
+
+	const hostA2 = slot.current!.host;
+	const origStop2 = hostA2.stop.bind(hostA2);
+	let resumeStop2!: () => void;
+	let stopEntered2!: () => void;
+	const entered2 = new Promise<void>((r) => {
+		stopEntered2 = r;
+	});
+	const gate2 = new Promise<void>((r) => {
+		resumeStop2 = r;
+	});
+	hostA2.stop = async () => {
+		stopEntered2();
+		await gate2;
+		await origStop2();
+	};
+
+	const attachBThrow = slot.attach({ run: dirB.root }, f.ctx, {
+		record: { role: "orchestrator", run: dirB.root, session_id: "s-test" },
+		throwOnHeld: true,
+	});
+	await tickAndFlush(200);
+	await entered2;
+	writeJson(dirB.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	await tickAndFlush(30_000);
+	resumeStop2();
+
+	await assert.rejects(attachBThrow, new RegExp(`Process ${process.ppid} drives this run`));
+	assert.equal(slot.current, null);
+	assert.deepEqual(f.entries, []);
+
+	// 4. After normal attach and subsequent lease loss, mutating tools reject and write no events.
+	const attachA3 = slot.attach({ run: dirA.root }, f.ctx);
+	await tickAndFlush(200);
+	assert.equal(await attachA3, true);
+	const eventsBefore = fs.existsSync(dirA.events) ? fs.readFileSync(dirA.events, "utf8") : "";
+	slot.current!.lost = true;
+	await assert.rejects(
+		f.tools.get("run_note")!.execute("n1", { notes: ["should not write"], changes: [], choices: [] }, undefined, undefined, f.ctx),
+		/lost its lease/,
+	);
+	const eventsAfter = fs.existsSync(dirA.events) ? fs.readFileSync(dirA.events, "utf8") : "";
+	assert.equal(eventsAfter, eventsBefore);
+});
+
 test("offerStart registers start_run with optional base_branch", () => {
 	const f = fakePi();
 	const slot = createOrchestratorSlot(f.pi);
