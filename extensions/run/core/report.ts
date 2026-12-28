@@ -1,10 +1,10 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
-import { badSync } from "./after.ts";
+import { badSync, lastSyncDelivery } from "./after.ts";
 import { isPrompt } from "./checks.ts";
 import { bold, fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, choiceItems, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
 import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
-import type { Check, CheckResult, Choice, Delivery, Filed, Finding, Plan, RunState, Step, Time } from "./state.ts";
+import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type RunState, type Step, type Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
 export const LABELS = [
@@ -70,10 +70,10 @@ const section = (heading: string, lines: string[]) => (lines.length ? `## ${head
 
 const planName = (plan: Plan, say: Say) => `${say("Plan")} ${plan.n} \`${plan.slug}\``;
 
-/** Which merge into the main branch it was. What an earlier one found can be repaired since: nobody knows. */
+/** Which merge into the target branch it was. What an earlier one found can be repaired since: nobody knows. */
 function mergeOf(run: RunState, delivery: Delivery, say: Say): string {
 	const last = run.resumed.at(-1)!.by === "merge" && delivery === run.deliveries.at(-1);
-	return `${say(last ? "at the merge into" : "at an earlier, refused merge into")} \`${run.main_branch}\``;
+	return `${say(last ? "at the merge into" : "at an earlier, refused merge into")} \`${deliveryTarget(run, delivery)}\``;
 }
 
 /** The same for a check whose last time was at such a merge. A later one can have left it out. */
@@ -87,8 +87,10 @@ export function cut(text: string): string {
 	return whole.length > MAX_AT_TOP ? `${whole.slice(0, MAX_AT_TOP)}…` : whole;
 }
 
-/** What came of the merge into the main branch, unless the owner ordered something else since. */
-const lastMerge = (run: RunState) => (run.resumed.at(-1)?.by === "merge" ? run.deliveries.at(-1)!.result : null);
+/** The last merge delivery, unless the owner ordered something else since. */
+const lastDelivery = (run: RunState) => (run.resumed.at(-1)?.by === "merge" ? run.deliveries.at(-1)! : null);
+/** What came of the merge into the target branch, unless the owner ordered something else since. */
+const lastMerge = (run: RunState) => lastDelivery(run)?.result ?? null;
 
 /** The commit that brought the run into the main branch, or null. */
 export function mergedAs(run: RunState): string | null {
@@ -100,10 +102,12 @@ export function mergedAs(run: RunState): string | null {
 function headline(run: RunState, open: number, say: Say): string {
 	const red = run.baseline?.results.filter((r) => !r.ok).map((r) => `\`${r.check}\``) ?? [];
 	const first = run.halt ? haltLine(run, say) : open ? `${say("Open items")}: ${open}` : say("Nothing is open.");
-	const merge = lastMerge(run);
+	const delivery = lastDelivery(run);
+	const merge = delivery?.result ?? null;
+	const target = deliveryTarget(run, delivery);
 	return [
 		first,
-		...(merge ? ["commit" in merge ? `${say("Merged into")} \`${run.main_branch}\`` : `${say("Not merged into")} \`${run.main_branch}\`: ${cut(merge.refused)}`] : []),
+		...(merge ? ["commit" in merge ? `${say("Merged into")} \`${target}\`` : `${say("Not merged into")} \`${target}\`: ${cut(merge.refused)}`] : []),
 		...(red.length ? [`${say("Red in the baseline")}: ${red.join(", ")}`] : []),
 	].join(" · ");
 }
@@ -131,7 +135,7 @@ function openItem(run: RunState, { kind, plan: n, text, check }: OpenItem, facts
 		case "audit": return say(text as "the audit did not finish" | "no audit of the final commit");
 		case "gap": return `${say("Gap")}: ${oneLine(text)}`;
 		case "finding": return `${say("Unresolved blocking finding")}, ${planName(planOf(run, n!), say)}: ${oneLine(text)}`;
-		case "sync": return `${say("Merge into")} \`${run.main_branch}\`: ${cut(text)}`;
+		case "sync": return `${say("Merge into")} \`${deliveryTarget(run, lastSyncDelivery(run))}\`: ${cut(text)}`;
 		case "check": return `${say("Check")} \`${text}\`: ${openCheck(run, text, facts, say)}`;
 		case "unchecked": return couldNotCheck(check!, text, n === null ? say("at the end") : planName(planOf(run, n), say), say);
 	}
@@ -231,8 +235,9 @@ function checkRow(run: RunState, check: Check, last: LastResult, facts: Facts, s
 
 function resultLines(run: RunState, { head, diff_stat }: Facts, say: Say): string[] {
 	const changes = diff_stat === null ? ` ${say("git could not tell")}` : diff_stat ? `\n\n${fenced(diff_stat.trimEnd())}` : ` ${say("none")}`;
-	const merge = lastMerge(run);
-	const main = `\`${run.main_branch}\``;
+	const delivery = lastDelivery(run);
+	const merge = delivery?.result ?? null;
+	const main = `\`${deliveryTarget(run, delivery)}\``;
 	const unmerged = (reason: string) => [
 		`- ${say("Integration branch")}: \`${run.slug}\``,
 		`- ${say("Head")}: \`${head}\``,
@@ -255,8 +260,9 @@ function orderLines(run: RunState, say: Say): string[] {
 	});
 }
 
-function mergeOrder(run: RunState, { result }: Delivery, last: boolean, say: Say): string {
-	const order = `${say("Merge into")} \`${run.main_branch}\``;
+function mergeOrder(run: RunState, delivery: Delivery, last: boolean, say: Say): string {
+	const { result } = delivery;
+	const order = `${say("Merge into")} \`${deliveryTarget(run, delivery)}\``;
 	if (!result) return order;
 	if ("commit" in result) return `${order}: ${say("merged")}`;
 	return `${order}: ${say("refused")}${last ? "" : `: ${oneLine(result.refused)}`}`;

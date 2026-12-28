@@ -103,7 +103,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "warned"; text: string } // the owner has to read it in the report
 	| { type: "ruled"; ruling: string; choices: Choice[] } // the owner, after the end, on what halted the run
 	| { type: "fed_back"; scope: string; paths: string[]; choices: Choice[] } // the owner, after the end
-	| { type: "ordered" } // the owner, after the end: merge the run into the main branch
+	| { type: "ordered"; target?: string } // the owner, after the end: merge the run into the target (or main) branch
 	| { type: "synced"; moved: boolean }
 	| { type: "sync_conflict"; reason: string }
 	| { type: "delivered"; commit: string; stayed: string[] }

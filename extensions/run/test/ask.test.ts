@@ -667,3 +667,34 @@ test("the orchestrator's instructions list the notes and point to the owner's co
 	const alone = orchestratorText({ ...h.state, owner_session: "/s/x.jsonl" }, dir);
 	assert.ok(alone.endsWith(`**Owner's notes.** None.\n\n${conversation}\n`), alone);
 });
+
+test("orderedText, statusText, mergeLine, compareFacts, and answerFacts name the delivery's target branch", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.finish();
+	assert.match(orderedText(h.state, { do: "integrate", target_branch: "release/v2" }), /merge into `release\/v2`/);
+	h.mainFails = "moved";
+	h.integrate("release/v1");
+	assert.match(statusText(h.state, h.now(), dir), /merge into `release\/v1` was refused/);
+	assert.match(mergeLine(h.state), /^Not merged into `release\/v1`: moved\./);
+
+	// Compare on plan: "main" and answer from main2-sync both name release/v2.
+	h.mainFails = null;
+	h.syncs = [{ conflict: "conflict" }];
+	const asked = recording(h);
+	h.integrate("release/v2");
+	h.send({ type: "asked", id: "q9", step: "main2-sync", text: "Keep ours?" });
+	h.go();
+	textFor(asked, "answer", ["Never grant a merge, a push, or a change to `release/v2`."]);
+	h.syncs = [{ moved: true }];
+	h.red.main = ["test"];
+	h.report("main2-sync");
+	textFor(asked, "compare", ["is red at the merge into `release/v2`, and it was red in the baseline"]);
+	const openCompare = asked.find((a) => a.decision.kind === "compare")!;
+	assert.ok(
+		statusText({ ...openCompare.state, decision: { decision: openCompare.decision, turn: false, missed: 0, refused: 0 } }, h.now(), dir).includes(
+			"Open decision: compare (check `test` at the merge into `release/v2`), with `run_compare`.",
+		),
+	);
+	assert.match(statusText(h.state, h.now(), dir), /Merged into `release\/v2` as `main2`\./);
+	assert.equal(mergeLine(h.state), "Merged into `release/v2` as `main2`.");
+});

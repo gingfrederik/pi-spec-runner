@@ -231,8 +231,8 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 
 		case "ordered":
-			if (orderProblems(s, { do: "integrate" }).length) return false;
-			deliver(s, e.at);
+			if (orderProblems(s, { do: "integrate", ...(e.target !== undefined && { target_branch: e.target }) }).length) return false;
+			deliver(s, e.at, e.target);
 			return true;
 
 		case "synced":

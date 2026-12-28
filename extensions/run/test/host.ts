@@ -284,8 +284,8 @@ export class Host {
 	}
 
 	/** The owner's "merge it", after the end. */
-	integrate(): string[] {
-		this.send({ type: "ordered" });
+	integrate(target?: string): string[] {
+		this.send({ type: "ordered", ...(target !== undefined && { target }) });
 		return this.go();
 	}
 

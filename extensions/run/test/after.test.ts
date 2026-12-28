@@ -908,3 +908,18 @@ test("the report of a step that a ruling left behind changes nothing", () => {
 	const report = h.plan(1).steps[0].report!;
 	assert.equal(apply(h.state, { at: h.now(), type: "reported", step: "p1-plan", report: { ...report, status: "done" } }), h.state);
 });
+
+test("merge it: target_branch is validated, trimmed, stored on Delivery, and named in already-merged errors", () => {
+	assert.match(orderProblems(runs.complete, { do: "integrate", target_branch: "   " }).join(), /target_branch is empty/);
+	assert.match(orderProblems(runs.complete, { do: "integrate", target_branch: "demo" }).join(), /integration branch "demo"/);
+	assert.deepEqual(orderProblems(runs.complete, { do: "integrate", target_branch: " release/v2 " }), []);
+	const h = started();
+	merge(h, 1);
+	h.report("audit1");
+	h.integrate(" release/v2 ");
+	assert.equal(h.state.deliveries.at(-1)!.target, "release/v2");
+	assert.match(
+		orderProblems(h.state, { do: "integrate" }).join(),
+		/^The run is merged into release\/v2 already, as main1\./,
+	);
+});
