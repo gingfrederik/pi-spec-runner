@@ -69,7 +69,6 @@ export async function takeLease(
 	onLost: (by: Owner) => void,
 	{ beat_ms = 30_000, settle_ms = 200 }: { beat_ms?: number; settle_ms?: number } = {},
 ): Promise<{ lease: Lease } | { held_by: Owner }> {
-	// pid directly before boot_id: the orchestrator's launch file reads the two with sed (`pid_in` in orchestrator.ts).
 	const beat = () => writeJson(file, { pid: process.pid, boot_id: bootId(), session_id, beat: new Date().toISOString() });
 
 	const holder = readIntact<Owner>(file);
