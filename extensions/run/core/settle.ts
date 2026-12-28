@@ -25,8 +25,8 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			return;
 		}
 		case "setup": {
-			const { setup } = answer as AnswerTo<"setup">;
-			s.setup = { ...setup, checks: setup.checks.map(newCheck) };
+			const { max_lanes, ...rest } = (answer as AnswerTo<"setup">).setup;
+			s.setup = { ...rest, ...(max_lanes !== undefined && { max_lanes }), checks: rest.checks.map(newCheck) };
 			return;
 		}
 		case "split":
