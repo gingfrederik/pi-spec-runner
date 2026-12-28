@@ -374,7 +374,7 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	const currentHost = (): RunHost => {
 		const current = getActive();
 		if (!current) throw new Error("No spec-runner run is attached to this session.");
-		if (current.lost) throw new Error("This session lost its lease and no longer drives this run.");
+		if (current.lost) throw new Error("This is not recorded: this session lost its lease and no longer drives this run.");
 		return current.host;
 	};
 	const failOn = (problems: string[]) => {
