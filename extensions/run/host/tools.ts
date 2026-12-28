@@ -153,7 +153,7 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 			if (cancelled || closed) {
 				if ("lease" in taken) {
 					if (!lost.by) {
-						if (record) pi.appendEntry(ROLE_ENTRY, record);
+						if (closed && record) pi.appendEntry(ROLE_ENTRY, record);
 						lastIfCancelled = dir.root;
 					}
 					release();
@@ -181,7 +181,7 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 				if (cancelled || closed) {
 					await created.stop();
 					if (!lost.by) {
-						if (record) pi.appendEntry(ROLE_ENTRY, record);
+						if (closed && record) pi.appendEntry(ROLE_ENTRY, record);
 						lastIfCancelled = dir.root;
 					}
 					release();

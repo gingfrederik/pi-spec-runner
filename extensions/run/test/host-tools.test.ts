@@ -678,6 +678,44 @@ test("start_run rejects when slot.attach returns false and slot.attach rejects o
 	assert.equal(slotCancel.current, null);
 });
 
+test("cancelling a pending slot.attach via detach() or superseding attach() does not persist ROLE_ENTRY", async (t) => {
+	// 1. Cancelled during takeLease settle via slot.detach().
+	const dir1 = runDir(makeTmp(t));
+	saveState(dir1, aRun(makeTmp(t), { slug: "run-1" }));
+	const f1 = fakePi();
+	const slot1 = createOrchestratorSlot(f1.pi);
+	t.after(() => f1.shutdown());
+
+	const attaching1 = slot1.attach({ run: dir1.root }, f1.ctx, {
+		record: { role: "orchestrator", run: dir1.root, session_id: "s-test" },
+	});
+	await slot1.detach();
+	assert.equal(await attaching1, false);
+	assert.equal(slot1.current, null);
+	assert.deepEqual(f1.entries, []);
+	assert.equal(fs.existsSync(dir1.owner), false);
+
+	// 2. Cancelled during takeLease settle via superseding slot.attach() whose target is held.
+	const dir2 = runDir(makeTmp(t));
+	saveState(dir2, aRun(makeTmp(t), { slug: "run-2" }));
+	writeJson(dir2.owner, { pid: process.ppid, boot_id: bootId(), session_id: "other", beat: new Date().toISOString() });
+	const f2 = fakePi();
+	const slot2 = createOrchestratorSlot(f2.pi);
+	t.after(() => f2.shutdown());
+
+	const first = slot2.attach({ run: dir1.root }, f2.ctx, {
+		record: { role: "orchestrator", run: dir1.root, session_id: "s-test" },
+	});
+	const second = await slot2.attach({ run: dir2.root }, f2.ctx, {
+		record: { role: "orchestrator", run: dir2.root, session_id: "s-test" },
+	});
+	assert.equal(await first, false);
+	assert.equal(second, false);
+	assert.equal(slot2.current, null);
+	assert.deepEqual(f2.entries, []);
+	assert.equal(fs.existsSync(dir1.owner), false);
+});
+
 test("offerStart registers start_run with optional base_branch", () => {
 	const f = fakePi();
 	const slot = createOrchestratorSlot(f.pi);
