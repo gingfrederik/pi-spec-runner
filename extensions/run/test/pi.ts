@@ -72,7 +72,7 @@ async function openPi(
 	const body = [
 		"#!/bin/bash",
 		`export PATH=${shellQuote(process.env.PATH ?? "")}`,
-		"unset OSC7577_TOKEN PI_HIDE_STATUS PI_PROGRAM_STATUS",
+		"unset OSC7577_TOKEN PI_HIDE_STATUS PI_PROGRAM_STATUS SPEC_RUNNER_ROLE",
 		exportLines(env),
 		`cd ${shellQuote(cwd)} || exit 1`,
 		`echo $$ > ${shellQuote(pidFile)}`,
