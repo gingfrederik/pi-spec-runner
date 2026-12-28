@@ -215,11 +215,15 @@ async function showRun(run: RunState, spec: string, hand: HandOver, dir: RunDir,
 		throw new Error(`The run ${run.slug} is of another spec, ${run.spec}. Rename this one, so that the two have different names.`);
 	}
 	const { how } = await openTab(run, dir, caller);
+	const requested = hand.base_branch?.trim() || "";
 	return [
 		`The run \`${run.slug}\` exists; its tab was ${how === "shown" ? "shown" : "reopened"}.`,
 		...whereIs(run, dir, caller.agent_dir),
 		...(run.ended ? [`It has ended. Its report: ${dir.report}`] : []),
 		...(hand.notes.length || hand.references.length ? ["The notes and references of this call were not taken."] : []),
+		...(requested && requested !== run.main_branch
+			? [`The base branch \`${requested}\` of this call was not taken; this run keeps \`${run.main_branch}\`.`]
+			: []),
 	].join("\n");
 }
 

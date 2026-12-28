@@ -502,3 +502,14 @@ test("missing explicit base_branch is refused even if integration branch exists,
 	write(empty, { [NAME]: SPEC });
 	await assert.rejects(startRun(s.hand, { ...s.caller, cwd: empty }), /no branch main/i);
 });
+
+test("re-calling start_run on an existing run with a different base_branch notes that the run keeps its base branch", async (t) => {
+	const s = setUp(t);
+	await startRun(s.hand, s.caller);
+	const same = await startRun({ ...s.hand, base_branch: "  main  " }, s.caller);
+	assert.doesNotMatch(same, /base branch/i);
+	const blank = await startRun({ ...s.hand, base_branch: "   " }, s.caller);
+	assert.doesNotMatch(blank, /base branch/i);
+	const diff = await startRun({ ...s.hand, base_branch: "release" }, s.caller);
+	assert.match(diff, /base branch `release` of this call was not taken; this run keeps `main`/);
+});
