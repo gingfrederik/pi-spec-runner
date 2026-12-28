@@ -467,7 +467,7 @@ test("base branch defaults to current branch, falls back on detached HEAD, and h
 	const run1 = loadState(s1.dir)!;
 	assert.deepEqual([run1.main_branch, run1.base_commit], ["feat/x", featHead]);
 	assert.match(text1, /^- base branch: feat\/x$/m);
-	assert.match(text1, new RegExp(`^- integration branch: my-feature \\(${path.join(s1.main, ".worktrees/my-feature")}\\)$`, "m"));
+	assert.ok(text1.split("\n").includes(`- integration branch: my-feature (${path.join(s1.main, ".worktrees/my-feature")})`), text1);
 
 	// Detached HEAD falls back to mainBranch (main / master)
 	const s2 = setUp(t);

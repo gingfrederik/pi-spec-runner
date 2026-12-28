@@ -747,7 +747,7 @@ test("RunHost applies carried < setup.env < lane_env < step-required & runner ov
 	const launch = fs.readFileSync(s.dir.step("p1-plan").launch, "utf8");
 	assert.match(launch, /^export DOCKER_HOST='unix:\/\/\/orb'$/m);
 	assert.match(launch, /^export PORT='4000'$/m);
-	assert.match(launch, new RegExp(`^export TMPDIR='${tmp}'$`, "m"));
+	assert.ok(launch.split("\n").includes(`export TMPDIR='${tmp}'`), launch);
 	assert.match(launch, /^export PI_HIDE_STATUS='1'$/m);
 	assert.match(launch, /^export PI_PROGRAM_STATUS='0'$/m);
 	assert.match(launch, /^export PI_CODING_AGENT_DIR='\/runner'$/m);
