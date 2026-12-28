@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { defaultRun } from "../../worktree/fill.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { readJson, runDir, writeJson } from "../io/dir.ts";
-import { carriedEnv, closeStep, contractText, laneEnv, launchStep, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { carriedEnv, closeStep, contractText, laneEnv, launchFile, launchStep, runnerEnv, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
 import { type Multiplexer, multiplexer } from "../io/mux.ts";
 import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
@@ -208,10 +208,129 @@ test("real tmux: the recorded window is the one that was opened", { skip: noTmux
 	assert.deepEqual([exit_code, recorded], [3, handle]);
 });
 
-test("a tab is given our agent folder and the variables of a dry run, when we have them", () => {
-	const ours = { PI_CODING_AGENT_DIR: "/x", SPEC_RUNNER_HOME: "/y", SPEC_RUNNER_FLAGS: "[]" };
-	assert.deepEqual(carriedEnv({ ...ours, PI_HIDE_STATUS: "1", HOME: "/h" }), ours);
-	assert.deepEqual(carriedEnv({ HOME: "/h" }), {});
+test("carriedEnv preserves caller shell exports and strips terminal, mux, session, and invalid keys", () => {
+	const kept = {
+		HOME: "/h",
+		DOCKER_HOST: "unix:///Users/me/.orbstack/run/docker.sock",
+		GOPATH: "/go",
+		AWS_PROFILE: "dev",
+		HTTP_PROXY: "http://127.0.0.1:8080",
+		NVM_DIR: "/Users/me/.nvm",
+		PI_CODING_AGENT_DIR: "/x",
+		SPEC_RUNNER_HOME: "/y",
+		SPEC_RUNNER_FLAGS: "[]",
+		EMPTY_VAL: "",
+	};
+	const stripped: Record<string, string | undefined> = {
+		UNDEF: undefined,
+		PATH: "/usr/bin",
+		PWD: "/tmp",
+		OLDPWD: "/",
+		SHLVL: "2",
+		_: "/bin/zsh",
+		TERM: "xterm-256color",
+		TERM_PROGRAM: "Rex",
+		TERM_PROGRAM_VERSION: "1.0",
+		TERM_SESSION_ID: "abc",
+		COLORTERM: "truecolor",
+		SHELL: "/bin/zsh",
+		COLUMNS: "120",
+		LINES: "40",
+		OSC7577_TOKEN: "tok",
+		PI_SESSION_ID: "sid",
+		PI_HIDE_STATUS: "0",
+		PI_PROGRAM_STATUS: "1",
+		PI_AUTO_RESUME_PAUSE_DIR: "/p",
+		PI_INTERCOM_ASK_TIMEOUT_MS: "100",
+		SPEC_RUNNER_ROLE: "{}",
+		TMUX: "/tmp/tmux,1,0",
+		TMUX_PANE: "%1",
+		REX_BLOCK: "block:1",
+		KITTY_WINDOW_ID: "1",
+		ITERM_SESSION_ID: "w0",
+		WEZTERM_PANE: "0",
+		GHOSTTY_RESOURCES_DIR: "/g",
+		VTE_VERSION: "7000",
+		WINDOWID: "123",
+		STY: "123.pts",
+		LC_TERMINAL: "iTerm2",
+		LC_TERMINAL_VERSION: "3.5",
+		"BASH_FUNC_myfn%%": "() { echo hi; }",
+		BASH_FUNC_plain: "() { echo hi; }",
+		"BAD-KEY": "1",
+		"1STARTS_DIGIT": "1",
+	};
+	assert.deepEqual(carriedEnv({ ...kept, ...stripped }), kept);
+	assert.deepEqual(runnerEnv({ ...kept, OTHER: "z" }), {
+		PI_CODING_AGENT_DIR: "/x",
+		SPEC_RUNNER_HOME: "/y",
+		SPEC_RUNNER_FLAGS: "[]",
+	});
+});
+
+test("launchFile enforces env precedence: carried < setup.env < lane_env < step-required flags & launch.env", async (t) => {
+	const s = setUp(
+		t,
+		{},
+		{
+			env: {
+				PORT: "4000",
+				SHARED: "from-setup",
+				PI_HIDE_STATUS: "0",
+				PI_PROGRAM_STATUS: "1",
+				PI_INTERCOM_ASK_TIMEOUT_MS: "5",
+				PI_AUTO_RESUME_PAUSE_DIR: "/wrong",
+				SPEC_RUNNER_ROLE: "bogus",
+				PI_CODING_AGENT_DIR: "/repo-agent",
+			},
+			lane_env: [{}, { PORT: "4001" }],
+		},
+	);
+	await launchStep(
+		s.run,
+		s.dir,
+		{
+			...s.launch,
+			lane: 1,
+			carried: { DOCKER_HOST: "unix:///orb", PORT: "3000", SHARED: "from-shell", PI_HIDE_STATUS: "0" },
+			env: { SPEC_RUNNER_ROLE: '{"role":"step"}', PI_CODING_AGENT_DIR: "/runner-agent" },
+		},
+		s.tools,
+	);
+	s.start();
+	const { env } = s.pi()!;
+	assert.deepEqual(
+		{
+			DOCKER_HOST: env.DOCKER_HOST,
+			SHARED: env.SHARED,
+			PORT: env.PORT,
+			PI_HIDE_STATUS: env.PI_HIDE_STATUS,
+			PI_PROGRAM_STATUS: env.PI_PROGRAM_STATUS,
+			PI_INTERCOM_ASK_TIMEOUT_MS: env.PI_INTERCOM_ASK_TIMEOUT_MS,
+			PI_AUTO_RESUME_PAUSE_DIR: env.PI_AUTO_RESUME_PAUSE_DIR,
+			SPEC_RUNNER_ROLE: env.SPEC_RUNNER_ROLE,
+			PI_CODING_AGENT_DIR: env.PI_CODING_AGENT_DIR,
+		},
+		{
+			DOCKER_HOST: "unix:///orb",
+			SHARED: "from-setup",
+			PORT: "4001",
+			PI_HIDE_STATUS: "1",
+			PI_PROGRAM_STATUS: "0",
+			PI_INTERCOM_ASK_TIMEOUT_MS: "1800000",
+			PI_AUTO_RESUME_PAUSE_DIR: "/agent/state/spec-runner-paused",
+			SPEC_RUNNER_ROLE: '{"role":"step"}',
+			PI_CODING_AGENT_DIR: "/runner-agent",
+		},
+	);
+});
+
+test("launchFile uses launch.model and launch.thinking overrides when provided, else run defaults", (t) => {
+	const s = setUp(t, { model: "orig/m", thinking: "low" });
+	const overridden = launchFile(s.run, { ...s.launch, model: "new/m", thinking: "xhigh" }, s.files, s.tools);
+	assert.match(overridden, /'--model' 'new\/m' '--thinking' 'xhigh'/);
+	const fallback = launchFile(s.run, s.launch, s.files, s.tools);
+	assert.match(fallback, /'--model' 'orig\/m' '--thinking' 'low'/);
 });
 
 test("sessionRuns: its pi runs in an open window, and nothing is known without a record", async (t) => {

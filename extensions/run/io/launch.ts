@@ -15,8 +15,11 @@ export type StepLaunch = {
 	lane: number; // 0 for an audit
 	contract: string; // from contractText
 	prompt: string;
+	carried?: Record<string, string>;
 	env: Record<string, string>; // for our extension in the step's session; wins over the repo's variables
 	flags?: string[]; // more flags for this pi
+	model?: string;
+	thinking?: string;
 };
 /**
  * `process.json`, written by the launch file. `handle` is its window while the shell runs (`shellOf`);
@@ -86,17 +89,18 @@ export function pauseDir(agent_dir: string): string {
 export function launchFile(run: RunState, launch: StepLaunch, files: StepDir, { agent_dir, PATH }: { agent_dir: string; PATH: string }): string {
 	const q = shellQuote;
 	const env = {
+		...launch.carried,
+		...laneEnv(run.setup, launch.lane),
 		PI_INTERCOM_ASK_TIMEOUT_MS: "1800000",
 		// Nobody looks at the pane, and nobody attends a step: no footer or widgets, a pause is told by a
 		// file, and no state goes to the terminal, where Rex would raise a badge or a sound for every step.
 		PI_HIDE_STATUS: "1",
 		PI_PROGRAM_STATUS: "0",
 		PI_AUTO_RESUME_PAUSE_DIR: pauseDir(agent_dir),
-		...laneEnv(run.setup, launch.lane),
 		...launch.env,
 	};
 	const pi = [
-		"--session-id", launch.session_id, "--model", run.model, "--thinking", run.thinking,
+		"--session-id", launch.session_id, "--model", launch.model ?? run.model, "--thinking", launch.thinking ?? run.thinking,
 		run.trust ? "--approve" : "--no-approve", // so no tab waits at pi's trust prompt
 		...(run.setup?.pi_flags ?? []), ...(launch.flags ?? []),
 		"--append-system-prompt", files.contract, "-n", `${run.slug} ${launch.step}`, launch.prompt,
@@ -148,11 +152,62 @@ export async function launchStep(
 	}
 }
 
-const CARRIED = ["PI_CODING_AGENT_DIR", "SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS"];
+const RUNNER_ENV_KEYS = new Set(["PI_CODING_AGENT_DIR", "SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS"]);
 
-/** What a new tab does not get from us: it starts with the login shell's environment. */
+const CARRIED_DENY = new Set([
+	"PATH",
+	"PWD",
+	"OLDPWD",
+	"SHLVL",
+	"_",
+	"TERM",
+	"TERM_PROGRAM",
+	"TERM_PROGRAM_VERSION",
+	"TERM_SESSION_ID",
+	"COLORTERM",
+	"SHELL",
+	"COLUMNS",
+	"LINES",
+	"OSC7577_TOKEN",
+	"PI_SESSION_ID",
+	"PI_HIDE_STATUS",
+	"PI_PROGRAM_STATUS",
+	"PI_AUTO_RESUME_PAUSE_DIR",
+	"PI_INTERCOM_ASK_TIMEOUT_MS",
+	"SPEC_RUNNER_ROLE",
+]);
+
+const CARRIED_DENY_PREFIXES = [
+	"TMUX",
+	"REX_",
+	"KITTY_",
+	"ITERM_",
+	"WEZTERM_",
+	"GHOSTTY_",
+	"VTE_",
+	"WINDOWID",
+	"STY",
+	"LC_TERMINAL",
+	"BASH_FUNC_",
+];
+
+export function runnerEnv(env: Record<string, string> = {}): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(env).filter(([key, value]) => value !== undefined && RUNNER_ENV_KEYS.has(key)),
+	);
+}
+
+/** Caller shell exports carried into step tabs, stripping terminal, mux, session, and invalid keys. */
 export function carriedEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
-	return Object.fromEntries(CARRIED.flatMap((name) => (env[name] ? [[name, env[name]]] : [])));
+	return Object.fromEntries(
+		Object.entries(env).filter(
+			(entry): entry is [string, string] =>
+				entry[1] !== undefined &&
+				/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry[0]) &&
+				!CARRIED_DENY.has(entry[0]) &&
+				!CARRIED_DENY_PREFIXES.some((p) => entry[0].startsWith(p)),
+		),
+	);
 }
 
 /** Its pi runs in an open window. Null: the launch file has not written its record yet. */
