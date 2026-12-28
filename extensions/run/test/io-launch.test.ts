@@ -208,7 +208,7 @@ test("real tmux: the recorded window is the one that was opened", { skip: noTmux
 	assert.deepEqual([exit_code, recorded], [3, handle]);
 });
 
-test("carriedEnv preserves caller shell exports and strips terminal, mux, session, and invalid keys", () => {
+test("carriedEnv preserves caller shell exports and strips terminal, mux, session, and invalid keys", (t) => {
 	const kept = {
 		HOME: "/h",
 		DOCKER_HOST: "unix:///Users/me/.orbstack/run/docker.sock",
@@ -272,6 +272,15 @@ test("carriedEnv preserves caller shell exports and strips terminal, mux, sessio
 		SPEC_RUNNER_HOME: "/y",
 		SPEC_RUNNER_FLAGS: "[]",
 	});
+	assert.deepEqual(runnerEnv({ PI_CODING_AGENT_DIR: "", SPEC_RUNNER_HOME: "", SPEC_RUNNER_FLAGS: "" }), {});
+	const s = setUp(t, {}, { env: { PI_CODING_AGENT_DIR: "/repo-agent" } });
+	const script = launchFile(
+		s.run,
+		{ ...s.launch, carried: { PI_CODING_AGENT_DIR: "" }, env: { ...s.launch.env, ...runnerEnv({ PI_CODING_AGENT_DIR: "" }) } },
+		s.files,
+		{ agent_dir: s.tools.agent_dir, PATH: s.tools.PATH },
+	);
+	assert.ok(script.split("\n").includes("export PI_CODING_AGENT_DIR='/repo-agent'"), script);
 });
 
 test("launchFile enforces env precedence: carried < setup.env < lane_env < step-required flags & launch.env", async (t) => {

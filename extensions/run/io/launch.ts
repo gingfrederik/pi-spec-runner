@@ -199,7 +199,7 @@ const CARRIED_DENY_PREFIXES = [
 
 export function runnerEnv(env: Record<string, string> = {}): Record<string, string> {
 	return Object.fromEntries(
-		Object.entries(env).filter(([key, value]) => value !== undefined && RUNNER_ENV_KEYS.has(key)),
+		Object.entries(env).filter(([key, value]) => Boolean(value) && RUNNER_ENV_KEYS.has(key)),
 	);
 }
 
