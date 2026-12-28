@@ -54,6 +54,7 @@ export type OrchestratorSlot = {
 export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 	let active: AttachedRun | null = null;
 	let pending: { dir: RunDir; cancel: () => void; done: Promise<string | null> } | null = null;
+	let detaching: Promise<string | null> | null = null;
 	let wired = false;
 	let closed = false;
 
@@ -65,23 +66,45 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 	};
 
 	const detachActive = async (): Promise<string | null> => {
-		if (!active) return null;
-		const entry = active;
-		active = null;
-		await entry.host.stop();
-		entry.release();
-		return entry.lost ? null : entry.dir.root;
+		let last: string | null = null;
+		while (detaching || active) {
+			if (detaching) {
+				last = await detaching;
+				continue;
+			}
+			const entry = active!;
+			active = null;
+			const work = (async () => {
+				try {
+					await entry.host.stop();
+				} finally {
+					entry.release();
+				}
+				return entry.lost ? null : entry.dir.root;
+			})();
+			detaching = work;
+			try {
+				last = await work;
+			} finally {
+				if (detaching === work) detaching = null;
+			}
+		}
+		return last;
 	};
 
 	const detach = async (): Promise<string | null> => {
 		let pendingLast: string | null = null;
-		if (pending) {
-			const p = pending;
-			pending = null;
-			p.cancel();
-			pendingLast = await p.done;
+		let activeLast: string | null = null;
+		while (pending || detaching || active) {
+			if (pending) {
+				const p = pending;
+				p.cancel();
+				const last = await p.done;
+				if (last) pendingLast = last;
+			} else {
+				activeLast = await detachActive();
+			}
 		}
-		const activeLast = await detachActive();
 		return pendingLast ?? activeLast;
 	};
 
@@ -104,16 +127,15 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 			ctx.ui.notify(msg, "warning");
 			return false;
 		}
-		if (pending) {
-			const p = pending;
-			pending = null;
-			p.cancel();
-			await p.done;
-			if (closed) return false;
-		}
-		// Re-attaching the same run (e.g. after losing its lease) must detach upfront so prev.release() cannot delete the new lease.
-		if (active && active.dir.root === dir.root) {
-			await detachActive();
+		// Drain any in-flight pending attach or detach, and detach upfront when re-attaching the same run so prev.release() cannot delete the new lease.
+		while (pending || detaching || (active && active.dir.root === dir.root)) {
+			if (pending) {
+				const p = pending;
+				p.cancel();
+				await p.done;
+			} else {
+				await detachActive();
+			}
 			if (closed) return false;
 		}
 
@@ -178,7 +200,7 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 				);
 				host = created;
 				writeAtomic(dir.orchestrator.contract, orchestratorText(created.state, dir));
-				if (active) await detachActive();
+				if (active || detaching) await detachActive();
 				if (cancelled || closed) {
 					await created.stop();
 					if (!lost.by) {
@@ -194,12 +216,13 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 					if (throwOnHeld) throw new Error(`Process ${lost.by.pid} drives this run. Use its tab.`);
 					return false;
 				}
+				created.start();
 				if (record) pi.appendEntry(ROLE_ENTRY, record);
 				ensureWired();
 				active = { dir, host: created, release, lost: false };
-				created.start();
 				return true;
 			} catch (e) {
+				if (active?.host === host) active = null;
 				await host?.stop();
 				release();
 				throw e;

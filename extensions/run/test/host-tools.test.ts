@@ -782,3 +782,169 @@ test("modelConfigOf reads live ctx.model and pi.getThinkingLevel with fallback t
 	ctx.model = undefined;
 	assert.deepEqual(read(), { model: "fallback/m", thinking: "low" });
 });
+
+test("session_shutdown waits for in-flight detachActive() from slot.detach() and same-run re-attach before returning and preserves driven[LAST]", async (t) => {
+	const LAST = Symbol.for("pi-spec-runner.last-run");
+	const prev = (globalThis as Record<symbol, unknown>)[LAST];
+	t.after(() => void ((globalThis as Record<symbol, unknown>)[LAST] = prev));
+	delete (globalThis as Record<symbol, unknown>)[LAST];
+
+	// 1. Direct slot.detach() in-flight when session_shutdown fires.
+	const dirA = runDir(makeTmp(t));
+	saveState(dirA, aRun(makeTmp(t), { slug: "run-a" }));
+	const f1 = fakePi();
+	const slot1 = createOrchestratorSlot(f1.pi);
+	assert.equal(await slot1.attach({ run: dirA.root }, f1.ctx), true);
+
+	let releaseStop1!: () => void;
+	const stopGate1 = new Promise<void>((r) => {
+		releaseStop1 = r;
+	});
+	t.after(() => releaseStop1());
+	t.after(() => f1.shutdown());
+	const origStop1 = slot1.current!.host.stop.bind(slot1.current!.host);
+	slot1.current!.host.stop = async () => {
+		await stopGate1;
+		await origStop1();
+	};
+
+	const detaching = slot1.detach();
+	let shutdownDone1 = false;
+	const shuttingDown1 = f1.shutdown().then(() => {
+		shutdownDone1 = true;
+	});
+	await new Promise<void>((r) => setImmediate(r));
+	assert.equal(shutdownDone1, false, "session_shutdown must wait for in-flight detachActive()");
+	assert.equal(fs.existsSync(dirA.owner), true);
+
+	releaseStop1();
+	await shuttingDown1;
+	await detaching;
+	assert.equal(fs.existsSync(dirA.owner), false);
+	assert.equal((globalThis as Record<symbol, unknown>)[LAST], dirA.root);
+
+	// 2. Same-run re-attach in-flight in detachActive() (before pending is set) when session_shutdown fires.
+	delete (globalThis as Record<symbol, unknown>)[LAST];
+	const f2 = fakePi();
+	const slot2 = createOrchestratorSlot(f2.pi);
+	assert.equal(await slot2.attach({ run: dirA.root }, f2.ctx), true);
+
+	let releaseStop2!: () => void;
+	const stopGate2 = new Promise<void>((r) => {
+		releaseStop2 = r;
+	});
+	t.after(() => releaseStop2());
+	t.after(() => f2.shutdown());
+	const origStop2 = slot2.current!.host.stop.bind(slot2.current!.host);
+	slot2.current!.host.stop = async () => {
+		await stopGate2;
+		await origStop2();
+	};
+
+	const reattaching = slot2.attach({ run: dirA.root }, f2.ctx);
+	let shutdownDone2 = false;
+	const shuttingDown2 = f2.shutdown().then(() => {
+		shutdownDone2 = true;
+	});
+	await new Promise<void>((r) => setImmediate(r));
+	assert.equal(shutdownDone2, false, "session_shutdown must wait for same-run re-attach detachActive()");
+	assert.equal(fs.existsSync(dirA.owner), true);
+
+	releaseStop2();
+	await shuttingDown2;
+	assert.equal(await reattaching, false);
+	assert.equal(fs.existsSync(dirA.owner), false);
+	assert.equal((globalThis as Record<symbol, unknown>)[LAST], dirA.root);
+});
+
+test("pending is kept intact until finally: session_shutdown waits for cancelling takeLease and overlapping attaches do not orphan", async (t) => {
+	const dirA = runDir(makeTmp(t));
+	saveState(dirA, aRun(makeTmp(t), { slug: "run-a" }));
+	const dirB = runDir(makeTmp(t));
+	saveState(dirB, aRun(makeTmp(t), { slug: "run-b" }));
+	const dirC = runDir(makeTmp(t));
+	saveState(dirC, aRun(makeTmp(t), { slug: "run-c" }));
+
+	// 1. session_shutdown while attach(dirB) is cancelling pending attach(dirA) must wait until dirA.owner is released.
+	const f1 = fakePi();
+	const slot1 = createOrchestratorSlot(f1.pi);
+	t.after(() => f1.shutdown());
+	const a1 = slot1.attach({ run: dirA.root }, f1.ctx);
+	assert.equal(fs.existsSync(dirA.owner), true);
+	const a2 = slot1.attach({ run: dirB.root }, f1.ctx);
+	let shutdownDone1 = false;
+	const sd1 = f1.shutdown().then(() => {
+		shutdownDone1 = true;
+	});
+	await new Promise<void>((r) => setImmediate(r));
+	assert.equal(shutdownDone1, false, "session_shutdown must wait for cancelling attach(dirA)");
+	await sd1;
+	assert.equal(fs.existsSync(dirA.owner), false);
+	assert.equal(fs.existsSync(dirB.owner), false);
+	assert.equal(await a1, false);
+	assert.equal(await a2, false);
+	assert.equal(slot1.current, null);
+
+	// 2. session_shutdown while slot.detach() is cancelling pending attach(dirA) must wait until dirA.owner is released.
+	const f2 = fakePi();
+	const slot2 = createOrchestratorSlot(f2.pi);
+	t.after(() => f2.shutdown());
+	const b1 = slot2.attach({ run: dirA.root }, f2.ctx);
+	assert.equal(fs.existsSync(dirA.owner), true);
+	const det = slot2.detach();
+	let shutdownDone2 = false;
+	const sd2 = f2.shutdown().then(() => {
+		shutdownDone2 = true;
+	});
+	await new Promise<void>((r) => setImmediate(r));
+	assert.equal(shutdownDone2, false, "session_shutdown must wait for slot.detach() cancelling attach(dirA)");
+	await sd2;
+	await det;
+	assert.equal(fs.existsSync(dirA.owner), false);
+	assert.equal(await b1, false);
+
+	// 3. Three overlapping attach() calls must serialize cleanly so only the latest wins without orphaning.
+	const f3 = fakePi();
+	const slot3 = createOrchestratorSlot(f3.pi);
+	t.after(() => f3.shutdown());
+	const c1 = slot3.attach({ run: dirA.root }, f3.ctx);
+	const c2 = slot3.attach({ run: dirB.root }, f3.ctx);
+	const c3 = slot3.attach({ run: dirC.root }, f3.ctx);
+	const [r1, r2, r3] = await Promise.all([c1, c2, c3]);
+	assert.deepEqual([r1, r2, r3], [false, false, true]);
+	assert.equal(slot3.current?.dir.root, dirC.root);
+	assert.equal(fs.existsSync(dirA.owner), false);
+	assert.equal(fs.existsSync(dirB.owner), false);
+	assert.equal(fs.existsSync(dirC.owner), true);
+});
+
+test("slot.attach leaves slot.current null and releases lease when created.start() throws", async (t) => {
+	const dirA = runDir(makeTmp(t));
+	saveState(dirA, aRun(makeTmp(t), { slug: "run-a" }));
+	const dirB = runDir(makeTmp(t));
+	saveState(dirB, aRun(makeTmp(t), { slug: "run-b" }));
+
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+	f.ctx.ui.getEditorText = () => {
+		throw new Error("editor unavailable");
+	};
+
+	await assert.rejects(
+		slot.attach({ run: dirA.root }, f.ctx, {
+			record: { role: "orchestrator", run: dirA.root, session_id: "s-test" },
+		}),
+		/editor unavailable/,
+	);
+	assert.equal(slot.current, null);
+	assert.equal(fs.existsSync(dirA.owner), false);
+	assert.equal(f.emitBeforeAgentStart()["spec-runner"], undefined);
+	assert.deepEqual(f.entries, []);
+
+	// Subsequent attach works cleanly once getEditorText stops throwing.
+	f.ctx.ui.getEditorText = () => "";
+	assert.equal(await slot.attach({ run: dirB.root }, f.ctx), true);
+	assert.equal(slot.current?.dir.root, dirB.root);
+	assert.ok(f.emitBeforeAgentStart()["spec-runner"]?.includes("`run-b`"));
+});
