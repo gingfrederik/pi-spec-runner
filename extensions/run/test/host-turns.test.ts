@@ -432,7 +432,7 @@ test("an answer without a question is told so", async (t) => {
 });
 
 test("a note is recorded once, and a wrong one is refused", async (t) => {
-	const s = setUp(t, { plans: [newPlan(1, "split", planDraft("a")), newPlan(2, "split", planDraft("b"))] });
+	const s = setUp(t, { plans: [newPlan(1, "split", planDraft("a", { paths: ["a"] })), newPlan(2, "split", planDraft("b", { depends_on: [1], paths: ["b"] }))] });
 	s.sim.play = () => "silent";
 	s.host.start();
 	await until(() => !!s.host.state.plans[0].steps[0]?.handle, "the step");
@@ -503,7 +503,7 @@ const ENDED: Partial<RunState> = {
 	plans: [{ ...newPlan(1, "split", planDraft("a")), status: "merged", merged: { commit: "c1", at: "2026-01-01T00:00:00Z", leaked_plan_files: [], stayed: null } }],
 	head: "0000000000000000000000000000000000000000", opening: { text: "Done." }, ended: "2026-01-01T00:00:00Z",
 };
-const blue: Order = { do: "feedback", scope: "Make it blue.", paths: [] };
+const blue: Order = { do: "feedback", scope: "Make it blue.", paths: ["a"] };
 const NOT_HIS = ["Only a message that the owner types in this tab can start this."];
 
 for (const [name, before, taken] of [
@@ -530,7 +530,7 @@ test("one message is one order, and one that cannot be taken can be corrected", 
 	const s = setUp(t, ENDED);
 	s.host.start();
 	s.host.ownerSpoke();
-	assert.deepEqual(s.host.order({ do: "feedback", scope: " ", paths: [] }), ["The scope is empty: write what the owner wants to be different."]);
+	assert.deepEqual(s.host.order({ do: "feedback", scope: " ", paths: ["a"] }), ["The scope is empty: write what the owner wants to be different."]);
 	assert.deepEqual(s.host.order({ do: "integrate" }), []);
 	assert.deepEqual(s.host.order(blue), ["The run has not ended yet."]); // the true reason: he did type it
 	await until(() => s.host.state.ended !== null, "the end of the refused order");
