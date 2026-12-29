@@ -255,6 +255,17 @@ test("a check that hangs in the baseline keeps its time limit, also when the bas
 	assert.deepEqual([h.state.problems!.length, h.state.baseline!.results[0].limit_min, limit()], [2, 240, [60]]);
 });
 
+test("a check that is red in the baseline, but finished within the longer limit, keeps that limit", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const work = h.work.bind(h);
+	h.work = (w) => (w.do === "baseline"
+		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: false, log: "l", limit_min: 240 }] })
+		: work(w));
+	h.holdProblems();
+	h.go();
+	assert.deepEqual(h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min), [240]);
+});
+
 test("a red check is named with its command and its log, and a prompt check with its session", () => {
 	const h = new Host({ plans: [draft("a")], checks: ["test", "lint", "types"], prompts: ["look", "call"] });
 	h.go();
