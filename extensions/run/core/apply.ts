@@ -42,9 +42,10 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "baseline_done": {
 			if (!finished(s, "baseline")) return false;
 			s.baseline = { results: e.results, at: e.at };
-			for (const { check: name, limit_min } of e.results) {
+			for (const { check: name, ok, limit_min } of e.results) {
 				const check = s.setup?.checks.find((c) => c.name === name);
-				if (check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
+				// Only one that passed: a red one is done again with `again`, and its limit would grow 4 times each time.
+				if (ok && check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
 			}
 			const red = e.results.filter((r) => !r.ok).map((r) => r.check);
 			if (red.length) {

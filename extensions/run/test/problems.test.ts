@@ -240,6 +240,21 @@ test("a red baseline that is done again runs again, and is asked about again", (
 	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution?.do ?? null]), [["P1", "again"], ["P2", null]]);
 });
 
+test("a check that hangs in the baseline keeps its time limit, also when the baseline is done again", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const limit = () => h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min);
+	const work = h.work.bind(h);
+	// As `runBaseline` does it: the second try has 4 times the limit, and here it hangs too.
+	h.work = (w) => (w.do === "baseline"
+		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: true, log: "l", limit_min: 4 * Number(limit()[0]) }] })
+		: work(w));
+	h.holdProblems();
+	h.go();
+	assert.deepEqual([h.state.baseline!.results[0].limit_min, limit()], [240, [60]]);
+	h.resolve("again");
+	assert.deepEqual([h.state.problems!.length, h.state.baseline!.results[0].limit_min, limit()], [2, 240, [60]]);
+});
+
 test("a red check is named with its command and its log, and a prompt check with its session", () => {
 	const h = new Host({ plans: [draft("a")], checks: ["test", "lint", "types"], prompts: ["look", "call"] });
 	h.go();

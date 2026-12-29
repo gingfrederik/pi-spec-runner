@@ -50,6 +50,12 @@ const cannotRun: { name: string; run: Partial<Simulated>; what: RegExp; before?:
 		what: /working directory does not exist/,
 		before: (state) => fs.rmSync(state.integration_worktree, { recursive: true }),
 	},
+	{
+		// Before the run undoes what a check left, it copies it, and nobody can read this file.
+		name: "work that throws",
+		run: { checks: [aCheck({ command: "echo s > secret.txt; chmod 0 secret.txt" })] },
+		what: /^EACCES: .*secret\.txt/,
+	},
 ];
 for (const { name, run: x, what, before } of cannotRun)
 	test(`${name} is a problem of the baseline, and the run halts only by the answer`, async (t) => {
