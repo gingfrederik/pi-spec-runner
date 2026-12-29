@@ -40,6 +40,7 @@ export type PromptCheck = Asked & { prompt: string }; // runs as a step session 
 export type Check = CommandCheck | PromptCheck;
 export type CheckResult = {
 	check: string; // Check.name
+	command?: string; // the one that ran: the setup can have another one by now. Left out for a prompt check, and when the checks could not be done
 	ok: boolean; // false after a timeout too
 	timed_out: boolean;
 	ending: string; // of a command: "exit 127", "stopped after 60 minutes", "did not start: …"; "exit 0" for a green result that is used again. "" for a prompt check, and when the checks could not be done

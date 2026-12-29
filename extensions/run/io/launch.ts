@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { defaultRun } from "../../worktree/fill.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
-import { maxLanes, type RunInfo, type RunState, type Setup } from "../core/state.ts";
+import { type RunInfo, type RunState, type Setup } from "../core/state.ts";
 import { readIntact, type RunDir, type StepDir, writeAtomic } from "./dir.ts";
 import { isAlive, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import type { Multiplexer } from "./mux.ts";
@@ -48,10 +48,9 @@ export function contractText(template: string, values: Record<string, string>, r
 	return `${text}\n${about}\n\n${references.map((r) => `- \`${r.path}\`: ${r.about}\n`).join("")}`;
 }
 
-/** The repo's variables for a session or a command in this lane. */
+/** The repo's variables for a session or a command in this lane. The cap does not count here: it can be lowered while a plan runs in a lane above it. */
 export function laneEnv(setup: Setup | null, lane: number): Record<string, string> {
-	const cap = maxLanes(setup);
-	if (!Number.isInteger(lane) || lane < 0 || (cap !== null && lane >= cap)) throw new Error(`there is no lane ${lane}`);
+	if (!Number.isInteger(lane) || lane < 0) throw new Error(`there is no lane ${lane}`);
 	const lanes = setup?.lane_env ?? [{}];
 	if (lane < lanes.length) return { ...setup?.env, ...lanes[lane] };
 	if (lanes.length === 1 && Object.keys(lanes[0]).length === 0) return { ...setup?.env };

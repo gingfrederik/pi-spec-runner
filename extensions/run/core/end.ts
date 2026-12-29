@@ -2,7 +2,7 @@
  * The round at the end of a run: the audit, then the checks that the repo wants at the end, then one
  * gap plan for what both found. One after the other, because they share the integration worktree.
  */
-import { commandsAt, promptDue, promptsAt, verdict } from "./checks.ts";
+import { commandsAt, promptDue, promptsAt, replacedIn, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
 import { addPlan, nextName, openAuditStop } from "./plans.ts";
 import type { Facts, Launch, Work } from "./protocol.ts";
@@ -68,7 +68,8 @@ export function launchOutside(round: number, step: string, kind: StepKind, check
 /** The step to launch again because its session did not open, or else the session for the next prompt check: `<name>-check<k>`. */
 export function sessionDue(name: string, round: number, { steps, checks }: { steps: Step[]; checks: CheckRun | null }): Launch | null {
 	const latest = steps.at(-1);
-	if (latest && !latest.report) return launchOutside(round, latest.name, latest.kind, latest.check);
+	const settled = latest?.kind === "check" && checks?.after === latest.name; // the checks ran again after it
+	if (latest && !latest.report && !settled) return launchOutside(round, latest.name, latest.kind, latest.check);
 	const due = checks && promptDue(checks, steps);
 	return due === null ? null : launchOutside(round, `${name}-check${steps.filter((s) => s.kind === "check").length + 1}`, "check", due);
 }
@@ -76,6 +77,7 @@ export function sessionDue(name: string, round: number, { steps, checks }: { ste
 /** What is left to do in a round. Null: nothing. */
 function roundWork(state: RunState, round: Audit): Work | null {
 	const { g, steps, gaps, incomplete, checks, every_check } = round;
+	if (checks && replacedIn(state, checks).length) return { do: "verify", plan: "end" };
 	const session = sessionDue(`end${g}`, g, round);
 	if (session) return session;
 	if (!gaps && !incomplete) return launchOutside(g, nextName(`audit${g}`, steps, "audit", g), "audit");

@@ -300,8 +300,8 @@ function checkText(run: RunState, dir: RunDir, { step, check }: Launch): StepTex
 /** What a red check is, and what it says: its log, or for a session that did it `found`, the file with what that filed. */
 function failure(run: RunState, { results }: CheckRun, name: string, found = ""): string {
 	const check = run.setup!.checks.find((c) => c.name === name)!;
-	const { log, step } = results.find((r) => r.check === name)!;
-	const what = `Verification fails: ${isPrompt(check) ? name : check.command}`;
+	const { log, step, command = isPrompt(check) ? name : check.command } = results.find((r) => r.check === name)!;
+	const what = `Verification fails: ${command}`;
 	return step ? `${what}\nWhat it found: ${found}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 }
 

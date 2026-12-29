@@ -7,7 +7,7 @@
  * feedback and order the merge again.
  */
 import { pathProblems } from "./answers.ts";
-import { promptDue, redNow, verdict } from "./checks.ts";
+import { promptDue, redNow, replacedIn, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { working } from "./lanes.ts";
 import { addPlan, haltAt, inTail, lastEndStep, planOf, stopOf } from "./plans.ts";
@@ -166,6 +166,7 @@ export function deliveryWork(state: RunState): Work | null {
 	const delivery = openDelivery(state);
 	if (!delivery || isBusy(state, delivery.checks)) return null;
 	const { d, moved, conflict, steps, checks } = delivery;
+	if (checks && replacedIn(state, checks).length) return { do: "verify", plan: "main" };
 	const session = sessionDue(`main${d}`, d, delivery);
 	if (session) return session;
 	// Git goes first: it also ends what an earlier session left unfinished.
@@ -191,7 +192,7 @@ export function refuse(delivery: Delivery, reason: string): void {
 /** Changes `s`: refuses the delivery when its checks are not green. `apply` calls it after every event. */
 export function refuseWhenRed(s: RunState): void {
 	const delivery = openDelivery(s);
-	if (!delivery?.checks || s.doing.length) return;
+	if (!delivery?.checks || s.doing.length || replacedIn(s, delivery.checks).length) return; // replaced: they run again first
 	const { checks, steps } = delivery;
 	const red = redNow(s, checks, steps);
 	const lost = promptDue(checks, steps) === null ? verdict(s, checks).missing : [];

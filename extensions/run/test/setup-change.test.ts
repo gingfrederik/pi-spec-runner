@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Answer, Decision, SetupPatch } from "../core/protocol.ts";
-import { changeSetup } from "../core/setup.ts";
+import { changeSetup, isEmptyPatch } from "../core/setup.ts";
 import { draft, Host } from "./host.ts";
 
 const check = (name: string, command = name) => ({ name, source: "AGENTS.md", command });
@@ -49,7 +49,7 @@ test("after the baseline a changed check has no baseline result, and an unchange
 	h.red["p1 merge"] = ["test", "lint"];
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask compare p1", "ask problem"]);
 	assert.deepEqual(compared, ["lint"]);
-	assert.match(h.state.problems.at(-1)!.what, /^red before its merge: test\n/);
+	assert.equal(h.state.problems.at(-1)!.what, "red before its merge: test\n- `test`: `npm test`, exit 1, log `p1 merge.log`");
 });
 
 test("a patch sets and deletes variables, replaces the install command and the flags, adds a check and removes none", () => {
@@ -116,11 +116,13 @@ test("an empty patch changes and records nothing", () => {
 	changeSetup(s, {}, { problem: "P1", why: "w" }, h.now());
 	assert.deepEqual(s, h.state);
 	const { setup } = h.state;
-	h.resolve("again", { setup: {} });
+	for (const nothing of [{}, { env: {} }, { env: {}, checks: [] }]) h.resolve("again", { setup: nothing });
 	assert.deepEqual([h.state.setup, h.state.setup_changes], [setup, []]);
+	assert.ok(!isEmptyPatch({ pi_flags: [] }) && !isEmptyPatch({ install_command: null }) && !isEmptyPatch({ max_lanes: null }));
 });
 
-test("a red result that was compared before the change does not hold the plan after it", () => {
+/** Plan 1 is at its merge, which failed. Its check `test` is red as in the baseline, and that was compared. */
+function mergeFailed(): Host {
 	const h = held({ plans: [draft("a")], baselineRed: ["test"] });
 	h.resolve("accept");
 	h.report("p1-plan");
@@ -129,28 +131,59 @@ test("a red result that was compared before the change does not hold the plan af
 	h.mergeFails[1] = "conflict";
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask compare p1", "merge p1", "ask problem"]);
 	h.mergeFails = {};
-	assert.equal(h.resolve("again", { setup: { checks: [check("test", "npm test")] } })[0], "merge p1");
+	return h;
+}
+
+test("a red result that was compared does not stand for another command: the checks run again before the merge", () => {
+	const green = mergeFailed();
+	const npmTest = { checks: [check("test", "npm test")] };
+	assert.deepEqual(green.resolve("again", { setup: npmTest }).slice(0, 2), ["verify p1 merge", "merge p1"]);
+	const red = mergeFailed();
+	red.red["p1 merge"] = ["test"];
+	assert.deepEqual(red.resolve("again", { setup: npmTest }), ["verify p1 merge", "ask problem"]);
+	assert.equal(red.state.problems.at(-1)!.what, "red before its merge: test\n- `test`: `npm test`, exit 1, log `p1 merge.log`");
 });
 
-test("a red result of another plan that nobody compared yet is a problem once its check has no baseline result", () => {
-	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], baselineRed: ["test"] });
+/** The start of plan 1 failed, and that is asked. The checks of plan 2 were red as in the baseline, and nobody compared that yet. */
+function comparisonWaits(checks: string[]): Host {
+	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], checks, baselineRed: checks });
 	h.holdProblems();
 	h.go();
 	h.startFails[1] = { reason: "install failed", leftover: false };
-	h.red["p2 start"] = ["test"];
+	h.red["p2 start"] = checks;
 	h.resolve("accept");
-	assert.deepEqual([h.next(), h.plan(2).check_runs[0].compared], [[], []]); // the problem of plan 1 is asked first
+	assert.deepEqual([h.next(), h.plan(2).check_runs[0].compared], [[], []]);
 	h.startFails = {};
+	return h;
+}
+
+test("a red result of another plan that waits for its comparison is not compared once its command is replaced: the checks run again", () => {
+	const h = comparisonWaits(["test"]);
+	h.red["p2 start"] = ["test"];
 	const compared = comparisons(h);
 	const did = h.resolve("again", { setup: { checks: [check("test", "npm test")] } });
-	assert.ok(did.includes("ask problem") && did.includes("p1-plan"), did.join(", "));
+	assert.ok(did.includes("p1-plan") && did.includes("verify p2 start"), did.join(", "));
 	assert.deepEqual(compared, []);
-	assert.deepEqual(h.state.problems.slice(2).map((p) => [p.plan, p.kind, p.what.split("\n")[0]]), [[2, "checks", "red before its first step: test"]]);
+	assert.deepEqual(h.state.problems.slice(2).map((p) => [p.plan, p.kind, p.what]), [
+		[2, "checks", "red before its first step: test\n- `test`: `npm test`, exit 1, log `p2 start.log`"],
+	]);
+	const green = comparisonWaits(["test"]);
+	assert.ok(green.resolve("again", { setup: { checks: [check("test", "npm test")] } }).includes("p2-plan"));
+});
+
+test("a check that gets another limit and keeps its command: what was compared stands, and what waits for it runs again", () => {
+	const longer = { checks: [{ ...check("test"), timeout_min: 90 }] };
+	assert.equal(mergeFailed().resolve("again", { setup: longer })[0], "merge p1");
+	const h = comparisonWaits(["test"]);
+	h.red["p2 start"] = ["test"];
+	const compared = comparisons(h);
+	assert.ok(h.resolve("again", { setup: longer }).includes("verify p2 start"));
+	assert.deepEqual([compared, h.state.problems.slice(2).map((p) => [p.plan, p.kind])], [[], [[2, "checks"]]]);
 });
 
 test("an open comparison with a baseline result that goes is dropped, and an answer to it changes nothing", () => {
 	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], checks: ["test", "lint"], baselineRed: ["test", "lint"] });
-	h.red["p2 start"] = ["test", "lint"];
+	h.alwaysRed["p2 start"] = ["test", "lint"];
 	const { answer } = h;
 	h.answer = (d) => (d.kind === "compare" ? "wait" : answer(d));
 	h.go();
@@ -163,16 +196,97 @@ test("an open comparison with a baseline result that goes is dropped, and an ans
 	const before = h.state;
 	h.send({ type: "decided", decision: compare, answer: { kind: "compare", new_reason: false, why: "the same" } });
 	assert.equal(h.state, before);
-	// `lint` is still to compare, and until then it is too early to say what is red.
-	assert.deepEqual([h.state.problems.length, h.go().includes("ask compare p2")], [2, true]);
-	h.send({ type: "decided", decision: { ...compare, check: "lint" }, answer: { kind: "compare", new_reason: false, why: "the same" } });
-	assert.match(h.state.problems[2].what, /^red before its first step: test\n/);
+	// The checks run again. `lint` is compared then, and until that it is too early to say what is red.
+	const did = h.go();
+	assert.ok(did.indexOf("ask compare p2") > did.indexOf("verify p2 start"), did.join(", "));
+	assert.equal(h.state.problems.length, 2);
+	h.send({ type: "decided", decision: { ...compare, run: 2, check: "lint" }, answer: { kind: "compare", new_reason: false, why: "the same" } });
+	assert.equal(h.state.problems[2].what, "red before its first step: test\n- `test`: `npm test`, exit 1, log `p2 start.log`");
 });
 
-test("a prompt check that becomes a command runs with the checks of its plan, and no session is opened for it", () => {
-	const h = held({ plans: [draft("a")], prompts: ["look"] });
+test("a result of the command before does not let a plan merge, also when the setup changed while it ran", () => {
+	const plans = [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })];
+	for (const red of [[], ["test"]]) {
+		const h = held({ lanes: 2, plans });
+		h.report("p2-plan");
+		h.report("p2-execute");
+		const go = h.go.bind(h);
+		h.go = () => []; // the test does each work itself
+		h.report("p2-review1");
+		h.send({ type: "intended", work: { do: "verify", plan: 2, stage: "merge" }, session_id: null });
+		h.red["p2 merge"] = red;
+		const results = h.results("p2 merge");
+		h.report("p1-plan", failed);
+		h.perform(h.decide()[0]); // the problem is asked
+		h.resolve("again", { setup: { checks: [check("test", "npm test")] } });
+		h.send({ type: "checked", plan: 2, results, prompts: [] });
+		assert.equal(h.state.problems.length, 1);
+		assert.ok(h.next().includes("verify p2 merge") && !h.next().includes("merge p2"), h.next().join(", "));
+		go();
+		assert.deepEqual([h.plan(2).status, h.plan(2).check_runs.slice(1).map((r) => r.results[0].command)], ["merged", ["test", "npm test"]]);
+	}
+});
+
+test("checks that run again because the setup changed are no try for the commit that they saw", () => {
+	const h = held({ plans: [draft("a")] });
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.facts.stale = [1];
+	h.mergeFails[1] = "conflict";
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "verify p1 merge", "verify p1 merge", "merge p1", "ask problem"]);
+	const setup = { checks: [check("test", "npm test")] };
+	assert.deepEqual(h.resolve("again", { setup }), ["verify p1 merge", "verify p1 merge", "verify p1 merge", "merge p1", "ask problem"]);
+});
+
+/** The session of its prompt check `look` is due or runs, and `look` is a command from the next change on. */
+function atLook(): Host {
+	const h = held({ plans: [draft("a"), draft("b")], prompts: ["look"] });
 	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	assert.deepEqual(h.running(), ["p1-check1"]);
+	return h;
+}
+const lookIsACommand = { checks: [check("look", "sh look.sh")] };
+
+test("a prompt check that becomes a command runs with the checks of its plan, and no session is opened for it", () => {
+	const h = atLook();
 	assert.deepEqual(h.report("p1-check1", failed), ["ask problem"]);
 	Object.assign(h.opts, { checks: ["test", "look"], prompts: [] });
-	assert.deepEqual(h.resolve("again", { setup: { checks: [check("look", "sh look.sh")] } }).slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.resolve("again", { setup: lookIsACommand }).slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("a check's session that did not open is not opened again once the check is a command", () => {
+	const h = atLook();
+	h.send({ type: "launch_failed", step: "p1-check1", reason: "no window" });
+	const s = structuredClone(h.state);
+	changeSetup(s, lookIsACommand, { problem: null, why: "w" }, h.now());
+	h.state = s;
+	Object.assign(h.opts, { checks: ["test", "look"], prompts: [] });
+	assert.deepEqual(h.go().slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("at the end of the run and before the merge into the main branch, too, a replaced command does not count", () => {
+	const change = (h: Host) => {
+		const s = structuredClone(h.state);
+		changeSetup(s, { checks: [check("test", "npm test"), check("load", "npm run load")] }, { problem: null, why: "w" }, h.now());
+		h.state = s;
+	};
+	const end = new Host({ plans: [draft("a")], endChecks: ["load"], endPrompts: ["look"] });
+	end.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) end.report(step);
+	assert.deepEqual(end.report("audit1"), ["verify end", "end1-check1"]);
+	end.send({ type: "launch_failed", step: "end1-check1", reason: "no window" });
+	change(end);
+	assert.deepEqual(end.go(), ["verify end", "end1-check2"]);
+
+	const main = new Host({ plans: [draft("a")] });
+	main.finish();
+	main.syncs = [{ moved: true }];
+	const work = main.work.bind(main);
+	main.work = (w) => {
+		if (w.do !== "verify" || w.plan !== "main") return work(w);
+		const results = main.results("main");
+		if (main.state.setup_changes.length === 0) change(main);
+		main.send({ type: "checked", plan: "main", results, prompts: [] });
+	};
+	assert.deepEqual(main.integrate().slice(0, 4), ["sync_main", "verify main", "verify main", "merge_main"]);
 });

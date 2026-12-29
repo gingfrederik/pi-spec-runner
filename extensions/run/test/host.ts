@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
+import { allCommands } from "../core/checks.ts";
 import { decide } from "../core/decide.ts";
 import { choiceItems, ownerItems, tipCounts } from "../core/outcome.ts";
 import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
@@ -156,7 +157,17 @@ export class Host {
 		const { checks: forPlan, endChecks } = this.opts;
 		const every = key === "main" || (key === "end" && this.state.audits.at(-1)!.every_check);
 		const checks = every ? [...new Set([...forPlan, ...endChecks])] : key === "end" ? endChecks : forPlan;
-		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, ending: red.includes(check) ? "exit 1" : "exit 0", log: `${key}.log` }));
+		return this.resultsOf(checks, red, `${key}.log`);
+	}
+
+	/** With the commands of the setup as it is now: a test whose setup changes while they run takes the results before that. */
+	private resultsOf(checks: string[], red: string[], log: string): CheckResult[] {
+		const commandOf = (name: string) => allCommands(this.state.setup!).find((c) => c.name === name)?.command;
+		return checks.map((check) => {
+			const command = commandOf(check);
+			const ok = !red.includes(check);
+			return { check, ...(command !== undefined && { command }), ok, timed_out: false, ending: ok ? "exit 0" : "exit 1", log };
+		});
 	}
 
 	send(event: Without<RunEvent, "at">): void {
@@ -219,8 +230,7 @@ export class Host {
 				const reason = this.baselineFails.shift();
 				if (reason !== undefined) return this.send({ type: "baseline_failed", reason });
 				const { checks, endChecks, baselineRed } = this.opts;
-				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, ending: baselineRed.includes(check) ? "exit 1" : "exit 0", log: "baseline.log" }));
-				return this.send({ type: "baseline_done", results });
+				return this.send({ type: "baseline_done", results: this.resultsOf([...new Set([...checks, ...endChecks])], baselineRed, "baseline.log") });
 			}
 			case "start_plan": {
 				const { plan } = work;

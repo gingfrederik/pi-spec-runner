@@ -203,7 +203,10 @@ test("a setup that an answer would not apply is refused, and one that it applies
 	const notApplied = (what: string) => `setup is not applied with \`${what}\`: it changes the setup before the failed work is done again. Leave it out`;
 	for (const what of ["halt", "drop"] as const) assert.deepEqual(refused(checks, { do: what, setup }), [`${notApplied(what)}, or answer \`again\`.`]);
 	assert.deepEqual(refused(baseline, { do: "accept", setup }), [`${notApplied("accept")}, or answer \`again\`.`]);
-	assert.deepEqual(refused(checks, { do: "halt", setup: {} }), []); // it changes nothing
+	for (const nothing of [{}, { env: {} }, { env: {}, checks: [] }])
+		for (const what of ["halt", "drop"] as const) assert.deepEqual(refused(checks, { do: what, setup: nothing }), []);
+	assert.deepEqual(refused(baseline, { do: "accept", setup: { checks: [] } }), []);
+	assert.equal(refused(checks, { do: "halt", setup: { pi_flags: [] } }).length, 1); // it would clear the flags
 	assert.deepEqual(refused(checks, { do: "again", setup }), []);
 	assert.deepEqual(refused(checks, { do: "repair", instructions: "Mend it.", setup }), []);
 	assert.deepEqual(refused(checks, { do: "again", setup: { max_lanes: 0 } }), ["max_lanes must be a positive integer, or null for unlimited."]);

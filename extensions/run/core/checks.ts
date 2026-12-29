@@ -31,16 +31,32 @@ export function lastRun(plan: Plan): CheckRun | null {
 /** Of the checks of a plan after one and the same step. */
 const MAX_RUNS = 3;
 
-/** Whether the checks run again when the worktree is no longer what they saw. A command that commits brings that each time: then the merge is refused. */
-export function mayCheckAgain(plan: Plan): boolean {
+/**
+ * Whether the checks run again when the worktree is no longer what they saw. A command that commits brings that each time: then
+ * the merge is refused. A run of checks that the setup has replaced since is no try.
+ */
+export function mayCheckAgain(state: RunState, plan: Plan): boolean {
 	const last = lastRun(plan)!;
-	return plan.check_runs.filter((run) => run.stage === last.stage && run.after === last.after).length < MAX_RUNS;
+	const same = plan.check_runs.filter((run) => run.stage === last.stage && run.after === last.after);
+	return same.filter((run) => !replacedIn(state, run).length).length < MAX_RUNS;
 }
 
 /** The last one. */
 export function runAt(s: RunState, at: At): CheckRun | null {
 	if (typeof at === "number") return lastRun(planOf(s, at));
 	return (at === "end" ? s.audits.at(-1) : openDelivery(s))?.checks ?? null;
+}
+
+/**
+ * The checks of this run, by name, that the setup has as another command now: this run says nothing about these, as if they had
+ * not run. While there is one, the checks run again before anything follows from the run. A result without a command counts.
+ */
+export function replacedIn({ setup }: RunState, run: CheckRun): string[] {
+	const commandOf = (name: string) => setup && allCommands(setup).find((c) => c.name === name)?.command;
+	return [
+		...run.results.filter((r) => r.command !== undefined && r.command !== commandOf(r.check)).map((r) => r.check),
+		...run.prompts.filter((name) => commandOf(name) !== undefined), // it was a prompt then
+	];
 }
 
 const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
@@ -59,37 +75,39 @@ export function promptDue(run: CheckRun, steps: Step[]): string | null {
  * `failing`: red, and green or unknown in the baseline, or red there for another reason. All that is red when the
  * checks could not be done: nothing is known then, and no log of a check is there to compare.
  * `undecided`: red here and in the baseline, and nobody compared the two yet. A comparison that was made stands for its run,
- * also when the check was changed since and has no result in the baseline any more.
- * `missing`: a prompt check without a result.
+ * also when the check was changed since and has no result in the baseline any more. None while a check was replaced: it is
+ * compared when the checks have run again.
+ * `missing`: a prompt check without a result, and a check that was replaced since.
  */
 export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[]; missing: string[] } {
 	const failing: string[] = [];
 	const undecided: string[] = [];
-	for (const { check, step } of run.results.filter((r) => !r.ok)) {
+	const replaced = replacedIn(state, run);
+	for (const { check, step } of run.results.filter((r) => !r.ok && !replaced.includes(r.check))) {
 		const redBefore = !step && state.baseline?.results.some((r) => r.check === check && !r.ok);
 		const compared = run.compared.find((c) => c.check === check);
 		if (run.not_done !== undefined || (compared ? compared.new_reason : !redBefore)) failing.push(check);
-		else if (!compared) undecided.push(check);
+		else if (!compared && !replaced.length) undecided.push(check);
 	}
-	const missing = run.prompts.filter((name) => !hasResult(run, name));
+	const missing = [...replaced, ...run.prompts.filter((name) => !hasResult(run, name) && !replaced.includes(name))];
 	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
 }
 
 /** One line for each red result: what ran, and where its output is. */
 export function redLines(setup: Setup, results: CheckResult[]): string[] {
-	return results.filter((r) => !r.ok).map(({ check: name, step, ending, log }) => {
+	return results.filter((r) => !r.ok).map(({ check: name, step, ending, log, command = allCommands(setup).find((c) => c.name === name)?.command }) => {
 		if (step) return `- \`${name}\`: its session \`${step}\` found what must not merge`;
 		// A prompt check has no session when the checks could not be done. The log says why.
-		const command = allCommands(setup).find((c) => c.name === name)?.command;
 		return `- \`${name}\`${command === undefined ? "" : `: \`${command}\``}${ending && `, ${ending}`}, log \`${log}\``;
 	});
 }
 
 /**
- * What is red. [] too while it is too early to say: something is left to compare, or only prompt checks
- * are red and others are left. Those run first, so that the reason names all that is red.
+ * What is red. [] too while it is too early to say: the checks run again because one was replaced, something is left to
+ * compare, or only prompt checks are red and others are left. Those run first, so that the reason names all that is red.
  */
 export function redNow(state: RunState, run: CheckRun, steps: Step[]): string[] {
+	if (replacedIn(state, run).length) return [];
 	const { failing, undecided } = verdict(state, run);
 	const command = run.results.some((r) => !r.step && failing.includes(r.check));
 	return !undecided.length && (command || promptDue(run, steps) === null) ? failing : [];

@@ -89,9 +89,17 @@ test("every check that applies has a result, a red one and a reused one too", as
 	assert.equal(count(), 1); // db has the same command as test
 	const again = await run(...checks);
 	assert.deepEqual([again.map((r) => r.ok), count()], [[true, false, true], 1]);
+	for (const results of [first, again]) assert.deepEqual(results.map((r) => r.command), [ran, "exit 1", ran]);
 	assert.equal(again[0].log, first[0].log);
 	assert.notEqual(again[1].log, first[1].log); // the two red logs can be compared
 	assert.ok([...first, ...again].every((r) => fs.existsSync(r.log)));
+});
+
+test("a green result is not used again for another command of the same check", async (t) => {
+	const { run, ran, count } = setUp(t);
+	await run(check("test", ran));
+	const [red] = await run(check("test", `${ran}; exit 1`));
+	assert.deepEqual([red.ok, red.command, count()], [false, `${ran}; exit 1`, 2]);
 });
 
 type SetUp = ReturnType<typeof setUp>;

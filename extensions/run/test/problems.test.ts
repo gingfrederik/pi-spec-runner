@@ -303,6 +303,10 @@ test("a red check is named with its command, its ending and its log, and a promp
 		"- `look`: its session `p1-check1` found what must not merge",
 		"- `call`, log `call.log`", // the checks could not be done, so it had no session
 	]);
+	// The command that ran, also when the setup has another one now, or a prompt.
+	assert.deepEqual(redLines(h.state.setup!, [red("test", { command: "npm tset", ending: "exit 127" }), red("look", { command: "sh look.sh" })]), [
+		"- `test`: `npm tset`, exit 127, log `test.log`", "- `look`: `sh look.sh`, exit 1, log `look.log`",
+	]);
 });
 
 const kindsOf = (h: Host) => h.plan(1).steps.map((s) => s.kind);

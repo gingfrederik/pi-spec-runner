@@ -44,7 +44,7 @@ async function runCheck(check: CommandCheck, place: Place): Promise<CheckResult>
 	const key = createHash("sha256").update(JSON.stringify([tree, check.command, Object.entries(env).sort()])).digest("hex").slice(0, 32);
 	const file = path.join(dir.verify, `${key}.json`);
 	const stored = tree && !check.fresh ? readIntact<Stored>(file) : null;
-	if (stored) return { check: check.name, ok: true, timed_out: false, ending: "exit 0", log: stored.log };
+	if (stored) return { check: check.name, command: check.command, ok: true, timed_out: false, ending: "exit 0", log: stored.log };
 
 	const log = path.join(dir.verify, `${key}-${randomUUID().slice(0, 8)}.log`); // a new one each time: two red logs get compared
 	const run = await runCommand(check.command, { cwd: worktree, env, log, limit_min: check.timeout_min, put_back: put_back && tree !== null, signal });
@@ -53,5 +53,5 @@ async function runCheck(check: CommandCheck, place: Place): Promise<CheckResult>
 	if (run.ok && tree && !check.fresh && treeOf(worktree) === tree) {
 		writeJson(file, { check: check.name, command: check.command, tree, log, at: new Date().toISOString() } satisfies Stored);
 	}
-	return { check: check.name, ok: run.ok, timed_out: run.timed_out, ending: run.ending, log };
+	return { check: check.name, command: check.command, ok: run.ok, timed_out: run.timed_out, ending: run.ending, log };
 }

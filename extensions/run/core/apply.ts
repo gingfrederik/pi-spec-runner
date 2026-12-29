@@ -124,7 +124,7 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "merge_failed":
 			if (!finished(s, `merge ${e.plan}`)) return false;
-			if (e.stale && mayCheckAgain(planOf(s, e.plan))) return true; // the checks come first
+			if (e.stale && mayCheckAgain(s, planOf(s, e.plan))) return true; // the checks come first
 			addProblem(s, { plan: e.plan, kind: "merge", step: null, what: e.reason }, e.at);
 			return true;
 
