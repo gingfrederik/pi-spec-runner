@@ -1,7 +1,7 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
-import { allowed, MAX_TRIES, problemOf, tries, whereOf } from "./problems.ts";
+import { allowed, MAX_TRIES, problemOf, triedFor, tries } from "./problems.ts";
 import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import { allowsParallel, hasLaneSlots, type Plan, type Problem, type RunState, type Setup } from "./state.ts";
@@ -51,7 +51,7 @@ function resolveProblems(state: RunState, problem: Problem, { do: what, why, ins
 		const left = takes.map((answer) => `\`${answer}\``).join(", ");
 		const spent = (what === "again" || what === "repair") && tries(state, problem) >= MAX_TRIES;
 		const reason = spent
-			? `\`again\` and \`repair\` were taken ${MAX_TRIES} times for ${whereOf(problem)}`
+			? `\`again\` and \`repair\` were taken ${MAX_TRIES} times for ${triedFor(problem)}`
 			: `\`${what}\` is not for this problem`;
 		problems.push(`${reason}: answer ${left}.`);
 	} else if (what === "repair" && blank(instructions))

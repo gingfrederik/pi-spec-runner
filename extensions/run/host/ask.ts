@@ -7,7 +7,7 @@ import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
-import { allowed, MAX_TRIES, openProblems, problemOf, toReopen, tries, whereOf } from "../core/problems.ts";
+import { allowed, MAX_TRIES, openProblems, problemOf, toReopen, triedFor, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
 import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
@@ -223,7 +223,7 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 		"Say what happens now. This problem takes as `do`:",
 		...allowed(run, problem).map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
 		"",
-		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${whereOf(problem)}.${left}`,
+		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${triedFor(problem)}.${left}`,
 	].join("\n");
 }
 

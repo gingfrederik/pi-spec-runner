@@ -63,6 +63,11 @@ export function whereOf({ kind, plan, step }: Problem): string {
 	return kind === "step" ? `step \`${step}\` of plan ${plan}` : `the ${kind} of plan ${plan}`;
 }
 
+/** What the tries are counted for: a plan and a kind, so for a step all the steps of its plan. */
+export function triedFor(p: Problem): string {
+	return p.kind === "step" ? `the steps of plan ${p.plan}` : whereOf(p);
+}
+
 export function resolve(s: RunState, id: string, answer: Omit<Resolution, "at">, at: Time): void {
 	const problem = problemOf(s, id)!;
 	const { do: what, why, note, instructions } = answer;

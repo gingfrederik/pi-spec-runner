@@ -298,11 +298,24 @@ test("a step's problem is asked with its report, and after 3 tries only the othe
 	addProblem(s, failed, AT);
 	const text = askText(s, dir, { kind: "problem", id: "P4" }, 0);
 	assertFilled(text);
-	for (const part of ["Problem `P4`: step `p1-execute` of plan 1.", "`/runs/demo/steps/p1-execute/report.json`", "taken 3 of 3 times", "only the other answers are left"])
+	for (const part of ["Problem `P4`: step `p1-execute` of plan 1.", "`/runs/demo/steps/p1-execute/report.json`", "taken 3 of 3 times for the steps of plan 1. So only the other answers are left."])
 		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
 	assert.doesNotMatch(text, /- `(again|repair|accept)`:|p1 merge\.log/);
 	const first = askText({ ...s, problems: s.problems!.slice(3) }, dir, { kind: "problem", id: "P4" }, 0);
 	assert.match(first, /- `again`: The step is done again under its next name, with `note` in its prompt\./);
+});
+
+test("the tries of a step's problem are counted for the steps of its plan, and the message says so", () => {
+	const h = new Host({ plans: twoPlans() });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.resolve("again");
+	h.report("p1-plan-2");
+	h.report("p1-execute", { status: "failed", summary: "no disk" });
+	const text = askText(h.state, dir, { kind: "problem", id: "P2" }, 0);
+	assert.ok(text.startsWith("Decision: problem. Answer with `run_resolve`.\n\nProblem `P2`: step `p1-execute` of plan 1."), text);
+	assert.ok(text.endsWith("`again` and `repair` were taken 1 of 3 times for the steps of plan 1."), text);
 });
 
 test("the problem of a step whose session did not open names no report: there is none", () => {

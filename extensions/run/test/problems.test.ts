@@ -209,6 +209,10 @@ test("an answer that the problem does not take is refused, and says what it take
 	assert.deepEqual(refused(open, { do: "again" }), [limit]);
 	assert.deepEqual(refused(open, { do: "repair" }), [limit]);
 	assert.deepEqual(refused(open, { do: "drop" }), []);
+	const failed = { plan: 2, kind: "step", step: "p2-plan", what: "p2-plan failed" } as const;
+	for (const step of ["p2-plan", "p2-execute", "p2-review1"]) resolve(s, addProblem(s, { ...failed, step }, AT).id, { do: "again", why: "w" }, AT);
+	const later = addProblem(s, { ...failed, step: "p2-fix1" }, AT);
+	assert.deepEqual(refused(later, { do: "again" }), ["`again` and `repair` were taken 3 times for the steps of plan 2: answer `drop`, `halt`."]);
 });
 
 test("a baseline that cannot run is a problem for the orchestrator, and halts nothing", () => {
