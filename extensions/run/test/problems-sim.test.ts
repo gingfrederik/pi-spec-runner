@@ -7,6 +7,7 @@ import { apply } from "../core/apply.ts";
 import { planOf, stepOf } from "../core/plans.ts";
 import { openProblems } from "../core/problems.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
+import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { Problem, RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
 import { draft, stopAt } from "./host.ts";
@@ -93,6 +94,29 @@ test("a problem that nobody answers halts the run, and nothing is thrown away", 
 	assert.deepEqual(events.filter((e) => e.type === "fell_back").map((e) => e.decision), [{ kind: "problem", id: "P1" }]);
 	assert.deepEqual([resolutions(run), run.halt!.why], [["halt"], "problem"]);
 	assert.match(run.problems![0].what, /^the install command failed/);
+});
+
+test("a split that nobody answers halts the run; after a ruling it is asked again", async (t) => {
+	const { run, events, shown } = await simulate(t, {
+		plans: [draft("a")],
+		answer: (d, state) => (d.kind === "split" && !state.resumed.length ? "none" : undefined),
+		then: [{ do: "rule", ruling: "Split it now." }],
+	});
+	assert.deepEqual(events.filter((e) => e.type === "fell_back").map((e) => e.decision), [{ kind: "split" }]);
+	assert.match(shown[0], /^# demo: halted\n/);
+	assert.deepEqual([run.halt, run.plans.map((p) => p.status)], [null, ["merged"]]);
+});
+
+test("a question that nobody answers: the step reports blocked, and that is a problem", async (t) => {
+	const { run } = await simulate(t, {
+		plans: [draft("a")],
+		play: async (step, _, sim) =>
+			step === "p1-execute" && (await sim.ask(step, "A or B?")) === FALLBACK_ANSWER ? { status: "blocked", summary: "A or B?" } : {},
+		answer: (d) => (d.kind === "answer" ? "none" : undefined),
+	});
+	assert.equal(run.questions[0].answer, "No answer came to your question. Report `blocked`, with the question in your summary.");
+	const [problem] = run.problems!;
+	assert.deepEqual([problem.kind, problem.step, problem.what], ["step", "p1-execute", "p1-execute blocked: A or B?"]);
 });
 
 /** The case is a problem of plan 1, in a run that has a plan `b` beside it. Dropped, only plan 1 ends. */

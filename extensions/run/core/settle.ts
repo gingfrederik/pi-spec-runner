@@ -11,7 +11,7 @@ import type { RunState, Time } from "./state.ts";
 type AnswerTo<K extends Decision["kind"]> = Extract<Answer, { kind: K }>;
 
 const NO_ANSWER = "The orchestrator's model gave no answer that could be applied.";
-export const FALLBACK_ANSWER = "Decide yourself and list it under decisions.";
+export const FALLBACK_ANSWER = "No answer came to your question. Report `blocked`, with the question in your summary.";
 
 /**
  * Changes `s`. The answer was checked before (`answerProblems`); `null` means the model gave none,
@@ -105,7 +105,7 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 	};
 	switch (decision.kind) {
 		case "answer":
-			return settled(`Question ${decision.question} was left to the step that asked it.`, {
+			return settled(`Question ${decision.question} got no answer: its step was told to report \`blocked\`.`, {
 				kind: "answer", text: FALLBACK_ANSWER, choices: [],
 			});
 		case "setup":
@@ -114,10 +114,9 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 			return haltAt(s, {
 				why: "setup", plan: null, words: null, evidence: "it is not known what the repo checks, so nothing can be verified", at,
 			});
-		case "split": {
-			const plan = { slug: "whole-spec", scope: "The whole spec.", depends_on: [], paths: ["."], stop_point: null };
-			return settled("One plan covers the whole spec.", { kind: "split", plans: [plan], choices: [] });
-		}
+		case "split":
+			record(`At ${utc(at)} the run ended before its first plan.`);
+			return haltAt(s, { why: "split", plan: null, words: null, evidence: "the spec was not split into plans, so no plan can start", at });
 		case "stop_check": // settling it records the choice
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
 		case "compare": {

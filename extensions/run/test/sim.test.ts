@@ -6,7 +6,6 @@ import { test } from "node:test";
 import { outcome } from "../core/outcome.ts";
 import { isTail, planOf, stepOf } from "../core/plans.ts";
 import type { RunEvent } from "../core/protocol.ts";
-import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
 import { blockers, draft, stopAt } from "./host.ts";
@@ -494,16 +493,6 @@ test("the model answers nothing at all", async (t) => {
 	assert.deepEqual([outcome(run).result, run.halt!.why, sim.opened], ["halted", "setup", []]);
 	assert.equal(model.asked.length, 6); // `setup` and `finish`, each with two reminders
 	assert.match(report, /^# demo: halted\n/);
-});
-
-test("a question that the model does not answer", async (t) => {
-	const { run } = await simulate(t, {
-		plans: [draft("a")],
-		play: async (step, _, sim) => (step === "p1-execute" ? { notes: await sim.ask(step, "A or B?") } : {}),
-		answer: (d) => (d.kind === "answer" ? "none" : undefined),
-	});
-	assert.equal(stepOf(run, "p1-execute")!.step.report!.notes, FALLBACK_ANSWER);
-	assert.deepEqual([outcome(run).result, run.questions.length], ["complete", 1]);
 });
 
 const treeOf = (repo: string, commit: string) => git(repo, "rev-parse", `${commit}^{tree}`);

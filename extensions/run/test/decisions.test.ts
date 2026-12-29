@@ -28,7 +28,7 @@ const lanes = () => {
 test("two reminders, then the fallback", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.answer = (d) => (d.kind === "split" ? "none" : h.answerDefault(d));
-	assert.deepEqual(h.go().slice(2, 7), ["ask split", "ask split reminder 1", "ask split reminder 2", "fall_back split", "start p1 lane 0"]);
+	assert.deepEqual(h.go().slice(2, 7), ["ask split", "ask split reminder 1", "ask split reminder 2", "fall_back split", "ask finish"]);
 });
 
 test("five refused calls bring the fallback, even while the turn is running", () => {
@@ -198,10 +198,12 @@ test("what each fallback means", () => {
 	assert.deepEqual([setup.state.halt?.why, setup.state.ended !== null], ["setup", true]);
 	const split = without("split", new Host({ plans: [draft("a"), draft("b")] }));
 	split.go();
-	assert.deepEqual(split.state.plans.map((p) => [p.slug, p.scope]), [["whole-spec", "The whole spec."]]);
+	assert.deepEqual([split.state.halt?.why, split.state.plans.length, split.state.ended !== null], ["split", 0, true]);
+	assert.match(split.state.choices.at(-1)!.choice, /^At .+ the run ended before its first plan\.$/);
 	const answer = without("answer", asked());
 	answer.go();
-	assert.equal(answer.state.questions[0].answer, "Decide yourself and list it under decisions.");
+	assert.equal(answer.state.questions[0].answer, "No answer came to your question. Report `blocked`, with the question in your summary.");
+	assert.equal(answer.state.choices.at(-1)!.choice, "Question q1 got no answer: its step was told to report `blocked`.");
 	const compare = without("compare", new Host({ plans: [draft("a")], baselineRed: ["test"] }));
 	compare.red["p1 start"] = ["test"];
 	compare.go();
