@@ -42,8 +42,8 @@ export type CheckResult = {
 	check: string; // Check.name
 	ok: boolean; // false after a timeout too
 	timed_out: boolean;
+	ending: string; // of a command: "exit 127", "stopped after 60 minutes", "did not start: …"; "exit 0" for a green result that is used again. "" for a prompt check, and when the checks could not be done
 	log: string; // path of its output; "" for a prompt check
-	limit_min: number | null; // only in the baseline: the longer limit the command turned out to need
 	step?: string; // the step that did a prompt check
 	not_checked?: string[]; // what it could not check
 };

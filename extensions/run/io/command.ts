@@ -12,7 +12,6 @@ export type Jobs = Pick<JobTable, "start" | "wait" | "stop">;
 export type CommandRun = {
 	ok: boolean;
 	timed_out: boolean;
-	cannot_run: boolean; // it did not start, or exit 126 or 127
 	ending: string; // "exit 1", "stopped after 60 minutes", "killed by SIGKILL", "did not start: …"
 	tail: string; // its last 20 lines
 };
@@ -71,7 +70,6 @@ export async function runCommand(
 		return {
 			ok: code === 0,
 			timed_out,
-			cannot_run: result.state === "failed" || code === 126 || code === 127,
 			ending,
 			tail: result.state === "failed" ? "" : result.tail,
 		};

@@ -84,8 +84,8 @@ test("every check that applies has a result, a red one and a reused one too", as
 	commit(worktree, { "db/1.sql": "s" });
 	const checks = [check("test", ran), check("lint", "exit 1"), check("db", ran, { paths: ["db"] }), check("ios", ran, { paths: ["ios"] })];
 	const first = await run(...checks);
-	assert.deepEqual(first.map((r) => [r.check, r.ok, r.timed_out, r.limit_min]),
-		[["test", true, false, null], ["lint", false, false, null], ["db", true, false, null]]);
+	assert.deepEqual(first.map((r) => [r.check, r.ok, r.timed_out, r.ending]),
+		[["test", true, false, "exit 0"], ["lint", false, false, "exit 1"], ["db", true, false, "exit 0"]]); // db's result is test's, used again
 	assert.equal(count(), 1); // db has the same command as test
 	const again = await run(...checks);
 	assert.deepEqual([again.map((r) => r.ok), count()], [[true, false, true], 1]);
@@ -352,35 +352,29 @@ test("what cannot be put back is not tried again later, when it can be someone's
 
 test("a check over its limit is red", async (t) => {
 	const { run } = setUp(t);
-	const [{ ok, timed_out, limit_min }] = await run(check("test", "sleep 60", { timeout_min: 0.005 }));
-	assert.deepEqual([ok, timed_out, limit_min], [false, true, null]);
+	const [{ ok, timed_out, ending }] = await run(check("test", "sleep 60", { timeout_min: 0.005 }));
+	assert.deepEqual([ok, timed_out, ending], [false, true, "stopped after 0.005 minutes"]);
 });
 
 test("the baseline runs every check, whatever its paths, and stores the green ones", async (t) => {
 	const { place, run, ran, count } = setUp(t);
 	const done = await runBaseline([check("ios", ran, { paths: ["ios"] }), check("lint", "exit 1")], place);
-	assert.ok("results" in done);
-	assert.deepEqual(done.results.map((r) => [r.check, r.ok, r.limit_min]), [["ios", true, null], ["lint", false, null]]);
+	assert.deepEqual(done.map((r) => [r.check, r.ok, r.ending]), [["ios", true, "exit 0"], ["lint", false, "exit 1"]]);
 	await run(check("test", ran));
 	assert.equal(count(), 1);
 });
 
-test("a command that times out in the baseline gets one more try with 4 times the limit, which it keeps", async (t) => {
+test("a baseline command that cannot run at all is a red result with its ending, and the checks after it run", async (t) => {
 	const { place } = setUp(t);
-	const checks = [check("slow", "sleep 1", { timeout_min: 0.01 }), check("stuck", "sleep 60", { timeout_min: 0.002 })];
-	const done = await runBaseline(checks, place);
-	assert.ok("results" in done);
-	assert.deepEqual(done.results.map((r) => [r.check, r.ok, r.timed_out, r.limit_min]), [["slow", true, false, 0.04], ["stuck", false, true, 0.008]]);
-	// Repeated after a crash, or for another check with the same command: the stored result knows the longer limit.
-	const again = await runBaseline([checks[0], check("same", "sleep 1", { timeout_min: 0.02 }), check("patient", "sleep 1")], place);
-	assert.ok("results" in again);
-	assert.deepEqual(again.results.map((r) => [r.log, r.limit_min]), [0.04, 0.04, null].map((limit) => [done.results[0].log, limit]));
+	const done = await runBaseline([check("ios", "no-such-command-x"), check("lint", "exit 3")], place);
+	assert.deepEqual(done.map((r) => [r.check, r.ok, r.ending]), [["ios", false, "exit 127"], ["lint", false, "exit 3"]]);
 });
 
-test("a baseline command that cannot run at all ends the baseline", async (t) => {
-	const { place } = setUp(t);
-	const done = await runBaseline([check("lint", "exit 1"), check("test", "no-such-tool-x --all")], place);
-	assert.match("reason" in done ? done.reason : "", /test.*no-such-tool-x --all/s);
+test("a check that runs out of time in the baseline is run once, and its ending says the limit", async (t) => {
+	const { place, ran, count } = setUp(t);
+	const done = await runBaseline([check("test", `${ran}; sleep 60`, { timeout_min: 0.005 })], place);
+	assert.deepEqual(done.map((r) => [r.timed_out, r.ending]), [[true, "stopped after 0.005 minutes"]]);
+	assert.equal(count(), 1);
 });
 
 test("a corrupt check cache file counts as a miss and is rewritten", async (t) => {

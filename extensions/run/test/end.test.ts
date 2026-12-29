@@ -356,7 +356,7 @@ test("when verify end could not be done (not_done with red results), no gap plan
 			h.send({
 				type: "checked",
 				plan: "end",
-				results: [{ check: "load", ok: false, timed_out: false, log: "err.log", limit_min: null }],
+				results: [{ check: "load", ok: false, timed_out: false, ending: "", log: "err.log" }],
 				prompts: [],
 				not_done: "there is no lane 0",
 			});

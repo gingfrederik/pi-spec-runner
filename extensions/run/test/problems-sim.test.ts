@@ -83,6 +83,12 @@ test("a check that is red in the baseline is asked about; accepted, the run goes
 	assert.deepEqual([resolutions(run), run.plans[0].status], [["accept"], "merged"]);
 });
 
+test("a check whose command does not exist is red in the baseline with exit 127, and accepted the run goes on", async (t) => {
+	const { run } = await simulate(t, { plans: [draft("a")], checks: [aCheck({ command: "no-such-command" })], answer: resolved({ do: "accept" }) });
+	assert.match(run.problems![0].what, /^red in the baseline: health\n- `health`: `no-such-command`, exit 127, log /);
+	assert.deepEqual([resolutions(run), run.plans[0].status], [["accept"], "merged"]);
+});
+
 test("an install that keeps failing is done again 3 times, then only halt is taken", async (t) => {
 	const again = { do: "again" } as const;
 	const { run } = await simulate(t, { plans: [draft("a")], install: "false", answer: resolved(again, again, again, again, { do: "halt" }) });

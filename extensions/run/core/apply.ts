@@ -1,6 +1,6 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
-import { isPrompt, mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
+import { mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
@@ -42,11 +42,6 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "baseline_done": {
 			if (!finished(s, "baseline")) return false;
 			s.baseline = { results: e.results, at: e.at };
-			for (const { check: name, timed_out, limit_min } of e.results) {
-				const check = s.setup?.checks.find((c) => c.name === name);
-				// Green or red, it finished within the longer limit. One that ran out of that too keeps its own: `again` would multiply it each time.
-				if (!timed_out && check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
-			}
 			const red = e.results.filter((r) => !r.ok).map((r) => r.check);
 			if (red.length) {
 				const what = [`red in the baseline: ${red.join(", ")}`, ...redLines(s.setup!, e.results)].join("\n");

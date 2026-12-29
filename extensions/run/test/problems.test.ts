@@ -264,7 +264,7 @@ function redBaseline(): Host {
 
 test("a red baseline is a problem that names each red check; accepted, it is the baseline", () => {
 	const h = redBaseline();
-	assert.equal(h.state.problems![0].what, "red in the baseline: lint\n- `lint`: `lint`, log `baseline.log`");
+	assert.equal(h.state.problems![0].what, "red in the baseline: lint\n- `lint`: `lint`, exit 1, log `baseline.log`");
 	assert.deepEqual(h.next(), []); // no split yet
 	assert.equal(h.resolve("accept")[0], "ask split");
 	assert.equal(h.state.baseline!.results.find((r) => r.check === "lint")!.ok, false);
@@ -276,40 +276,29 @@ test("a red baseline that is done again runs again, and is asked about again", (
 	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution?.do ?? null]), [["P1", "again"], ["P2", null]]);
 });
 
-test("a check that hangs in the baseline keeps its time limit, also when the baseline is done again", () => {
-	const h = new Host({ plans: [draft("a")] });
-	const limit = () => h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min);
-	const work = h.work.bind(h);
-	// As `runBaseline` does it: the second try has 4 times the limit, and here it hangs too.
-	h.work = (w) => (w.do === "baseline"
-		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: true, log: "l", limit_min: 4 * Number(limit()[0]) }] })
-		: work(w));
-	h.holdProblems();
-	h.go();
-	assert.deepEqual([h.state.baseline!.results[0].limit_min, limit()], [240, [60]]);
-	h.resolve("again");
-	assert.deepEqual([h.state.problems!.length, h.state.baseline!.results[0].limit_min, limit()], [2, 240, [60]]);
-});
-
-test("a check that is red in the baseline, but finished within the longer limit, keeps that limit", () => {
+test("a check that ran out of time in the baseline keeps its limit, and its problem says how it ended", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const work = h.work.bind(h);
 	h.work = (w) => (w.do === "baseline"
-		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: false, log: "l", limit_min: 240 }] })
+		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: true, ending: "stopped after 60 minutes", log: "l" }] })
 		: work(w));
 	h.holdProblems();
 	h.go();
-	assert.deepEqual(h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min), [240]);
+	assert.deepEqual(h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min), [60]);
+	assert.equal(h.state.problems[0].what, "red in the baseline: test\n- `test`: `test`, stopped after 60 minutes, log `l`");
 });
 
-test("a red check is named with its command and its log, and a prompt check with its session", () => {
+test("a red check is named with its command, its ending and its log, and a prompt check with its session", () => {
 	const h = new Host({ plans: [draft("a")], checks: ["test", "lint", "types"], prompts: ["look", "call"] });
 	h.go();
-	const red = (check: string, x: Partial<CheckResult> = {}): CheckResult => ({ check, ok: false, timed_out: false, log: `${check}.log`, limit_min: null, ...x });
-	const results = [red("test"), red("lint", { timed_out: true }), red("types", { ok: true }), red("look", { log: "", step: "p1-check1" }), red("call")];
+	const red = (check: string, x: Partial<CheckResult> = {}): CheckResult => ({ check, ok: false, timed_out: false, ending: "exit 1", log: `${check}.log`, ...x });
+	const results = [
+		red("test"), red("lint", { timed_out: true, ending: "stopped after 60 minutes" }), red("types", { ok: true, ending: "exit 0" }),
+		red("look", { ending: "", log: "", step: "p1-check1" }), red("call", { ending: "" }),
+	];
 	assert.deepEqual(redLines(h.state.setup!, results), [
-		"- `test`: `test`, log `test.log`",
-		"- `lint`: `lint`, timed out, log `lint.log`",
+		"- `test`: `test`, exit 1, log `test.log`",
+		"- `lint`: `lint`, stopped after 60 minutes, log `lint.log`",
 		"- `look`: its session `p1-check1` found what must not merge",
 		"- `call`, log `call.log`", // the checks could not be done, so it had no session
 	]);
@@ -322,7 +311,7 @@ test("a repair works on the problem, and the checks run after it", () => {
 	h.alwaysRed["p1 merge"] = ["test"];
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem"]);
 	assert.deepEqual([h.plan(1).status, h.plan(1).lane, h.next()], ["running", 0, []]);
-	assert.equal(h.state.problems![0].what, "red before its merge: test\n- `test`: `test`, log `p1 merge.log`");
+	assert.equal(h.state.problems![0].what, "red before its merge: test\n- `test`: `test`, exit 1, log `p1 merge.log`");
 	assert.deepEqual(h.resolve("repair", { instructions: "Mend the parser." }), ["p1-repair"]);
 	assert.deepEqual([stepOf(h.state, "p1-repair")!.step.problem, h.state.integrating], ["P1", 1]);
 	assert.deepEqual(h.report("p1-repair"), ["verify p1 merge", "ask problem"]); // red again: P2
@@ -390,7 +379,7 @@ test("a problem of red checks names only what counts as red", () => {
 	h.red["p1 start"] = ["test", "lint"];
 	h.go();
 	assert.deepEqual(h.state.problems!.map((p) => p.what.split("\n").slice(0, 2)).at(-1), [
-		"red before its first step: test", "- `test`: `test`, log `p1 start.log`",
+		"red before its first step: test", "- `test`: `test`, exit 1, log `p1 start.log`",
 	]);
 	assert.doesNotMatch(h.state.problems!.at(-1)!.what, /lint/);
 });

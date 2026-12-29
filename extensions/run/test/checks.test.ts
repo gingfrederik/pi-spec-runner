@@ -89,7 +89,7 @@ test("every such check is compared before the problem is asked, and a new reason
 
 test("a check without a baseline result counts as green in the baseline", () => {
 	const h = toReview();
-	h.results = () => [{ check: "db", ok: false, timed_out: true, log: "db.log", limit_min: null }];
+	h.results = () => [{ check: "db", ok: false, timed_out: true, ending: "stopped after 60 minutes", log: "db.log" }];
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem", "p1-repair"]);
 });
 
@@ -102,7 +102,7 @@ test("a prompt check runs after the commands and before the merge", () => {
 	assert.deepEqual(h.state.doing[0].work, { do: "launch", step: "p1-check1", kind: "check", plan: 1, round: 1, check: "look" });
 	assert.deepEqual(h.report("p1-check1", { not_checked: ["dark mode"] })[0], "merge p1");
 	assert.deepEqual(h.plan(1).check_runs[1].results[1], {
-		check: "look", ok: true, timed_out: false, log: "", limit_min: null, step: "p1-check1", not_checked: ["dark mode"],
+		check: "look", ok: true, timed_out: false, ending: "", log: "", step: "p1-check1", not_checked: ["dark mode"],
 	});
 	assert.deepEqual(checkSteps(h), [["p1-check1", 1, "look"]]);
 });
@@ -187,7 +187,7 @@ test("still red after a repair and dropped, a prompt check blocks the plan, and 
 
 test("a prompt check never counts as red in the baseline", () => {
 	const h = toReview();
-	const red = { check: "look", ok: false, timed_out: false, log: "", limit_min: null };
+	const red = { check: "look", ok: false, timed_out: false, ending: "", log: "" };
 	const run: CheckRun = { stage: "merge", results: [{ ...red, step: "p1-check1" }], prompts: ["look"], compared: [], after: "p1-review1" };
 	const { failing, undecided } = verdict({ ...h.state, baseline: { results: [red], at: h.now() } }, run);
 	assert.deepEqual([failing, undecided], [["look"], []]);
@@ -327,7 +327,7 @@ test("a check with two unfinished sessions in this run is not due any more, but 
 	const twice = [...before, third, step("p1-check4", "look", "blocked")];
 	assert.equal(promptDue(run, twice), "call");
 	assert.equal(promptDue({ ...run, stage: "merge" }, twice), "look"); // the orchestrator said each time that it is done again
-	const called = { check: "call", ok: true, timed_out: false, log: "", limit_min: null, step: "p1-check5" };
+	const called = { check: "call", ok: true, timed_out: false, ending: "", log: "", step: "p1-check5" };
 	assert.equal(promptDue({ ...run, results: [called] }, twice), null);
 });
 
@@ -362,7 +362,7 @@ for (const [place, options] of [["merge", { prompts: ["look"] }], ["end", { endP
 		h.work = (w) => {
 			if (w.do !== "verify" || ("stage" in w && w.stage === "start")) return work(w);
 			const prompts = w.plan === (place === "end" ? "end" : 1) ? ["look"] : [];
-			const results = prompts.map((check) => ({ check, ok: false, timed_out: false, log: "error.log", limit_min: null }));
+			const results = prompts.map((check) => ({ check, ok: false, timed_out: false, ending: "", log: "error.log" }));
 			h.send({ type: "checked", plan: w.plan, results, prompts });
 		};
 		h.go();

@@ -74,8 +74,8 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		case "baseline": {
 			const place = placeOf(at, run.integration_worktree, 0);
 			const problem = (await prepare(place, at)) ?? missingSkill(setup, at.skills?.());
-			const done = problem ? { reason: problem } : await runBaseline(allCommands(setup), place);
-			return "reason" in done ? { type: "baseline_failed", reason: done.reason } : { type: "baseline_done", results: done.results };
+			if (problem) return { type: "baseline_failed", reason: problem };
+			return { type: "baseline_done", results: await runBaseline(allCommands(setup), place) };
 		}
 		case "start_plan": {
 			const opened = openPlan(run, planOf(run, work.plan));
@@ -199,7 +199,7 @@ function failed(work: RepoWork, reason: string, { run, dir }: WorkContext): Work
 			const log = path.join(dir.verify, `error-${shortId()}.log`);
 			writeAtomic(log, `the checks could not be done: ${reason}\n`);
 			const { commands, prompts } = checksOf(run, work);
-			const results = [...commands, ...prompts].map(({ name }) => ({ check: name, ok: false, timed_out: false, log, limit_min: null }));
+			const results = [...commands, ...prompts].map(({ name }) => ({ check: name, ok: false, timed_out: false, ending: "", log }));
 			return { type: "checked", plan: work.plan, results, prompts: prompts.map(({ name }) => name), not_done: reason };
 		}
 	}

@@ -76,11 +76,11 @@ export function verdict(state: RunState, run: CheckRun): { green: boolean; faili
 
 /** One line for each red result: what ran, and where its output is. */
 export function redLines(setup: Setup, results: CheckResult[]): string[] {
-	return results.filter((r) => !r.ok).map(({ check: name, step, timed_out, log }) => {
+	return results.filter((r) => !r.ok).map(({ check: name, step, ending, log }) => {
 		if (step) return `- \`${name}\`: its session \`${step}\` found what must not merge`;
 		// A prompt check has no session when the checks could not be done. The log says why.
 		const command = allCommands(setup).find((c) => c.name === name)?.command;
-		return `- \`${name}\`${command === undefined ? "" : `: \`${command}\``}${timed_out ? ", timed out" : ""}, log \`${log}\``;
+		return `- \`${name}\`${command === undefined ? "" : `: \`${command}\``}${ending && `, ${ending}`}, log \`${log}\``;
 	});
 }
 

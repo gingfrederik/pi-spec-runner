@@ -157,7 +157,7 @@ export class Host {
 		const { checks: forPlan, endChecks } = this.opts;
 		const every = key === "main" || (key === "end" && this.state.audits.at(-1)!.every_check);
 		const checks = every ? [...new Set([...forPlan, ...endChecks])] : key === "end" ? endChecks : forPlan;
-		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, log: `${key}.log`, limit_min: null }));
+		return checks.map((check) => ({ check, ok: !red.includes(check), timed_out: false, ending: red.includes(check) ? "exit 1" : "exit 0", log: `${key}.log` }));
 	}
 
 	send(event: Without<RunEvent, "at">): void {
@@ -220,7 +220,7 @@ export class Host {
 				const reason = this.baselineFails.shift();
 				if (reason !== undefined) return this.send({ type: "baseline_failed", reason });
 				const { checks, endChecks, baselineRed } = this.opts;
-				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
+				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, ending: baselineRed.includes(check) ? "exit 1" : "exit 0", log: "baseline.log" }));
 				return this.send({ type: "baseline_done", results });
 			}
 			case "start_plan": {

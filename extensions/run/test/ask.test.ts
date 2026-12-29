@@ -237,14 +237,14 @@ test("a problem is asked with what happened, what was done before, the answers i
 	const h = redAtMerge();
 	h.resolve("again", { why: "the machine\nwas busy" });
 	const s = h.state;
-	const what = "red before its merge: test\n- `test`: `test`, log `p1 merge.log`";
+	const what = "red before its merge: test\n- `test`: `test`, exit 1, log `p1 merge.log`";
 	const decision: Decision = { kind: "problem", id: "P2" };
 	const text = askText(s, dir, decision, 0);
 	assertFilled(text);
 	assert.ok(text.startsWith("Decision: problem. Answer with `run_resolve`.\n\nProblem `P2`: the checks of plan 1."), text);
 	for (const part of [
 		`\`\`\`\n${what}\n\`\`\``, "The log of `test`, `p1 merge.log`, is empty or could not be read.",
-		"- `P1` (checks): red before its merge: test - `test`: `test`, log `p1 merge.log` — `again`: the machine was busy\n",
+		"- `P1` (checks): red before its merge: test - `test`: `test`, exit 1, log `p1 merge.log` — `again`: the machine was busy\n",
 		"- `again`: The failed work is done again: the checks.", "- `repair`:", "- `drop`:", "- `halt`:", "taken 1 of 3 times for the checks of plan 1.",
 	])
 		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
