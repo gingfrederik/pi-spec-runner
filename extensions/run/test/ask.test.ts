@@ -769,8 +769,30 @@ test("the answer to a ruling says that the problems are asked about again, and n
 	twice.finish({ "p1-plan": { status: "failed", summary: "no token" }, "p2-plan": stopAt("x"), "p3-plan": stopAt("y") });
 	twice.rule();
 	assert.deepEqual([twice.state.halt!.words, twice.state.problems!.map((p) => p.resolution?.do)], ["y", ["drop", undefined]]);
-	assert.ok(orderedText(twice.state, ruling).includes(again));
+	const open = "You are asked now about each problem that is still open.";
+	const text = orderedText(twice.state, ruling);
+	assert.ok(text.includes(open) && !text.includes(again), text);
 	assert.ok(twice.rule().includes("ask problem"));
+	for (const { state } of [halted, dropped, stopped]) assert.ok(!orderedText(state, ruling).includes(open));
+});
+
+test("the answer to a ruling tells a problem that was never answered from one that ended", () => {
+	const again = "You are asked again about each problem that ended in `halt` or `drop`.";
+	const open = "You are asked now about each problem that is still open.";
+	// Plan 1 has an open problem when the stop point of plan 2 halts the run.
+	const h = new Host({ plans: ["a", "b"].map((name) => draft(name, { paths: [name] })), lanes: 2 });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.report("p2-plan", stopAt(WORDS));
+	h.finish();
+	assert.deepEqual([h.state.halt!.why, h.state.problems!.map((p) => p.resolution)], ["stop_point", [null]]);
+	const text = orderedText(h.state, { do: "rule", ruling: "x" });
+	assert.ok(text.includes(open) && !text.includes(again), text);
+	// Both: one ended in `drop`, and the other was never answered.
+	const both = structuredClone(h.state);
+	resolve(both, addProblem(both, { plan: 2, kind: "start", step: null, what: "no worktree" }, AT).id, { do: "drop", why: "w" }, AT);
+	assert.ok(orderedText(both, { do: "rule", ruling: "x" }).includes(`${again}\n${open}\n`));
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {

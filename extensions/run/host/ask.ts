@@ -423,7 +423,8 @@ export function orderedText(run: RunState, order: Order): string {
 		case "rule":
 			return [
 				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
-				...(toReopen(run).length || openProblems(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
+				...(toReopen(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
+				...(openProblems(run).length ? ["You are asked now about each problem that is still open."] : []),
 				only("waits for the next report"),
 				end,
 			].join("\n");
