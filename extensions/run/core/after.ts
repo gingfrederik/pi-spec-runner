@@ -6,18 +6,18 @@
  * merges, or it is refused with a reason. Nothing is repaired here: the owner reads why, and can give
  * feedback and order the merge again.
  */
-import { pathProblems } from "./answers.ts";
+import { pathProblems, setupPatchProblems } from "./answers.ts";
 import { promptDue, redNow, replacedIn, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { working } from "./lanes.ts";
 import { addPlan, haltAt, inTail, lastEndStep, planOf, stopOf } from "./plans.ts";
 import { reopen, toReopen } from "./problems.ts";
-import type { Work } from "./protocol.ts";
+import type { SetupPatch, Work } from "./protocol.ts";
 import { allowsParallel, deliveryTarget, type Delivery, type Plan, type RunState, type Step, type Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
 
 export type Order =
-	| { do: "rule"; ruling: string }
+	| { do: "rule"; ruling: string; setup?: SetupPatch }
 	| { do: "feedback"; scope: string; paths: string[] }
 	| { do: "integrate"; target_branch?: string };
 
@@ -34,6 +34,7 @@ export function orderProblems(state: RunState, order: Order): string[] {
 					? []
 					: ["The run did not halt and no plan was dropped, so there is nothing to rule on: take it as feedback."]),
 				...(order.ruling.trim() ? [] : ["The ruling is empty: write what the owner decided."]),
+				...setupPatchProblems(state, order.setup),
 			];
 		case "feedback":
 			return [

@@ -1,4 +1,4 @@
-/** The setup changes during a run: with the answer to a problem. */
+/** The setup changes during a run: with the answer to a problem, a note or a ruling. */
 import { newCheck } from "./checks.ts";
 import type { SetupPatch } from "./protocol.ts";
 import type { Check, RunState, Time } from "./state.ts";

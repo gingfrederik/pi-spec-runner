@@ -502,6 +502,27 @@ test("a repair of a red prompt check gets what the check found", () => {
 	assert.ok(plain.endsWith("without weakening tests."), plain);
 });
 
+test("a repair whose answer also replaced the red check gets what that check said", () => {
+	const setup = { checks: [{ name: "test", source: "AGENTS.md", command: "npm test" }, { name: "look", source: "AGENTS.md", command: "sh look.sh" }] };
+	const atMerge = () => {
+		const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+		h.holdProblems();
+		return after(["p1-plan", "p1-execute"], started(h));
+	};
+	const command = atMerge();
+	command.red["p1 merge"] = ["test"];
+	command.report("p1-review1");
+	assert.deepEqual(command.resolve("repair", { setup }), ["p1-repair"]);
+	const { prompt } = textOf(command, "p1-repair");
+	assert.ok(prompt.includes("\nVerification fails: test\nLog: p1 merge.log\n"), prompt);
+
+	const session = atMerge();
+	session.report("p1-review1");
+	session.report("p1-check1", blockers(1));
+	assert.deepEqual(session.resolve("repair", { setup }), ["p1-repair"]);
+	assert.ok(textOf(session, "p1-repair").prompt.endsWith(`\nVerification fails: look\nWhat it found: ${findingsFile(dir, "p1-repair")}`));
+});
+
 test("the auditor is told to leave out the blocked and skipped plans, when there are some", () => {
 	const h = started(new Host({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c")] }));
 	h.report("p1-plan", { status: "blocked" });

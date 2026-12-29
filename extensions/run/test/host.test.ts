@@ -674,12 +674,12 @@ test("a host needs a run", (t) => {
 	assert.throws(() => new RunHost(options), /there is no run in/);
 });
 
-test("host.note updates setup.env for subsequent step launches", async (t) => {
+test("host.note updates the variables of the setup for subsequent step launches", async (t) => {
 	const s = setUp(t, { setup: { ...withChecks(), env: { OLD: "1", KEEP: "a" } } });
 	s.sim.play = (step) => (step === "p1-plan" ? "silent" : {});
 	s.host.start();
 	await until(() => !!s.step("p1-plan")?.handle, "p1-plan launched");
-	assert.deepEqual(s.host.note({ notes: [], changes: [], choices: [], env: { DOCKER_HOST: "unix:///orb", OLD: null, KEEP: "b" } }), []);
+	assert.deepEqual(s.host.note({ notes: ["Docker moved."], changes: [], choices: [], setup: { env: { DOCKER_HOST: "unix:///orb", OLD: null, KEEP: "b" } } }), []);
 	assert.deepEqual(loadState(s.dir)!.setup!.env, { DOCKER_HOST: "unix:///orb", KEEP: "b" });
 	const planFile = path.join(s.host.state.plans[0].worktree!, "docs/superpowers/plans/p1-plan.md");
 	write(s.host.state.plans[0].worktree!, { "docs/superpowers/plans/p1-plan.md": "# plan\n" });

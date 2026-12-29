@@ -1,5 +1,6 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
+import { setupPatchProblems } from "./answers.ts";
 import { mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
 import { isDue, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
@@ -11,6 +12,7 @@ import { addProblem } from "./problems.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
+import { changeSetup } from "./setup.ts";
 import type { Audit, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** What the owner orders after the end. */
@@ -191,20 +193,13 @@ function change(s: RunState, e: RunEvent): boolean {
 			settle(s, e.decision, null, e.at);
 			return true;
 
-		case "noted": {
-			const envEntries = e.env ? Object.entries(e.env) : [];
-			if (envEntries.length) {
-				if (!s.setup) return false;
-				for (const [key, value] of envEntries) {
-					if (value === null) delete s.setup.env[key];
-					else s.setup.env[key] = value;
-				}
-			}
+		case "noted":
+			if (setupPatchProblems(s, e.setup).length) return false;
 			s.notes.push(...e.notes);
 			s.choices.push(...e.choices);
 			changePlans(s, e.changes);
+			if (e.setup) changeSetup(s, e.setup, { problem: null, why: e.notes.join(" ") }, e.at);
 			return true;
-		}
 
 		case "warned":
 			if (s.warnings.includes(e.text)) return false;
@@ -212,9 +207,10 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 
 		case "ruled":
-			if (orderProblems(s, { do: "rule", ruling: e.ruling }).length) return false;
+			if (orderProblems(s, { do: "rule", ruling: e.ruling, setup: e.setup }).length) return false;
 			s.choices.push(...e.choices);
 			rule(s, e.ruling, e.at);
+			if (e.setup) changeSetup(s, e.setup, { problem: null, why: e.ruling }, e.at);
 			return true;
 
 		case "fed_back":

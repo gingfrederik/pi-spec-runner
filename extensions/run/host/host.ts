@@ -12,7 +12,7 @@ import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
 import { outcome, tipCounts } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
-import type { Action, Answer, Decision, EnvPatch, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
+import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, SetupPatch, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { choicesText, mergedAs, reportText } from "../core/report.ts";
 import { deliveryTarget, type Choice, type RunState, type Step, type StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
@@ -342,12 +342,12 @@ export class RunHost {
 	}
 
 	/** What the owner decided in a message. [] when it is recorded. */
-	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[]; env?: EnvPatch }): string[] {
+	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[]; setup?: SetupPatch }): string[] {
 		if (this.dead || this.state.ended) return ["This is not recorded: the run has ended, or another process drives it."];
 		const problems = noteProblems(this.coming, note, this.spec());
 		if (problems.length) return problems;
-		const { notes, changes, choices, env } = note;
-		this.send({ type: "noted", notes, changes, choices, ...(env && Object.keys(env).length ? { env } : {}) });
+		const { notes, changes, choices, setup } = note;
+		this.send({ type: "noted", notes, changes, choices, ...(setup && { setup }) });
 		this.wake();
 		return [];
 	}
@@ -727,7 +727,7 @@ export class RunHost {
 
 function eventOf(order: Order, choices: Choice[]): Unsent {
 	switch (order.do) {
-		case "rule": return { type: "ruled", ruling: order.ruling, choices };
+		case "rule": return { type: "ruled", ruling: order.ruling, choices, ...(order.setup && { setup: order.setup }) };
 		case "feedback": return { type: "fed_back", scope: order.scope, paths: order.paths, choices };
 		case "integrate": {
 			const target = order.target_branch?.trim();

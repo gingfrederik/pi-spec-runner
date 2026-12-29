@@ -15,7 +15,7 @@ registerHooks({
 		if (PEERS.has(specifier)) {
 			return {
 				shortCircuit: true,
-				url: "data:text/javascript,export const StringEnum=()=>({});export const getAgentDir=()=>'';export const Type=new Proxy({Object:(properties)=>({properties})},{get:(t,k)=>k in t?t[k]:()=>({})});",
+				url: "data:text/javascript,export const StringEnum=()=>({});export const getAgentDir=()=>'';export const Type=new Proxy({Object:(properties,options)=>({properties,...options}),Optional:(type)=>type},{get:(t,k)=>k in t?t[k]:()=>({})});",
 			};
 		}
 		return next(specifier, context);
@@ -615,6 +615,36 @@ test("losing the lease before active is assigned stops host, skips ROLE_ENTRY, a
 	);
 	const eventsAfter = fs.existsSync(dirA.events) ? fs.readFileSync(dirA.events, "utf8") : "";
 	assert.equal(eventsAfter, eventsBefore);
+});
+
+test("run_resolve, run_note and run_rule take the same setup, and run_note no env", async (t) => {
+	const dir = runDir(makeTmp(t));
+	saveState(dir, aRun(makeTmp(t)));
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+	assert.equal(await slot.attach({ run: dir.root }, f.ctx), true);
+	const parameters = (name: string) => f.tools.get(name)!.parameters!.properties!;
+	const schema = parameters("run_resolve").setup as { properties: object; description: string };
+	assert.deepEqual(Object.keys(schema.properties).toSorted(), ["checks", "env", "install_command", "max_lanes", "pi_flags"]);
+	for (const part of ["`run_resolve`", "only with `again` or `repair`"]) assert.ok(schema.description.includes(part), schema.description);
+	for (const name of ["run_note", "run_rule"]) assert.equal(parameters(name).setup, schema, name);
+	assert.ok(!("env" in parameters("run_note")));
+
+	const taken: unknown[] = [];
+	const take = (what: unknown) => (taken.push(what), []);
+	Object.assign(slot.current!.host, { answer: take, note: take, order: take });
+	const setup = { env: { A: "1", OLD: null } };
+	const calls: [string, object][] = [
+		["run_resolve", { do: "again", why: "w", setup }],
+		["run_note", { notes: ["n"], changes: [], choices: [], setup }],
+		["run_rule", { ruling: "r", choices: [], setup }],
+		["run_rule", { ruling: "r", choices: [] }],
+	];
+	for (const [name, params] of calls) await f.tools.get(name)!.execute("c", params, undefined, undefined, f.ctx);
+	assert.deepEqual(taken, [
+		{ kind: "problem", do: "again", why: "w", setup }, { notes: ["n"], changes: [], choices: [], setup }, { do: "rule", ruling: "r", setup }, { do: "rule", ruling: "r" },
+	]);
 });
 
 test("start_run rejects when slot.attach returns false and slot.attach rejects on missing state when throwOnHeld is true", async (t) => {

@@ -292,6 +292,20 @@ test("a setup change before the baseline is done again: the new command runs, an
 	assert.deepEqual(run.setup_changes.map((c) => [c.problem, c.why, c.patch]), [["P1", "the command had a typo", setup]]);
 });
 
+test("a ruling with a setup change after a halt: the run goes on with the new command and completes", async (t) => {
+	const { run, shown, report } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "no-such-command" })],
+		answer: resolved({ do: "halt", why: "the command is wrong" }, { do: "again" }),
+		then: [{ do: "rule", ruling: "Use the script.", setup: { checks: [health("sh check.sh")] } }],
+	});
+	assert.match(shown[0], /^# demo: halted\n/);
+	assert.deepEqual([run.halt, planOf(run, 1).status], [null, "merged"]);
+	assert.deepEqual(summed(run), [["P1", "halt", undefined], ["P2", "again", "P1"]]);
+	assert.deepEqual(run.setup_changes.map((c) => [c.problem, c.why]), [[null, "Use the script."]]);
+	assert.match(report, /^# demo: complete\n/);
+});
+
 test("a setup change after the baseline: the changed check has no baseline result, and red it is a problem", async (t) => {
 	const { run, events } = await simulate(t, {
 		plans: [draft("a")],

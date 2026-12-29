@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerProblems, setupPatchProblems } from "../core/answers.ts";
+import { answerProblems, noteProblems, setupPatchProblems } from "../core/answers.ts";
 import { newCheck } from "../core/checks.ts";
 import { addProblem } from "../core/problems.ts";
 import type { Answer, SetupPatch } from "../core/protocol.ts";
@@ -191,6 +191,18 @@ test("a change of the setup is refused with what to change", () => {
 	assert.equal(patch({ install_command: "npm i" }, h.state), "The baseline runs with the setup as it was. Send the change again when it has ended.");
 	h.work({ do: "baseline" });
 	assert.equal(patch({ install_command: "npm i" }, h.state), "");
+});
+
+test("A change of the setup needs its reason", () => {
+	const { state } = at(1);
+	const note = (notes: string[], setup: SetupPatch) => noteProblems(state, { notes, changes: [], setup }, SPEC);
+	const needs = "A change of the setup needs its reason: say in a note what the owner decided.";
+	const setup: SetupPatch = { install_command: "npm i" };
+	assert.deepEqual(note([], setup), [needs]);
+	assert.equal(note([" "], setup).at(-1), needs); // not only that the blank one can be left out
+	assert.deepEqual(note(["Use npm."], setup), []);
+	assert.deepEqual(note(["No cap."], { max_lanes: 0 }), ["max_lanes must be a positive integer, or null for unlimited."]);
+	assert.deepEqual(note([], { env: {}, checks: [] }), ["There is nothing to record: give a note, a change of a plan, or a change of the setup."]);
 });
 
 test("a setup that an answer would not apply is refused, and one that it applies is looked at", () => {

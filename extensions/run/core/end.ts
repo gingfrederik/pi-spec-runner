@@ -34,12 +34,20 @@ export function closeRound(s: RunState): void {
 	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });
 }
 
+/** The last step, while its session did not open and has to be opened again. A check's is given up when the checks ran again after it. */
+function toOpenAgain({ steps, checks }: { steps: Step[]; checks: CheckRun | null }): Step | null {
+	const latest = steps.at(-1);
+	const settled = latest?.kind === "check" && checks?.after === latest.name;
+	return latest && !latest.report && !settled ? latest : null;
+}
+
 /**
  * The branch is at another commit than the one that this round's audit saw, also after the round was closed. An audit that
  * did not finish is repeated within its round, and a session that did not open is opened again first.
  */
-function isOvertaken(s: RunState, { commit, steps, gaps, incomplete, gap_plan }: Audit): boolean {
-	if (s.tip === undefined || commit === s.tip || gap_plan !== null || !(gaps || incomplete) || steps.some((x) => !x.report)) return false;
+function isOvertaken(s: RunState, round: Audit): boolean {
+	const { commit, gaps, incomplete, gap_plan } = round;
+	if (s.tip === undefined || commit === s.tip || gap_plan !== null || !(gaps || incomplete) || toOpenAgain(round)) return false;
 	const since = s.resumed.findLast(({ by }) => by !== "merge")?.at ?? s.started;
 	return s.audits.filter((a) => a.overtaken && a.steps[0].started >= since).length < MAX_OVERTAKEN;
 }
@@ -66,10 +74,10 @@ export function launchOutside(round: number, step: string, kind: StepKind, check
 }
 
 /** The step to launch again because its session did not open, or else the session for the next prompt check: `<name>-check<k>`. */
-export function sessionDue(name: string, round: number, { steps, checks }: { steps: Step[]; checks: CheckRun | null }): Launch | null {
-	const latest = steps.at(-1);
-	const settled = latest?.kind === "check" && checks?.after === latest.name; // the checks ran again after it
-	if (latest && !latest.report && !settled) return launchOutside(round, latest.name, latest.kind, latest.check);
+export function sessionDue(name: string, round: number, place: { steps: Step[]; checks: CheckRun | null }): Launch | null {
+	const { steps, checks } = place;
+	const unopened = toOpenAgain(place);
+	if (unopened) return launchOutside(round, unopened.name, unopened.kind, unopened.check);
 	const due = checks && promptDue(checks, steps);
 	return due === null ? null : launchOutside(round, `${name}-check${steps.filter((s) => s.kind === "check").length + 1}`, "check", due);
 }

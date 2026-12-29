@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import { tailOf } from "../../jobs/jobs.ts";
 import { lastSyncDelivery, type Order } from "../core/after.ts";
-import { allCommands, lastRun, verdict } from "../core/checks.ts";
+import { failingThen, lastRun } from "../core/checks.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
@@ -10,6 +10,7 @@ import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planO
 import { allowed, MAX_TRIES, openProblems, problemOf, toReopen, triedFor, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
+import { isEmptyPatch } from "../core/setup.ts";
 import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
@@ -212,6 +213,7 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 	const where = plan === null ? "before the first plan" : `of plan ${plan}`;
 	const taken = tries(run, problem);
 	const left = taken < MAX_TRIES ? "" : " So only the other answers are left.";
+	const takes = allowed(run, problem);
 	return [
 		`Problem \`${id}\`: ${whereOf(problem)}.`,
 		fenced(what),
@@ -222,23 +224,37 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 		...(run.notes.length ? ["", "The owner's notes:", bullets(run.notes)] : []),
 		"",
 		"Say what happens now. This problem takes as `do`:",
-		...allowed(run, problem).map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
+		...takes.map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
+		...(takes.includes("again") ? ["", setupText(takes)] : []),
 		"",
 		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${triedFor(problem)}.${left}`,
 	].join("\n");
 }
 
+/** Only work that is done again sees such a change, so there is none with the other answers. */
+function setupText(takes: Resolve[]): string {
+	const answers = takes.includes("repair") ? "`again` or `repair`" : "`again`";
+	return (
+		`With ${answers}, \`setup\` changes the setup first, and the failed work is done again with it. Give only what changes: ` +
+		"`install_command`, `env`, `checks`, `max_lanes` or `pi_flags`. A check that you name replaces the one of its name or is added, so " +
+		"give all its fields. None is removed. The variables that `env` does not name stay. A check that was stopped at its limit gets a " +
+		"longer `timeout_min` this way."
+	);
+}
+
 /** The end of the log of each red command. The other kinds have what their command said in `what` already. */
 function redLogs(run: RunState, { kind, plan }: Problem): string[] {
 	const checked = kind === "checks" ? lastRun(planOf(run, plan!)) : null;
-	const failing = checked ? verdict(run, checked).failing : [];
 	const inBaseline = kind === "baseline" ? (run.baseline?.results ?? []).filter((r) => !r.ok) : [];
-	const red = checked ? checked.results.filter((r) => failing.includes(r.check)) : inBaseline;
-	const commands = run.setup ? allCommands(run.setup).map((c) => c.name) : [];
-	return red.filter((r) => commands.includes(r.check)).flatMap(({ check, log }) => {
+	const red = checked ? failingThen(run, checked) : inBaseline;
+	// By the result, not by the setup of now: that can have another check of this name.
+	const logged = red.filter((r) => !r.step && r.log);
+	// When the checks could not be done, all of them have one log.
+	return [...new Set(logged.map((r) => r.log))].flatMap((log) => {
+		const checks = logged.filter((r) => r.log === log).map((r) => `\`${r.check}\``).join(" and ");
 		const tail = tailOf(log, LOG_LINES);
-		if (!tail) return [`The log of \`${check}\`, \`${log}\`, is empty or could not be read.`];
-		return [`The end of the log of \`${check}\`, \`${log}\`:`, fenced(tail)];
+		if (!tail) return [`The log of ${checks}, \`${log}\`, is empty or could not be read.`];
+		return [`The end of the log of ${checks}, \`${log}\`:`, fenced(tail)];
 	});
 }
 
@@ -247,8 +263,7 @@ function redFindings(run: RunState, dir: RunDir, { kind, plan: n }: Problem): st
 	if (kind !== "checks") return [];
 	const plan = planOf(run, n!);
 	const checked = lastRun(plan);
-	const failing = checked ? verdict(run, checked).failing : [];
-	return (checked?.results ?? []).filter((r) => r.step && failing.includes(r.check)).flatMap(({ check, step }) => [
+	return (checked ? failingThen(run, checked) : []).filter((r) => r.step).flatMap(({ check, step }) => [
 		`What \`${step}\` found for \`${check}\`, with its report in \`${dir.step(step!).report}\`:`,
 		...plan.findings.filter((f) => f.by === step && f.blocking).map(findingLine),
 	]);
@@ -423,6 +438,7 @@ export function orderedText(run: RunState, order: Order): string {
 		case "rule":
 			return [
 				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
+				...(isEmptyPatch(order.setup) ? [] : ["The setup is changed as you gave it."]),
 				...(toReopen(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
 				...(openProblems(run).length ? ["You are asked now about each problem that is still open."] : []),
 				only("waits for the next report"),

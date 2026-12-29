@@ -318,8 +318,8 @@ export class Host {
 	}
 
 	/** The owner's ruling, after the end. */
-	rule(ruling = "go on"): string[] {
-		this.send({ type: "ruled", ruling, choices: [] });
+	rule(ruling = "go on", setup?: SetupPatch): string[] {
+		this.send({ type: "ruled", ruling, choices: [], ...(setup && { setup }) });
 		return this.go();
 	}
 

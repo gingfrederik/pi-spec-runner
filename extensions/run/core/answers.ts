@@ -2,7 +2,7 @@
 import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
 import { allowed, MAX_TRIES, problemOf, triedFor, tries } from "./problems.ts";
-import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft, SetupPatch } from "./protocol.ts";
+import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft, SetupPatch } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
 import { isEmptyPatch } from "./setup.ts";
 import { allowsParallel, hasLaneSlots, type Plan, type Problem, type Resolve, type RunState, type Setup } from "./state.ts";
@@ -95,16 +95,16 @@ function unreadProblems({ kind }: Problem, what: Resolve, mayRepair: boolean, { 
 /** What is wrong with what the owner said during the run, as `noted` would record it. */
 export function noteProblems(
 	state: RunState,
-	{ notes, changes, env }: { notes: string[]; changes: PlanChange[]; env?: EnvPatch },
+	{ notes, changes, setup }: { notes: string[]; changes: PlanChange[]; setup?: SetupPatch },
 	spec: string,
 ): string[] {
-	const envKeys = Object.keys(env ?? {});
-	if (!notes.length && !changes.length && !envKeys.length)
-		return ["There is nothing to record: give a note, a change of a plan, or an env update."];
+	const unchanged = isEmptyPatch(setup);
+	if (!notes.length && !changes.length && unchanged)
+		return ["There is nothing to record: give a note, a change of a plan, or a change of the setup."];
 	return [
 		...(notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : []),
-		...(envKeys.length && !state.setup ? ["Cannot update env before setup is settled."] : []),
-		...envNameProblems(envKeys),
+		...(!unchanged && notes.every(blank) ? ["A change of the setup needs its reason: say in a note what the owner decided."] : []),
+		...setupPatchProblems(state, setup),
 		...reviseProblems(state, changes, spec),
 	];
 }
@@ -170,9 +170,10 @@ function choiceProblems(state: RunState, { key_choices }: Extract<Answer, { kind
 	];
 }
 
-/** What is wrong with a change of the setup; [] when it can be applied. */
-export function setupPatchProblems(state: RunState, patch: SetupPatch): string[] {
-	if (!state.setup) return ["There is no setup yet that could change: the answer to the decision `setup` settles it."];
+/** What is wrong with a change of the setup; [] when it can be applied, or when it changes nothing. */
+export function setupPatchProblems(state: RunState, patch: SetupPatch = {}): string[] {
+	if (isEmptyPatch(patch)) return [];
+	if (!state.setup) return ["There is no setup yet that could change. Leave `setup` out: the answer to the decision `setup` settles it."];
 	const { env = {}, checks = [], max_lanes } = patch;
 	// Its result would be of the setup before, and pass for one of the setup after.
 	const running = state.doing.some(({ work }) => work.do === "baseline");

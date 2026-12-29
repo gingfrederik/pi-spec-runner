@@ -80,17 +80,26 @@ export function promptDue(run: CheckRun, steps: Step[]): string | null {
  * `missing`: a prompt check without a result, and a check that was replaced since.
  */
 export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[]; missing: string[] } {
-	const failing: string[] = [];
-	const undecided: string[] = [];
 	const replaced = replacedIn(state, run);
-	for (const { check, step } of run.results.filter((r) => !r.ok && !replaced.includes(r.check))) {
-		const redBefore = !step && state.baseline?.results.some((r) => r.check === check && !r.ok);
-		const compared = run.compared.find((c) => c.check === check);
-		if (run.not_done !== undefined || (compared ? compared.new_reason : !redBefore)) failing.push(check);
-		else if (!compared && !replaced.length) undecided.push(check);
-	}
+	const red = run.results.filter((r) => !r.ok && !replaced.includes(r.check));
+	const named = (as: "failing" | "undecided") => red.filter((r) => judged(state, run, r) === as).map((r) => r.check);
+	const failing = named("failing");
+	const undecided = replaced.length ? [] : named("undecided");
 	const missing = [...replaced, ...run.prompts.filter((name) => !hasResult(run, name) && !replaced.includes(name))];
 	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
+}
+
+/** What a red result means, by the baseline, the comparison with it, and whether the checks could be done. */
+function judged({ baseline }: RunState, run: CheckRun, { check, step }: CheckResult): "failing" | "undecided" | "as before" {
+	if (run.not_done !== undefined) return "failing";
+	const compared = run.compared.find((c) => c.check === check);
+	if (compared) return compared.new_reason ? "failing" : "as before";
+	return !step && baseline?.results.some((r) => r.check === check && !r.ok) ? "undecided" : "failing";
+}
+
+/** The failing results of this run, also of a check that was replaced since: for a text about what went wrong then. */
+export function failingThen(state: RunState, run: CheckRun): CheckResult[] {
+	return run.results.filter((r) => !r.ok && judged(state, run, r) === "failing");
 }
 
 /** One line for each red result: what ran, and where its output is. */

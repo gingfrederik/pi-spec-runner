@@ -1,6 +1,8 @@
-/** The orchestrator changes the setup with its answer to a problem. */
+/** The setup changes during a run: with an answer to a problem, a note or a ruling. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { orderProblems } from "../core/after.ts";
+import { ownResults } from "../core/outcome.ts";
 import type { Answer, Decision, SetupPatch } from "../core/protocol.ts";
 import { changeSetup, isEmptyPatch } from "../core/setup.ts";
 import { draft, Host } from "./host.ts";
@@ -289,4 +291,98 @@ test("at the end of the run and before the merge into the main branch, too, a re
 		main.send({ type: "checked", plan: "main", results, prompts: [] });
 	};
 	assert.deepEqual(main.integrate().slice(0, 4), ["sync_main", "verify main", "verify main", "merge_main"]);
+});
+
+test("a note before the first plan discards the baseline, and the split is asked again after it", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const { answer } = h;
+	h.answer = (d) => (d.kind === "split" ? "wait" : answer(d));
+	h.go();
+	assert.deepEqual(h.state.decision?.decision, { kind: "split" });
+	const setup: SetupPatch = { checks: [check("test", "npm test")], env: { MODE: "ci" } };
+	h.send({ type: "noted", notes: ["Use npm.", "Set MODE."], changes: [], choices: [], setup });
+	const at = h.now();
+	assert.deepEqual([h.state.baseline, h.state.decision, h.state.notes], [null, null, ["Use npm.", "Set MODE."]]);
+	assert.deepEqual(h.state.setup_changes, [{ at, problem: null, why: "Use npm. Set MODE.", patch: setup }]);
+	h.answer = answer;
+	assert.deepEqual(h.go().slice(0, 2), ["baseline", "ask split"]);
+	assert.deepEqual([h.state.baseline!.results.map((r) => r.command), h.state.setup!.env], [["npm test"], { MODE: "ci" }]);
+});
+
+test("a ruling with a change of the setup: the problem is open again, and done again it runs with the new command", () => {
+	const h = held({ plans: [draft("a")] });
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("halt", { why: "the command is wrong" });
+	assert.ok(h.state.ended);
+	const setup = { checks: [check("test", "npm test")] };
+	assert.deepEqual(h.rule("Use npm.", setup), ["ask problem"]);
+	assert.deepEqual(h.state.problems.map((p) => [p.id, p.resolution?.do, p.reopens]), [["P1", "halt", undefined], ["P2", undefined, "P1"]]);
+	const [{ at: _, ...change }] = h.state.setup_changes;
+	assert.deepEqual([h.state.setup_changes.length, change], [1, { problem: null, why: "Use npm.", patch: setup }]);
+	assert.deepEqual(h.resolve("again").slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.plan(1).check_runs.at(-1)!.results.map((r) => r.command), ["npm test"]);
+});
+
+test("a ruling with a bad change of the setup is refused as a whole", () => {
+	const h = held({ plans: [draft("a")] });
+	h.report("p1-plan", failed);
+	h.resolve("halt");
+	const order = { do: "rule", ruling: "Go on.", setup: { max_lanes: 0 } } as const;
+	assert.deepEqual(orderProblems(h.state, order), ["max_lanes must be a positive integer, or null for unlimited."]);
+	const before = h.state;
+	h.rule(order.ruling, order.setup);
+	assert.equal(h.state, before);
+	assert.deepEqual(orderProblems(h.state, { ...order, setup: { max_lanes: null } }), []);
+});
+
+test("a ruling on a run that halted without a setup takes no change of it", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const { answer } = h;
+	h.answer = (d) => (d.kind === "setup" ? "none" : answer(d));
+	h.go();
+	assert.deepEqual([h.state.halt?.why, h.state.setup, h.state.ended !== null], ["setup", null, true]);
+	const setup = { install_command: "npm i" };
+	assert.deepEqual(orderProblems(h.state, { do: "rule", ruling: "Use npm.", setup }), [
+		"There is no setup yet that could change. Leave `setup` out: the answer to the decision `setup` settles it.",
+	]);
+	const before = h.state;
+	h.rule("Use npm.", setup);
+	assert.equal(h.state, before);
+	h.answer = answer;
+	for (const nothing of [undefined, {}, { env: {}, checks: [] }]) assert.deepEqual(orderProblems(h.state, { do: "rule", ruling: "Use npm.", setup: nothing }), []);
+	assert.deepEqual(h.rule("Use npm.", {}).slice(0, 2), ["ask setup", "baseline"]);
+	assert.deepEqual(h.state.setup_changes, []);
+});
+
+/** The session of the end check `look` did not open, and then a note made `look` a command. The model waits before it finishes the run. */
+function lookAtTheEnd(): Host {
+	const h = new Host({ plans: [draft("a")], checks: ["load"], endChecks: ["load"], endPrompts: ["look"] });
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1", "audit1"]) h.report(step);
+	assert.deepEqual(h.running(), ["end1-check1"]);
+	h.send({ type: "launch_failed", step: "end1-check1", reason: "no window" });
+	h.send({ type: "noted", notes: ["A script does it now."], changes: [], choices: [], setup: { checks: [{ ...check("look", "sh look.sh"), at: ["end"] }] } });
+	Object.assign(h.opts, { endChecks: ["load", "look"], endPrompts: [] });
+	const { answer } = h;
+	h.answer = (d) => (d.kind === "finish" ? "wait" : answer(d));
+	return h;
+}
+
+test("an end check's session that never opened, because its check became a command, does not keep a later commit from a new round", () => {
+	const h = lookAtTheEnd();
+	assert.deepEqual(h.go(), ["verify end", "ask finish"]);
+	assert.deepEqual(h.moveTip("x1"), ["audit2"]);
+	assert.deepEqual(h.state.audits.map((a) => a.overtaken), [true, undefined]);
+});
+
+test("a round whose last session never opened has its place in time: a later merge decides about a check for both places", () => {
+	const h = lookAtTheEnd();
+	h.red.end = ["load"];
+	assert.deepEqual(h.go().slice(0, 2), ["verify end", "start p2 lane 0"]);
+	for (const step of ["p2-plan", "p2-execute", "p2-review1"]) h.report(step);
+	const { at, result } = ownResults(h.state).get("load")!;
+	assert.deepEqual([h.running(), at, result?.ok], [["audit2"], 2, true]);
 });

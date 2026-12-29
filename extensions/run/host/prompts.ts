@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { tailOf } from "../../jobs/jobs.ts";
 import { lastSyncDelivery, openSync } from "../core/after.ts";
-import { isPrompt, lastRun, verdict } from "../core/checks.ts";
+import { failingThen, isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import { aboutStep, problemOf } from "../core/problems.ts";
@@ -301,7 +301,7 @@ function checkText(run: RunState, dir: RunDir, { step, check }: Launch): StepTex
 function failure(run: RunState, { results }: CheckRun, name: string, found = ""): string {
 	const check = run.setup!.checks.find((c) => c.name === name)!;
 	const { log, step, command = isPrompt(check) ? name : check.command } = results.find((r) => r.check === name)!;
-	const what = `Verification fails: ${command}`;
+	const what = `Verification fails: ${step ? name : command}`; // the check of a session can be a command by now
 	return step ? `${what}\nWhat it found: ${found}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 }
 
@@ -309,7 +309,7 @@ function failure(run: RunState, { results }: CheckRun, name: string, found = "")
 function repairText(run: RunState, dir: RunDir, plan: Plan, { step, problem: id }: Launch): StepText {
 	const { kind, what, resolution } = problemOf(run, id!)!;
 	const checked = lastRun(plan)!;
-	const red = kind === "checks" ? verdict(run, checked).failing : [];
+	const red = kind === "checks" ? failingThen(run, checked).map((r) => r.check) : [];
 	const blocks = red.map((name) => failure(run, checked, name, findingsFile(dir, step)));
 	const repeated = run.setup!.checks.some((c) => isPrompt(c) && red.includes(c.name)) ? " `run_checks` cannot run a check that is a prompt: the run does it again after you." : "";
 	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";

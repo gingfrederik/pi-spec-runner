@@ -342,24 +342,50 @@ const choices = Type.Array(
 const stopPoint = Type.Union([Type.String(), Type.Null()], {
 	description: "The stop point of the spec that ends this plan, in the spec's own words. null when it has none.",
 });
-const checks = Type.Array(
-	Type.Object({
-		name: Type.String(),
-		source: Type.String({ description: "The file that asks for this check." }),
-		command: Type.Optional(Type.String({ description: "Runs in the root of a worktree. Exit code 0 is green." })),
-		prompt: Type.Optional(
-			Type.String({ description: "What a session of its own is told, for example `/skill:<name>`. Give this or `command`." }),
-		),
-		at: Type.Optional(
-			Type.Array(StringEnum(["plan", "end"]), {
-				description: "`plan`: before every merge, the default. `end`: once on the finished integration branch.",
-			}),
-		),
-		paths: Type.Optional(list("Run it only when the diff touches one of these. Leave it out when it always runs.")),
-		fresh: Type.Optional(Type.Boolean({ description: "true when the repo says that a result must not be reused. Default: false." })),
-		timeout_min: Type.Optional(Type.Number({ description: "Minutes. Default: 60." })),
-	}),
-	{ description: "Every check that the repo asks for, before a merge or at the end. [] when it asks for none." },
+const check = Type.Object({
+	name: Type.String(),
+	source: Type.String({ description: "The file that asks for this check." }),
+	command: Type.Optional(Type.String({ description: "Runs in the root of a worktree. Exit code 0 is green." })),
+	prompt: Type.Optional(
+		Type.String({ description: "What a session of its own is told, for example `/skill:<name>`. Give this or `command`." }),
+	),
+	at: Type.Optional(
+		Type.Array(StringEnum(["plan", "end"]), {
+			description: "`plan`: before every merge, the default. `end`: once on the finished integration branch.",
+		}),
+	),
+	paths: Type.Optional(list("Run it only when the diff touches one of these. Leave it out when it always runs.")),
+	fresh: Type.Optional(Type.Boolean({ description: "true when the repo says that a result must not be reused. Default: false." })),
+	timeout_min: Type.Optional(Type.Number({ description: "Minutes. Default: 60." })),
+});
+const checks = Type.Array(check, { description: "Every check that the repo asks for, before a merge or at the end. [] when it asks for none." });
+/** The parameter `setup` of each tool that can change the setup during the run. */
+const setupPatch = Type.Optional(
+	Type.Object(
+		{
+			install_command: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "For example `npm ci`. null for none." })),
+			env: Type.Optional(
+				Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
+					description: "Variables for every session and check: a string sets one, null removes it. The others stay.",
+				}),
+			),
+			checks: Type.Optional(
+				Type.Array(check, {
+					description:
+						"Only the checks that change, each with all its fields: one that is named replaces the check of its name, or is added. None is removed.",
+				}),
+			),
+			max_lanes: Type.Optional(
+				Type.Union([Type.Number(), Type.Null()], { description: "The cap on concurrent plans (positive integer), null for none. Plans that run keep their lanes." }),
+			),
+			pi_flags: Type.Optional(list("Replaces the flags for the `pi` of every step. [] for none.")),
+		},
+		{
+			description:
+				"Changes the setup from now on. A field that is left out stays as it is. In `run_resolve` only with `again` or `repair`: " +
+				"the failed work is done again with it. A step that runs already does not see it.",
+		},
+	),
 );
 const plans = Type.Array(
 	Type.Object({
@@ -505,6 +531,7 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 			instructions: Type.Optional(
 				Type.String({ description: "Required with `repair`, and only with it: what the repair step has to do. It does not see your session." }),
 			),
+			setup: setupPatch,
 		}),
 		...ALL,
 		async execute(_id, params) {
@@ -560,15 +587,11 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	pi.registerTool({
 		name: "run_note",
 		label: "Note what the owner said",
-		description: "Record what the owner decided about this run in a message to you, or update `setup.env`. It answers no decision.",
+		description: "Record what the owner decided about this run in a message to you. It can also change pending plans and the setup. It answers no decision.",
 		parameters: Type.Object({
-			notes: list("One decision each, so that someone who did not read the message understands it. [] when it only changes plans or env."),
+			notes: list("One decision each, so that someone who did not read the message understands it. [] when it only changes plans. A change of the setup needs one that says why."),
 			changes: changesOf("What it changes in the pending plans. [] for nothing."),
-			env: Type.Optional(
-				Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
-					description: "Updates to setup.env for subsequent checks and step sessions: a string sets a variable, null removes it.",
-				}),
-			),
+			setup: setupPatch,
 			choices,
 		}),
 		...ALL,
@@ -583,11 +606,12 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 		description: "After the report: pass on what the owner decided about what halted the run, or about a plan that was dropped. The run goes on.",
 		parameters: Type.Object({
 			ruling: Type.String({ description: "The owner's decision, so that someone who did not read the message understands it." }),
+			setup: setupPatch,
 			choices,
 		}),
 		...ALL,
-		async execute(_id, { ruling, choices }) {
-			return take({ do: "rule", ruling }, choices);
+		async execute(_id, { ruling, setup, choices }) {
+			return take({ do: "rule", ruling, ...(setup && { setup }) }, choices);
 		},
 	});
 	pi.registerTool({

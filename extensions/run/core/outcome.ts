@@ -120,11 +120,15 @@ export function lastResults({ setup, baseline, plans, audits, deliveries, resume
 }
 
 /**
- * When a round at the end came to a check: at its last session, or else after the step that the commands followed.
+ * When a round at the end came to a check: at its last session, or else after the step that the commands followed. That step has
+ * no end when its session never opened, because its check became a command.
  * A ruling opens the round again, and the owner can have ordered a merge before it.
  */
 function endTime({ steps, checks }: Audit, check: string): Time {
-	return steps.findLast((s) => s.check === check && s.report)?.started ?? steps.find((s) => s.name === checks!.after)!.ended!;
+	const session = steps.findLast((s) => s.check === check && s.report);
+	if (session) return session.started;
+	const { started, ended } = steps.find((s) => s.name === checks!.after)!;
+	return ended ?? started;
 }
 
 /** The same without the merge into the main branch: the outcome is that of the run. */

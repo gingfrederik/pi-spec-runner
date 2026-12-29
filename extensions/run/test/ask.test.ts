@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { test } from "node:test";
 import { addProblem, resolve } from "../core/problems.ts";
-import type { Decision, PlanDraft } from "../core/protocol.ts";
+import type { Decision, PlanDraft, SetupPatch } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { RunState } from "../core/state.ts";
 import { askText, mergeLine, orchestratorText, orderedText, statusText } from "../host/ask.ts";
@@ -276,6 +276,52 @@ test("a problem's message has the last 40 lines of a red command's log, and the 
 	assert.ok(text.includes(`\`${log}\`:\n\`\`\`\nline 11\n`) && text.includes("\nline 50\n```"), text);
 	assert.ok(text.includes("The owner's notes:\n- The owner ruled: the price may rise\n"), text);
 	assert.doesNotMatch(text, /Earlier problems|line 10\n/);
+});
+
+test("the message of a problem says how to change the setup, and shows a command's log also after its check became a prompt", (t) => {
+	const root = makeTmp(t);
+	const log = path.join(root, "test.log");
+	write(root, { "test.log": "no token\n" });
+	const h = redAtMerge();
+	const s = structuredClone(h.state);
+	s.plans[0].check_runs.at(-1)!.results[0].log = log;
+	h.state = s;
+	const ask = () => askText(h.state, dir, { kind: "problem", id: "P1" }, 0);
+	const shown = `The end of the log of \`test\`, \`${log}\`:\n\`\`\`\nno token\n\`\`\`\n`;
+	for (const part of [shown, "With `again` or `repair`, `setup` changes the setup first", "A check that was stopped at its limit gets a longer `timeout_min` this way."])
+		assert.ok(ask().includes(part), `${part} is not in:\n${ask()}`);
+	const look = { name: "test", source: "AGENTS.md", prompt: "/skill:test" };
+	h.send({ type: "noted", notes: ["A session tests now."], changes: [], choices: [], setup: { checks: [look] } });
+	assert.ok(ask().includes(shown), ask());
+
+	for (let i = 0; i < 3; i++) resolve(s, addProblem(s, s.problems[0], AT).id, { do: "again", why: "w" }, AT);
+	const spent = askText(s, dir, { kind: "problem", id: "P1" }, 0);
+	assert.doesNotMatch(spent, /`setup`/);
+
+	const baseline = structuredClone(h.state);
+	addProblem(baseline, { plan: null, kind: "baseline", step: null, what: "npm ci fails" }, AT);
+	assert.ok(askText(baseline, dir, { kind: "problem", id: "P2" }, 0).includes("\nWith `again`, `setup` changes the setup first"));
+});
+
+test("checks that could not be done have one log, and it is shown once", () => {
+	const s = structuredClone(redAtMerge().state);
+	const run = s.plans[0].check_runs.at(-1)!;
+	const none = { ok: false, timed_out: false, ending: "", log: "error.log" };
+	Object.assign(run, { not_done: "files", results: [{ check: "test", ...none }, { check: "lint", ...none }] });
+	const text = askText(s, dir, { kind: "problem", id: "P1" }, 0);
+	assert.ok(text.includes("The log of `test` and `lint`, `error.log`, is empty or could not be read."), text);
+	assert.equal(text.split("`error.log`").length, 2, text);
+});
+
+test("what a red prompt check found is in the message of its problem also after the check became a command", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.holdProblems();
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	h.report("p1-check1", blockers(1));
+	h.send({ type: "noted", notes: ["A script does it."], changes: [], choices: [], setup: { checks: [{ name: "look", source: "AGENTS.md", command: "sh look.sh" }] } });
+	const text = askText(h.state, dir, { kind: "problem", id: "P1" }, 0);
+	assert.ok(text.includes("What `p1-check1` found for `look`, with its report in `/runs/demo/steps/p1-check1/report.json`:\n- F1 (blocking) — f0 — not answered\n"), text);
 });
 
 test("a red baseline is asked with its log, and can be accepted", () => {
@@ -795,6 +841,14 @@ test("the answer to a ruling tells a problem that was never answered from one th
 	assert.ok(orderedText(both, { do: "rule", ruling: "x" }).includes(`${again}\n${open}\n`));
 });
 
+test("the answer to a ruling says that the setup is changed, when it is", () => {
+	const h = new Host({ plans: twoPlans() });
+	h.finish({ "p1-plan": { status: "failed", summary: "no token" } });
+	const text = (setup?: SetupPatch) => orderedText(h.state, { do: "rule", ruling: "x", setup });
+	assert.ok(text({ env: { TOKEN: "1" } }).includes("\nThe setup is changed as you gave it.\n"), text({ env: { TOKEN: "1" } }));
+	for (const nothing of [undefined, {}, { env: {} }]) assert.doesNotMatch(text(nothing), /setup/);
+});
+
 test("the answer to an order says that anything else in the message was not taken", () => {
 	const { state } = ended();
 	const later = "One message is one order. If the owner asked for more, say that it waits for the next report.";
@@ -865,6 +919,7 @@ test("the orchestrator's instructions say what to do when something does not wor
 		"You do not edit product code: `repair` opens a step that does. You do not repair the machine: for a full disk, a service that is down or a tool that is not installed, answer `halt` and say what the owner has to do.",
 		"(`setup`, `split`, `answer`, `problem`, `compare`, `stop_check`, `revise`, `finish`)",
 		"A ruling on what halted the run, or on a plan that was dropped: `run_rule`.",
+		"record it with `run_note`; it can also change plans that have not started, or the setup (`setup`): the install command, variables, checks, the cap on lanes, the flags of the steps' `pi`.",
 	]) assert.ok(text.includes(part), part);
 });
 
