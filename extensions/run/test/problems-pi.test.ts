@@ -13,9 +13,20 @@ import { aCheck } from "./sim.ts";
 
 const AT = "2026-01-01T00:00:00Z";
 const HANG: Say = { hang: "until aborted" };
-const resolve = (answer: Record<string, string>): Say => [["run_resolve", answer]];
+const resolve = (answer: Record<string, unknown>): Say => [["run_resolve", answer]];
+const finish: Say = [["run_finish", { opening: "Done.", key_choices: [] }]];
+/** The `setup` of an answer or a ruling: the check gets a command that is green. */
+const usable = { checks: [{ name: "health", source: "AGENTS.md", command: "true" }] };
 /** What the sessions of the steps say, a script of their own. What they were asked is next to it. */
 const stepsAnswers = (dir: RunDir) => path.join(dir.root, "steps-answers.json");
+/** What the audit's session says: it writes its file outside the worktree, and reports no gap. */
+function audits(dir: RunDir): Say[] {
+	const audit_file = path.join(dir.step("audit1").root, "audit.md");
+	return [
+		[["bash", { command: `mkdir -p '${path.dirname(audit_file)}' && echo none > '${audit_file}'` }]],
+		[["report_step", aDraft({ audit_file, gaps: [] })]],
+	];
+}
 
 /** For `prepare`: plan 1 is built and reviewed, and the next work is the checks before its merge. */
 function atMerge(run: RunState, dir: RunDir, command: string, steps_say: Say[]): void {
@@ -91,4 +102,52 @@ test("red again: a repair's session mends it, and the plan merges", { skip }, as
 	const [asked] = fs.readFileSync(`${stepsAnswers(o.dir)}.seen`, "utf8").split("\n");
 	assert.ok(asked.includes(instructions), asked);
 	git(run.main_checkout, "show", "demo:fixed.txt"); // throws when it is not there
+});
+
+test("a check whose command does not exist: again with another command, and the run completes", { skip }, async (t) => {
+	const o = await runOrchestrator(t, {
+		says: [resolve({ do: "again", why: "the command had a typo", setup: usable }), finish, HANG],
+		prepare: (run, dir) => atMerge(run, dir, "no-such-command", audits(dir)),
+	});
+	const { run, seen } = await o.until(({ run }) => run.ended !== null, "the end of the run");
+	assert.match(seen[0], /`no-such-command`, exit 127, log /);
+	assert.deepEqual(run.problems.map((p) => [p.kind, p.resolution?.do]), [["checks", "again"]]);
+	assert.deepEqual(run.setup!.checks.map((c) => "command" in c && c.command), ["true"]);
+	assert.deepEqual(
+		run.plans[0].check_runs.slice(1).map((r) => [r.stage, r.results.map(({ command, ending }) => [command, ending])]),
+		[["merge", [["no-such-command", "exit 127"]]], ["merge", [["true", "exit 0"]]]],
+	);
+	const report = fs.readFileSync(o.dir.report, "utf8");
+	assert.ok(report.startsWith("# demo: complete\n"), report);
+	assert.match(report, /\n## Setup changes\n\n- .*P1: Check `health`: `true` — Reason: the command had a typo\n/);
+});
+
+test("halt, the report, a ruling with another command: the run completes", { skip }, async (t) => {
+	const ruling = "Use `true` as the check.";
+	const o = await runOrchestrator(t, {
+		says: [
+			resolve({ do: "halt", why: "The command of the check is wrong." }),
+			finish,
+			[["run_rule", { ruling, choices: [], setup: usable }]],
+			"The run goes on.",
+			resolve({ do: "again", why: "the owner changed the command" }),
+			finish,
+			HANG,
+		],
+		prepare: (run, dir) => atMerge(run, dir, "exit 1", audits(dir)),
+	});
+	const report = () => fs.readFileSync(o.dir.report, "utf8");
+	const halted = await o.until(({ run }) => run.ended !== null, "the end of the run");
+	assert.ok(report().startsWith("# demo: halted\n"), report());
+	assert.equal(halted.run.halt?.why, "problem");
+	await o.shows("Run files"); // the report's last line: Pi shows it when the turn is over
+
+	await o.mux.send(o.handle, "Use true as the check.");
+	const { run, seen } = await o.until(({ run }) => run.resumed.length === 1 && run.ended !== null, "the end after the ruling");
+	assert.equal(seen[2], "Use true as the check.");
+	assert.deepEqual(run.problems.map((p) => [p.id, p.resolution?.do, p.reopens]), [["P1", "halt", undefined], ["P2", "again", "P1"]]);
+	assert.deepEqual([run.halt, run.plans[0].status], [null, "merged"]);
+	assert.deepEqual(run.setup_changes.map(({ problem, why, patch }) => [problem, why, patch]), [[null, ruling, usable]]);
+	assert.ok(report().startsWith("# demo: complete\n"), report());
+	assert.match(report(), /\n## Setup changes\n\n- [^,\n]* UTC: Check `health`: `true` — Reason: Use `true` as the check\.\n/); // no problem's id: the owner's word
 });
