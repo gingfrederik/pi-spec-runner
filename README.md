@@ -104,7 +104,8 @@ and shell/terminal state such as `PWD`, `OLDPWD`, `SHLVL`, `TERM*`, `SHELL`). Pr
 what you decide with `run_note`, which can also change plans that have not started, and the setup (`setup`):
 the install command, variables, checks, the cap on lanes, the flags of the steps' `pi`. A change before the
 first plan runs the baseline again. A running step does not see it, and while the run goes on, no message gets
-it past a stop point or a red check of a plan. Checks that are red before the run the orchestrator can accept.
+it past a stop point or a red check of a plan: a check that was changed has to pass in its new form. Checks that
+are red before the run the orchestrator can accept.
 
 **Multiple runs in one session.** Once a run has ended, you can keep working in the same session or
 call `/skill:spec-runner <other-spec>` to detach the ended run and start another one cleanly.
@@ -187,10 +188,11 @@ another one that looks at it again. Until one ends well, every report lists this
 - The branches and worktrees of plans that are not merged stay, and so does the run directory. The report names them.
 - What you have not committed in your main checkout stays as it is.
 
-**When a new run is needed.** After a finished merge. A wrong command or a missing skill needs none: the
-orchestrator changes the setup with its answer to the problem, and after a halt your ruling can. A new run starts
-from the commits of your base branch. For every new run give the spec a new file name. Another date or `-design`
-at the end is not enough.
+**When a new run is needed.** After a finished merge. A wrong command needs none: the orchestrator changes the
+setup with its answer to the problem, and after a halt your ruling can. Nor does a missing skill: the orchestrator
+changes the check that names it, or it halts, and your ruling lets the run go on after you have installed the
+skill and typed `/reload`. A new run starts from the commits of your base branch. For every new run give the spec
+a new file name. Another date or `-design` at the end is not enough.
 
 ## What the repo decides
 
@@ -242,11 +244,13 @@ report lists it under "Open items". What must never merge has to be a check.
 default, with no hard 2-lane cap and no cross-run block. If your repo has a shared external resource
 (such as a single simulator, fixed port, or shared database), opt out with `max_lanes: 1` or cap
 concurrency with `max_lanes: N`. To assign per-lane environment variables (such as ports or devices),
-configure `lane_env` (lane 0 may also have variables). A cap that is lowered during the run ends no running plan:
-the plans that run keep their lanes, and no new one starts until fewer run than the cap allows. Lane-cap rules:
+configure `lane_env` (lane 0 may also have variables). Lane-cap rules:
 - `lane_env: [{}]` with no `max_lanes` is unbounded (`null`);
 - a single non-empty slot such as `[{ PORT: "3001" }]` caps concurrency at 1 lane;
 - multiple slots cap concurrency at `lane_env.length` unless a smaller `max_lanes` is set.
+
+A cap that is lowered during the run ends no running plan: the plans that run keep their lanes, and no new one
+starts until fewer run than the cap allows.
 
 ## When something stops
 
@@ -265,7 +269,8 @@ the plans that run keep their lanes, and no new one starts until fewer run than 
   rename it to keep the commits. When the run has halted or dropped the plan for this, do that before your ruling.
 - A step's session that dies, or in which nothing happens for a long time, is opened again, twice at
   most, whatever its error was; then the step counts as failed, and a failed step of a plan is such a problem.
-  Sleep intervals are subtracted rather than resetting elapsed awake time; `ask_run` and `run_checks` emit
+  A quiet session that `auto-resume` has paused is not opened again: the run waits for `auto-resume` to continue
+  it. Sleep intervals are subtracted rather than resetting elapsed awake time; `ask_run` and `run_checks` emit
   heartbeats while waiting; truly silent or hung tools time out after 30 minutes.
 - A turn of the orchestrator that ends with an error, for example at a usage limit, is not counted, and the run
   does not ask again by itself: it asks after the next turn of this session that ends without an error, yours or
