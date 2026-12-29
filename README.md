@@ -101,10 +101,10 @@ and shell/terminal state such as `PWD`, `OLDPWD`, `SHLVL`, `TERM*`, `SHELL`). Pr
 `caller env < setup.env < lane_env < step role/quiet flags`.
 
 **Writing to the orchestrator.** You can type into this session during a run. It answers, and records
-what you decide with `run_note`, which can also change plans that have not started or add, update, or
-remove `setup.env` entries mid-run (`env`) for subsequent checks and step sessions. A running step
-does not see it, and while the run goes on, no message gets it past a stop point or a red check of a plan. Checks
-that are red before the run the orchestrator can accept.
+what you decide with `run_note`, which can also change plans that have not started, and the setup (`setup`):
+the install command, variables, checks, the cap on lanes, the flags of the steps' `pi`. A change before the
+first plan runs the baseline again. A running step does not see it, and while the run goes on, no message gets
+it past a stop point or a red check of a plan. Checks that are red before the run the orchestrator can accept.
 
 **Multiple runs in one session.** Once a run has ended, you can keep working in the same session or
 call `/skill:spec-runner <other-spec>` to detach the ended run and start another one cleanly.
@@ -163,7 +163,8 @@ The merge is refused, and the target branch stays where it is, when for example:
 - one of these checks is red now, or a conflict could not be resolved.
 
 The session then says "Not merged into" and why, and the report does too. Set that right and type "merge it"
-again, or type feedback that repairs it. In a halted run a ruling has to come before feedback.
+again, or type feedback that repairs it. When the run dropped a plan, you can also rule on what was dropped. In a
+halted run a ruling has to come before feedback.
 When a session that merged your branch failed or reported something wrong with that merge, the next "merge it" opens
 another one that looks at it again. Until one ends well, every report lists this as an open item.
 
@@ -186,10 +187,10 @@ another one that looks at it again. Until one ends well, every report lists this
 - The branches and worktrees of plans that are not merged stay, and so does the run directory. The report names them.
 - What you have not committed in your main checkout stays as it is.
 
-**When a new run is needed.** After a finished merge. And when a run could not start because a command is wrong or
-a skill is missing, because a ruling on that does not change the command, and brings no skill. Commit the repair on
-your base branch: a run starts from its commits. For every new run give the spec a new file name. Another date or
-`-design` at the end is not enough.
+**When a new run is needed.** After a finished merge. A wrong command or a missing skill needs none: the
+orchestrator changes the setup with its answer to the problem, and after a halt your ruling can. A new run starts
+from the commits of your base branch. For every new run give the spec a new file name. Another date or `-design`
+at the end is not enough.
 
 ## What the repo decides
 
@@ -207,6 +208,11 @@ At the end, `npm run test:slow` has to pass.
 - A check is a command, or a prompt for a Pi session of its own, most often a skill. That session wrote none
   of the code.
 - It runs before every merge of a plan, or only at the end. You can also say for which files it is needed.
+- A check that is a command and was stopped at its time limit is red, with how it ended, and the orchestrator
+  can give it a longer `timeout_min`. No check is removed during a run. A check's result counts only for the
+  command that the setup has now: when a change replaces a check's command, the checks of a plan that ran the old
+  one run again with the new one before it merges, and an end check that was replaced after the last round runs
+  again before the report.
 - Only a commit that the checks saw is merged. When you commit in a plan's worktree after them, for example before a
   ruling, all of them run again, also those that had passed. A review reads that commit only when one was still due.
 - The checks at the end are not done while `.worktrees/<slug>` has files that are not committed. The report then
@@ -236,7 +242,8 @@ report lists it under "Open items". What must never merge has to be a check.
 default, with no hard 2-lane cap and no cross-run block. If your repo has a shared external resource
 (such as a single simulator, fixed port, or shared database), opt out with `max_lanes: 1` or cap
 concurrency with `max_lanes: N`. To assign per-lane environment variables (such as ports or devices),
-configure `lane_env` (lane 0 may also have variables). Lane-cap rules:
+configure `lane_env` (lane 0 may also have variables). A cap that is lowered during the run ends no running plan:
+the plans that run keep their lanes, and no new one starts until fewer run than the cap allows. Lane-cap rules:
 - `lane_env: [{}]` with no `max_lanes` is unbounded (`null`);
 - a single non-empty slot such as `[{ PORT: "3001" }]` caps concurrency at 1 lane;
 - multiple slots cap concurrency at `lane_env.length` unless a smaller `max_lanes` is set.
@@ -247,8 +254,9 @@ configure `lane_env` (lane 0 may also have variables). Lane-cap rules:
   merge), the orchestrator decides with `run_resolve` what happens: do it again, have a step repair it, accept
   checks that are red before the run, drop the plan, or halt the run. Not every answer fits every problem: before
   the first plan there is nothing to drop, and a step can repair only a plan that has started. Doing it again and a
-  repair are taken 3 times together for one plan and kind of failure. The orchestrator never repairs your machine:
-  it halts and says what you have to do.
+  repair are taken 3 times together for one plan and kind of failure. With "do it again" and a repair the
+  orchestrator can change the setup (`setup`) first. It never repairs your machine: it halts and says what you
+  have to do.
 - The run halts when a stop point of the spec is met, when the orchestrator answers a problem with `halt` or gives
   no answer to it, and when it gives no setup or no split. It ends with the report "halted", and waits for your
   ruling. See [After the report](#after-the-report).
@@ -256,10 +264,12 @@ configure `lane_env` (lane 0 may also have variables). Lane-cap rules:
   does not halt by itself. For the plan to start, remove its worktree if it has one, and remove the branch, or
   rename it to keep the commits. When the run has halted or dropped the plan for this, do that before your ruling.
 - A step's session that dies, or in which nothing happens for a long time, is opened again, twice at
-  most; then the step counts as failed, and a failed step of a plan is such a problem. Sleep intervals are
-  subtracted rather than resetting elapsed awake time; `ask_run` and `run_checks` emit heartbeats while waiting;
-  truly silent or hung tools time out after 30 minutes. An outage or a usage limit of the model is waited out,
-  for up to 8 days.
+  most, whatever its error was; then the step counts as failed, and a failed step of a plan is such a problem.
+  Sleep intervals are subtracted rather than resetting elapsed awake time; `ask_run` and `run_checks` emit
+  heartbeats while waiting; truly silent or hung tools time out after 30 minutes.
+- A turn of the orchestrator that ends with an error, for example at a usage limit, is not counted, and the run
+  does not ask again by itself: it asks after the next turn of this session that ends without an error, yours or
+  `auto-resume`'s, or when the session is resumed. The steps go on meanwhile.
 - After a reboot, or when Pi, tmux, or Rex exits, the run waits on disk. Resuming the session with
   `/resume` (or Rex's normal interactive Pi session resume) automatically re-attaches the run via its
   session role entry; otherwise run `/skill:spec-runner <spec>` again to attach it in the current

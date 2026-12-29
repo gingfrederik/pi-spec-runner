@@ -93,6 +93,13 @@ test("the README names every tool that the owner's word can start, and both kind
 	assert.match(example, /`\/skill:[a-z-]+`/);
 });
 
+test("the README says how the setup changes during a run, and nothing of an outage that is waited out", () => {
+	const readme = read("README.md").replace(/\s+/g, " ");
+	const gone = ["only a new run helps", "waited out", "for up to 8 days", "(`env`)", "because a ruling on that does not change the command"];
+	for (const words of gone) assert.ok(!readme.includes(words), words);
+	for (const words of ["`setup`", "ends with an error", "`timeout_min`"]) assert.ok(readme.includes(words), words);
+});
+
 test("the toy's check fails once, then passes when the word is in `docs/usage.md`", async (t) => {
 	const repo = makeToy(t);
 	const lanes = ["one", "two"].map((name) => path.join(path.dirname(repo), name));
