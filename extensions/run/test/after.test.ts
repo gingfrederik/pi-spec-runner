@@ -624,7 +624,7 @@ test("merge it: its steps can ask, and are opened again", () => {
 	h.integrate();
 	h.send({ type: "asked", id: "q1", step: "main1-sync", text: "?" });
 	assert.deepEqual(h.go(), ["ask answer", "write_answer q1"]);
-	h.send({ type: "reopening", step: "main1-sync", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "main1-sync", why: "gone" });
 	const { handle, reopened } = lastDelivery(h).steps[0];
 	assert.deepEqual([handle, reopened], [null, 1]);
 	h.send({ type: "launched", step: "main1-sync", handle: "@9" });

@@ -107,7 +107,7 @@ export type Step = {
 	opened: Time; // the last start or reopening of its session
 	ended: Time | null;
 	launch_failures: number; // in a row
-	reopened: number; // the reopenings that count
+	reopened: number; // how often its session was opened again
 	report: StepReport | null;
 	ruling: string | null; // the owner's, on what this step stopped for
 	problem?: string; // kind repair: the problem it works on

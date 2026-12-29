@@ -26,26 +26,26 @@ for (const met of [true, "none"] as const)
 		assert.deepEqual([h.state.halt?.why, h.state.halt?.plan, h.state.audits[0].steps.length], ["stop_point", null, 1]);
 	});
 
-test("a reopening keeps the session, waits for its window, and counts only when it should", () => {
+test("a reopening keeps the session, waits for its window, and counts", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
 	const step = () => h.plan(1).steps[0];
 	const { session_id, started } = step();
-	h.send({ type: "reopening", step: "p1-plan", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "p1-plan", why: "gone" });
 	assert.deepEqual([step().handle, step().session_id, step().started, step().reopened], [null, session_id, started, 1]);
 	assert.ok(step().opened > started);
 	h.send({ type: "launched", step: "p1-plan", handle: "@p1-plan" }); // a window can get the same handle again
-	h.send({ type: "reopening", step: "p1-plan", counts: false, why: "the computer slept" });
-	assert.equal(step().reopened, 1);
+	h.send({ type: "reopening", step: "p1-plan", why: "the computer slept" });
+	assert.equal(step().reopened, 2);
 	const before = h.state;
-	h.send({ type: "reopening", step: "p1-execute", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "p1-execute", why: "gone" });
 	assert.equal(h.state, before);
 });
 
 test("a step that ended and is launched again is open again", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
-	h.send({ type: "reopening", step: "p1-plan", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "p1-plan", why: "gone" });
 	h.report("p1-plan");
 	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
 	const { ended, report, reopened, launch_failures } = h.plan(1).steps[0];

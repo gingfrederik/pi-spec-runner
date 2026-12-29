@@ -573,14 +573,14 @@ export class RunHost {
 		if (care.do === "wait") return null;
 		if (care.do === "reopen") {
 			this.closed_because.set(step.name, care.why);
-			return { type: "reopening", step: step.name, counts: care.counts, why: care.why }; // the next look opens it
+			return { type: "reopening", step: step.name, why: care.why }; // the next look opens it
 		}
 		await this.giveUp(step, care.why);
 		return this.takeReport(work);
 	}
 
 	/** runs: null while its launch file has written no record. Without an `await`: what it looks at is from one moment. */
-	private careFor({ name, session_id, started, opened, reopened }: Step, lane: number, runs: boolean | null) {
+	private careFor({ name, session_id, opened, reopened }: Step, lane: number, runs: boolean | null) {
 		const now = this.clock();
 		const state = readIntact<StepState>(this.dir.step(name).state);
 		const env = { ...process.env, ...this.options.env, ...laneEnv(this.state.setup, lane), ...runnerEnv(this.options.env) }; // as the step's launch file sets it
@@ -588,7 +588,6 @@ export class RunHost {
 		return careOf({
 			now,
 			sleeps: this.sleeps,
-			started: Date.parse(started),
 			opened: Date.parse(opened),
 			reopened,
 			runs: runs ?? awakeElapsed(Date.parse(opened), now, this.sleeps) < STARTING_MS,

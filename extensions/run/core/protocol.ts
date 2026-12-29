@@ -110,5 +110,5 @@ export type RunEvent = { at: Time } & (
 	| { type: "sync_conflict"; reason: string }
 	| { type: "delivered"; commit: string; stayed: string[] }
 	| { type: "refused"; reason: string; busy?: true } // a work of the delivery that is no step could not be done. `busy`: another git command was in the way
-	| { type: "reopening"; step: string; counts: boolean; why: string } // its session is about to be opened again
+	| { type: "reopening"; step: string; why: string } // its session is about to be opened again
 );

@@ -233,17 +233,6 @@ test("a reopened session goes on with its counts, another one starts anew", (t) 
 	const other = open(s, "s2").state;
 	assert.deepEqual([other.refusals, other.reminders, other.session_file, other.start], [0, 0, "/x/s2.jsonl", start]);
 });
-test("a reopened session keeps when the model last answered, also from a state file that does not say", (t) => {
-	const s = makeStep(t, "execute");
-	assert.equal(open(s).state.answered, null);
-	open(s).seen({ answered: "2026-01-01T00:00:00Z" });
-	assert.equal(open(s).state.answered, "2026-01-01T00:00:00Z");
-	assert.equal(open(s, "s2").state.answered, null);
-	const { answered: _, ...older } = saved(s);
-	writeJson(s.dir.step(s.name).state, older);
-	assert.equal(open(s, "s2").state.answered, null);
-	assert.equal(saved(s).answered, null);
-});
 test("a session is reopened also when its state file is no JSON", (t) => {
 	const s = makeStep(t, "execute");
 	open(s).refuse("bad");

@@ -252,7 +252,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
 			if (!step) return false;
 			Object.assign(step, { handle: null, opened: e.at });
-			if (e.counts) step.reopened++;
+			step.reopened++;
 			return true;
 		}
 	}
