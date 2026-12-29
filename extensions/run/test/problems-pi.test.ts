@@ -28,6 +28,7 @@ function atMerge(run: RunState, dir: RunDir, command: string, steps_say: Say[]):
 			GIT_CONFIG_SYSTEM: "/dev/null",
 			// A step's session takes over the variables of the orchestrator's Pi: without this it would answer from that one's script.
 			FAUX_ANSWERS: stepsAnswers(dir),
+			// No folder of its own: the orchestrator's value wins (`launchOf` in host/host.ts). Only FAUX_ANSWERS separates the two scripts.
 			PI_CODING_AGENT_DIR: path.join(dir.root, "steps-agent"),
 		},
 		lane_env: [{}],
@@ -66,6 +67,7 @@ test("red before a merge: again, and the plan merges", { skip }, async (t) => {
 	const { run, seen } = await o.until(({ run }) => run.plans[0].status === "merged", "the merge of plan 1");
 	assert.ok(seen[0].startsWith("Decision: problem. Answer with `run_resolve`."), seen[0]);
 	assert.deepEqual(run.problems!.map((p) => [p.kind, p.plan, p.resolution?.do]), [["checks", 1, "again"]]);
+	assert.deepEqual(run.plans[0].check_runs.slice(1).map((r) => [r.stage, r.results.map(({ ok }) => ok)]), [["merge", [false]], ["merge", [true]]]);
 	assert.ok(!run.plans[0].steps.some((s) => s.kind === "repair"));
 });
 
