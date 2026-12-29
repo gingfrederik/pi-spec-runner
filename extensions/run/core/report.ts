@@ -1,10 +1,10 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
 import { badSync, lastSyncDelivery } from "./after.ts";
-import { isPrompt } from "./checks.ts";
+import { isPrompt, newCheck } from "./checks.ts";
 import { bold, fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, choiceItems, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
 import { changedBy, didNotOpen, isFinishedReview, lastEndStep, planOf } from "./plans.ts";
-import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type Problem, type RunState, type Step, type Time } from "./state.ts";
+import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type Problem, type RunState, type SetupChange, type Step, type Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
 export const LABELS = [
@@ -12,7 +12,7 @@ export const LABELS = [
 	"complete", "halted", "complete with open items", "The run stopped", "Stop point met at", "the audit", "the end check",
 	"Nothing is open.", "Red in the baseline",
 	// Headings
-	"Open items", "Why the run halted", "Problems", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
+	"Open items", "Why the run halted", "Problems", "Setup changes", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
 	"Findings not fixed", "After the report", "Also",
 	// Plans and open items
 	"Plan", "pending", "running", "merged", "blocked", "skipped", "not finished", "Gap", "the audit did not finish",
@@ -55,6 +55,7 @@ export function reportText(run: RunState, facts: Facts): string {
 		section(say("Open items"), items.map((item) => `- ${openItem(run, item, facts, say)}`)),
 		section(say("Why the run halted"), run.halt ? [fenced(run.halt.evidence)] : []),
 		section(say("Problems"), run.problems.map((problem) => problemLine(run, problem, say))),
+		section(say("Setup changes"), run.setup_changes.map((change) => setupLine(change, say))),
 		section(say("Checks"), checkLines(run, facts, say)),
 		section(say("Result"), resultLines(run, facts, say)),
 		section(say("After the report"), orderLines(run, say)),
@@ -87,7 +88,11 @@ function lastMergeOf(run: RunState, check: string, say: Say): string {
 
 export function cut(text: string): string {
 	const whole = oneLine(text);
-	return whole.length > MAX_AT_TOP ? `${whole.slice(0, MAX_AT_TOP)}…` : whole;
+	if (whole.length <= MAX_AT_TOP) return whole;
+	const top = whole.slice(0, MAX_AT_TOP);
+	// With an odd number of backticks the cut is inside a code span, which would break what follows on the line.
+	const inSpan = top.split("`").length % 2 === 0;
+	return `${inSpan ? top.slice(0, top.lastIndexOf("`")) : top}…`;
 }
 
 /** The last merge delivery, unless the owner ordered something else since. */
@@ -150,6 +155,20 @@ function problemLine(run: RunState, { id, plan, kind, what, reopens, resolution 
 	const where = plan === null ? say("before the first plan") : planName(planOf(run, plan), say);
 	const ended = resolution ? `\`${resolution.do}\`: ${oneLine(resolution.why)}` : say("open");
 	return `- ${id}${again}, ${where}, \`${kind}\`: ${cut(what)} — ${ended}`;
+}
+
+/** What one change of the setup gave, and why. Of the variables only the names: a value can be a secret. */
+function setupLine({ at, problem, why, patch }: SetupChange, say: Say): string {
+	const { install_command, checks = [], env = {}, max_lanes, pi_flags } = patch;
+	const names = Object.keys(env).map((name) => `\`${name}\``);
+	const parts = [
+		...(install_command === undefined ? [] : [`\`install_command\`: ${install_command === null ? say("none") : inlineCode(install_command)}`]),
+		...checks.map(newCheck).map((c) => `${say("Check")} \`${c.name}\`: ${inlineCode(isPrompt(c) ? c.prompt : c.command)}`),
+		...(names.length ? [`\`env\`: ${names.join(", ")}`] : []),
+		...(max_lanes === undefined ? [] : [`\`max_lanes\`: ${max_lanes ?? say("none")}`]),
+		...(pi_flags === undefined ? [] : [`\`pi_flags\`: ${pi_flags.length ? inlineCode(pi_flags.join(" ")) : say("none")}`]),
+	];
+	return `- ${utc(at)}${problem === null ? "" : `, ${problem}`}: ${parts.join("; ")} — ${say("Reason")}: ${oneLine(why)}`;
 }
 
 const resultWord = ({ ok, timed_out }: CheckResult) => (timed_out ? "timed out" : ok ? "green" : "red");

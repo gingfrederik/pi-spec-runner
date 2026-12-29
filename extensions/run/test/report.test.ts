@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerProblems } from "../core/answers.ts";
-import type { Decision } from "../core/protocol.ts";
+import type { Decision, SetupPatch } from "../core/protocol.ts";
 import { isEnglish, LABELS, choicesText, reportText } from "../core/report.ts";
 import type { RunState, StepReport } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -342,7 +342,7 @@ test("a check that timed out says so", () => {
 	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
 	h.state = { ...h.state, gap_plans_left: 0 };
 	const results = h.results.bind(h);
-	h.results = (key) => results(key).map((x) => (key === "end" ? { ...x, ok: false, timed_out: true } : x));
+	h.results = (key) => results(key).map((x) => (key === "end" ? { ...x, ok: false, timed_out: true, ending: "stopped after 60 minutes" } : x));
 	h.finish();
 	assert.equal(row(h, "load"), "| load | AGENTS.md | `load` | green | timed out, at the end | `end.log` |");
 	assertHas(section(report(h), "Open items"), "- Check `load`: timed out, Log: `end.log`");
@@ -876,6 +876,56 @@ test("a run without problems has no such section", () => {
 	assert.doesNotMatch(report(h), /## Problems/);
 });
 
+test("the report lists each change of the setup with its reason, and no value of a variable", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	const check = { name: "test", source: "AGENTS.md", command: "npm run test" };
+	h.resolve("again", { why: "the token\nwas missing", setup: { checks: [check], env: { TOKEN: "s3cret", OLD: null } } });
+	h.send({ type: "noted", notes: ["Use two lanes."], changes: [], choices: [], setup: { install_command: null, max_lanes: 2 } });
+	const text = report(h);
+	assert.deepEqual(section(text, "Setup changes").trim().split("\n").slice(2), [
+		"- 2026-01-01 00:00 UTC, P1: Check `test`: `npm run test`; `env`: `TOKEN`, `OLD` — Reason: the token was missing",
+		"- 2026-01-01 00:00 UTC: `install_command`: none; `max_lanes`: 2 — Reason: Use two lanes.",
+	]);
+	assert.ok(text.indexOf("## Problems") < text.indexOf("## Setup changes"), text);
+	assert.ok(text.indexOf("## Setup changes") < text.indexOf("## Checks"), text);
+	assert.doesNotMatch(text, /s3cret/);
+});
+
+test("a change of the setup names each field it gives, and only those", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.go();
+	const look = { name: "look", source: "AGENTS.md", prompt: "/skill:look" };
+	const changed = (setup: SetupPatch) => {
+		h.send({ type: "noted", notes: ["n"], changes: [], choices: [], setup });
+		return section(report(h), "Setup changes").trim().split("\n").at(-1);
+	};
+	const line = (parts: string) => `- 2026-01-01 00:00 UTC: ${parts} — Reason: n`;
+	assert.equal(changed({ install_command: "npm ci", checks: [look], env: {}, max_lanes: null, pi_flags: ["-a", "-b"] }),
+		line("`install_command`: `npm ci`; Check `look`: `/skill:look`; `max_lanes`: none; `pi_flags`: `-a -b`"));
+	assert.equal(changed({ checks: [], pi_flags: [] }), line("`pi_flags`: none"));
+});
+
+test("a run whose setup did not change has no such section", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	assert.doesNotMatch(report(h), /## Setup changes/);
+});
+
+test("a text that is cut inside a code span ends before the span", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed" });
+	const what = `${"x".repeat(290)}\`${"y".repeat(40)}\``;
+	h.state = { ...h.state, problems: h.state.problems.map((p) => ({ ...p, what })) };
+	const line = section(report(h), "Problems").trim().split("\n").at(-1)!;
+	assertHas(line, `${"x".repeat(290)}… — open`);
+	assert.equal((line.split("…")[0].match(/`/g) ?? []).length % 2, 0, line);
+});
+
 test("a problem that is still open when another lane halts the run is listed as open", () => {
 	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
 	h.holdProblems();
@@ -906,7 +956,8 @@ function everything(): RunState[] {
 	h.work = (w) => (w.do === "merge" ? h.send({ type: "merged", plan: w.plan, commit: "m1", leaked_plan_files: ["x.md"], stayed: null }) : work(w));
 	h.go();
 	const running = h.state;
-	h.send({ type: "noted", notes: [], changes: [], choices: [{ choice: "c1", reason: "r1", alternatives: ["a1"] }] });
+	const setup = { install_command: null, checks: [{ name: "t", source: "AGENTS.md", command: "t" }] };
+	h.send({ type: "noted", notes: ["o2"], changes: [], choices: [{ choice: "c1", reason: "r1", alternatives: ["a1"] }], setup });
 	h.send({ type: "warned", text: "w1" });
 	const findings = blockers(1, 2);
 	h.finish({
@@ -930,7 +981,7 @@ function everything(): RunState[] {
 
 	const e = new Host({ plans: [draft("a")], prompts: ["i"], endChecks: ["l"], endPrompts: ["k", "j"] });
 	const checked = e.results.bind(e);
-	e.results = (key) => checked(key).map((x) => (key === "end" ? { ...x, ok: false, timed_out: true } : x));
+	e.results = (key) => checked(key).map((x) => (key === "end" ? { ...x, ok: false, timed_out: true, ending: "stopped after 60 minutes" } : x));
 	e.state = { ...e.state, gap_plans_left: 0 };
 	withCheck(e, "i", { paths: ["x"] });
 	e.go();
@@ -972,7 +1023,7 @@ function everything(): RunState[] {
 	];
 	// Code's own reasons are in English.
 	const why = (reason: string, plan: RunState["plans"][number]) => (plan.why ? { ...plan.why, reason } : null);
-	const problems = (s: RunState) => s.problems?.map((p) => ({ ...p, what: "p9", resolution: p.resolution && { ...p.resolution, why: "r7" } }));
+	const problems = (s: RunState) => s.problems.map((p) => ({ ...p, what: "p9", resolution: p.resolution && { ...p.resolution, why: "r7" } }));
 	const plain = (s: RunState) => ({
 		...s, choices: s.choices.slice(0, 1), plans: s.plans.map((p) => ({ ...p, scope: "s2", why: why("r4", p) })), halt: s.halt && { ...s.halt, evidence: "v1" },
 		problems: problems(s),
