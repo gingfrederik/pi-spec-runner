@@ -6,6 +6,7 @@ import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
 import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
+import { isHeld } from "./problems.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Finding, Plan, RunState, StepKind } from "./state.ts";
 
@@ -30,7 +31,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	}
 	if (runOver(state)) return state.opening && !isDoing(state, "write_report") ? [{ do: "write_report" }] : [];
 	if (!state.setup || state.halt) return [];
-	if (!state.baseline) return isDoing(state, "baseline") ? [] : [{ do: "baseline" }];
+	if (!state.baseline) return isDoing(state, "baseline") || isHeld(state, null) ? [] : [{ do: "baseline" }];
 	if (plansDone(state)) {
 		const work = endWork(state, facts);
 		return work ? [work] : [];

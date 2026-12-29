@@ -2,7 +2,7 @@
 import { openDelivery } from "./after.ts";
 import { block, planOf } from "./plans.ts";
 import type { At, CheckDraft } from "./protocol.ts";
-import type { Check, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step } from "./state.ts";
+import type { Check, CheckResult, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step } from "./state.ts";
 
 export const isPrompt = (check: Check): check is PromptCheck => "prompt" in check;
 
@@ -68,6 +68,16 @@ export function verdict(state: RunState, run: CheckRun): { green: boolean; faili
 	}
 	const missing = run.prompts.filter((name) => !hasResult(run, name));
 	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
+}
+
+/** One line for each red result: what ran, and where its output is. */
+export function redLines(setup: Setup, results: CheckResult[]): string[] {
+	return results.filter((r) => !r.ok).map(({ check: name, step, timed_out, log }) => {
+		if (step) return `- \`${name}\`: its session \`${step}\` found what must not merge`;
+		// A prompt check has no session when the checks could not be done. The log says why.
+		const command = allCommands(setup).find((c) => c.name === name)?.command;
+		return `- \`${name}\`${command === undefined ? "" : `: \`${command}\``}${timed_out ? ", timed out" : ""}, log \`${log}\``;
+	});
 }
 
 export function hasRedfix(plan: Plan): boolean {

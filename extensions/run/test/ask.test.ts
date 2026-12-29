@@ -671,17 +671,17 @@ test("the answer to an order to merge names each plan that is left out, and says
 	assert.ok(orderedText(skipped.state, { do: "integrate" }).includes("- plan 2 `b`: skipped, no branch\n"));
 });
 
-test("the answer to a ruling on a red baseline says that the setup stays as it is", () => {
+test("the answer to a ruling on a run from before that a red baseline halted says that the setup stays as it is", () => {
 	const h = new Host({ plans: twoPlans() });
-	const work = h.work.bind(h);
-	h.work = (w) => (w.do === "baseline" ? h.send({ type: "baseline_failed", reason: "npm ci fails" }) : work(w));
+	h.baselineFails = ["npm ci fails"];
 	h.finish();
+	const before = { ...h.state, halt: { ...h.state.halt!, why: "baseline" as const } };
 	const ruling = { do: "rule", ruling: "try again" } as const;
-	assert.match(orderedText(h.state, ruling), /with the same setup\. When the setup is wrong, .*only a new run helps/);
+	assert.match(orderedText(before, ruling), /with the same setup\. When the setup is wrong, .*only a new run helps/);
 	const stopped = new Host({ plans: twoPlans() });
 	stopped.finish({ "p1-plan": stopAt(WORDS) });
 	assert.doesNotMatch(orderedText(stopped.state, ruling), /setup/);
-	assert.doesNotMatch(orderedText(h.state, { do: "feedback", scope: "x", paths: [] }), /setup/);
+	assert.doesNotMatch(orderedText(before, { do: "feedback", scope: "x", paths: [] }), /setup/);
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {

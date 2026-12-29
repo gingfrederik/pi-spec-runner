@@ -15,6 +15,7 @@ import { aCheck } from "./sim.ts";
 
 const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish"];
 const OWN = [...DECIDING, "run_note", "run_status", "run_rule", "run_feedback", "run_integrate"];
+const haltIt: Say = [["run_resolve", { do: "halt", why: "Install the skill." }]];
 const HANG: Say = { hang: "until aborted" };
 const check = (command = "true") => ({ name: "health", source: "AGENTS.md", command });
 const setup = (x: Record<string, unknown> = {}): Say => [
@@ -88,11 +89,13 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.deepEqual([count(now, "call_refused"), now.run.baseline?.results.map((r) => r.check)], [0, ["health"]]);
 	});
 
-	it("a setup with a prompt check whose skill is not there ends the baseline", async (t) => {
+	it("a setup with a prompt check whose skill is not there is a problem of the baseline, and the model can halt the run", async (t) => {
 		const checks = [{ name: "look", source: "AGENTS.md", prompt: "/skill:no-such-skill" }];
-		const o = await runOrchestrator(t, { says: [setup({ checks }), HANG] });
-		const { run } = await o.until(({ run }) => run.halt !== null, "the halt");
-		assert.deepEqual([run.halt?.why, run.halt?.evidence], ["baseline", "the check look cannot run: there is no skill no-such-skill here"]);
+		const o = await runOrchestrator(t, { says: [setup({ checks }), haltIt, HANG] });
+		const { run, seen } = await o.until(({ run }) => run.halt !== null, "the halt");
+		assert.match(seen[1], /^Decision: problem/);
+		assert.equal(run.problems![0].what, "the check look cannot run: there is no skill no-such-skill here");
+		assert.deepEqual([run.halt?.why, run.halt?.evidence], ["problem", "Install the skill."]);
 	});
 
 	it("plans and changes together, or none of them, are a refused answer", async (t) => {
@@ -435,7 +438,8 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 				[["start_run", hand]],
 				"started",
 				setup({ checks: missingSkill }),
-				[["run_finish", { opening: "Halted cleanly." }]],
+				haltIt,
+				[["run_finish", { opening: "Halted cleanly.", key_choices: [] }]],
 				[["run_status", {}]],
 				"done",
 			],
@@ -463,9 +467,9 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 
 		// Post-report interaction in the same session.
 		await p.mux.send(p.handle, "status please");
-		const afterStatus = await p.until(({ seen }) => seen.length >= 6, "post-report status");
-		assert.equal(afterStatus.seen[4], "status please");
-		assert.ok(afterStatus.seen[5].includes(dir.report), afterStatus.seen[5]);
+		const afterStatus = await p.until(({ seen }) => seen.length >= 7, "post-report status");
+		assert.equal(afterStatus.seen[5], "status please");
+		assert.ok(afterStatus.seen[6].includes(dir.report), afterStatus.seen[6]);
 	});
 
 	it("inline orchestrator refuses a second active run, returns status on re-call, and switches cleanly to a second run after the first ends", async (t) => {
@@ -481,7 +485,8 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 				[["start_run", hand("docs/second.md")]],
 				[["start_run", hand("docs/first.md")]],
 				setup({ checks: missingSkill }),
-				[["run_finish", { opening: "First done." }]],
+				haltIt,
+				[["run_finish", { opening: "First done.", key_choices: [] }]],
 				[["start_run", hand("docs/second.md")]],
 				"started second",
 				HANG,

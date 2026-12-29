@@ -1,12 +1,13 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
-import { blockWhenRed, isPrompt, mayCheckAgain } from "./checks.ts";
+import { blockWhenRed, isPrompt, mayCheckAgain, redLines } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
 import {
 	block, changePlans, didNotOpen, endPlansOfHalt, finalCommit, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey,
 } from "./plans.ts";
+import { addProblem } from "./problems.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -38,18 +39,24 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "intended":
 			return intend(s, e.work, e.session_id, e.at);
 
-		case "baseline_done":
+		case "baseline_done": {
 			if (!finished(s, "baseline")) return false;
 			s.baseline = { results: e.results, at: e.at };
 			for (const { check: name, limit_min } of e.results) {
 				const check = s.setup?.checks.find((c) => c.name === name);
 				if (check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
 			}
+			const red = e.results.filter((r) => !r.ok).map((r) => r.check);
+			if (red.length) {
+				const what = [`red in the baseline: ${red.join(", ")}`, ...redLines(s.setup!, e.results)].join("\n");
+				addProblem(s, { plan: null, kind: "baseline", step: null, what }, e.at);
+			}
 			return true;
+		}
 
 		case "baseline_failed":
 			if (!finished(s, "baseline")) return false;
-			haltAt(s, { why: "baseline", plan: null, words: null, evidence: e.reason, at: e.at });
+			addProblem(s, { plan: null, kind: "baseline", step: null, what: e.reason }, e.at);
 			return true;
 
 		case "plan_started":

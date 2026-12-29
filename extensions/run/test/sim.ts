@@ -265,6 +265,7 @@ export type Simulated = {
 	lanes?: number | null;
 	checks?: Check[];
 	install?: string;
+	skills?: string[]; // the names of the skills this Pi has; left out: nothing is known about them
 	play?: Sim["play"];
 	answer?: SimModel["answer"];
 	stop_after?: number;
@@ -279,7 +280,7 @@ type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimMod
  * `workKey`; when that ends without any waiting, after it is done and before its event is saved.
  */
 export async function simulate(t: T, x: Simulated): Promise<Ended> {
-	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in, then = [] } = x;
+	const { plans, lanes = 1, checks = [aCheck()], install = null, skills, play, answer, stop_after, stop_in, then = [] } = x;
 	const { repo, dir, run: start, agent_dir } = simRun(t, { setup: null, baseline: null, plans: [] });
 	const sim = new Sim(t, dir);
 	const model = new SimModel();
@@ -298,7 +299,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	sim.onOpen = (step) => void (step === stop_in && stop());
 	const drive = () => {
 		host = new RunHost({
-			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50,
+			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50, ...(skills && { skills: () => skills }),
 			show(text) {
 				shown.push(text);
 				if (stop_in === "write_report" && text.startsWith("# demo: ")) stop();

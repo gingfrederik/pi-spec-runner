@@ -106,10 +106,11 @@ test("a halt before any plan says why it came", () => {
 	setup.go();
 	assertHalt(setup, ["The run stopped: it is not known what the repo checks, so nothing can be verified"]);
 	const baseline = new Host({ plans: [draft("a")] });
-	const work = baseline.work.bind(baseline);
-	baseline.work = (w) => (w.do === "baseline" ? baseline.send({ type: "baseline_failed", reason: "npm ci exited 1" }) : work(w));
+	baseline.baselineFails = ["npm ci exited 1"];
+	baseline.holdProblems();
 	baseline.go();
-	assertHalt(baseline, ["The run stopped: npm ci exited 1"]);
+	baseline.resolve("halt", { why: "npm ci needs a token" });
+	assertHalt(baseline, ["The run stopped: npm ci needs a token"]);
 });
 
 test("a halt for a branch left over says why it came", () => {
@@ -819,6 +820,7 @@ test("an opening without key_choices falls back to all recorded choices formatte
 function everything(): RunState[] {
 	const plans = [draft("a", { paths: ["a"] }), draft("b"), draft("c", { depends_on: [2] })];
 	const h = new Host({ plans, checks: ["t", "u", "v"], prompts: ["k"], baselineRed: ["u"] });
+	h.answer = (d) => ({ ...h.answerDefault(d), ...(d.kind === "problem" && { why: "r6" }) });
 	const results = h.results.bind(h);
 	h.results = (key) => results(key).filter((x) => x.check !== "v");
 	h.alwaysRed["p1 merge"] = ["u"];

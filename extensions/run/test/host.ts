@@ -98,6 +98,8 @@ export class Host {
 	answer: (d: Decision) => Answer | "none" | "wait" = (d) => this.answerDefault(d);
 	red: Record<string, string[]> = {};
 	alwaysRed: Record<string, string[]> = {};
+	/** The reasons of the next baselines in turn. None left: it is done. */
+	baselineFails: string[] = [];
 	startFails: Record<number, { reason: string; leftover: boolean }> = {};
 	mergeFails: Record<number, string> = {};
 	/** What git says to each sync with the main branch in turn. None left: the main branch did not move. */
@@ -214,6 +216,8 @@ export class Host {
 	work(work: Work): void {
 		switch (work.do) {
 			case "baseline": {
+				const reason = this.baselineFails.shift();
+				if (reason !== undefined) return this.send({ type: "baseline_failed", reason });
 				const { checks, endChecks, baselineRed } = this.opts;
 				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
 				return this.send({ type: "baseline_done", results });

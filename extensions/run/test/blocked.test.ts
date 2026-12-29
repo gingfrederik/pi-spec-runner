@@ -63,11 +63,9 @@ test("a branch left with commits from an earlier attempt halts the run", () => {
 	assert.deepEqual(h.plan(2).why, { by: "halt", reason: "run halted: demo-1 has 3 commits" });
 });
 
-test("a baseline that cannot run halts the run before any plan", () => {
+test("a baseline that cannot run halts the run before any plan, once the orchestrator says so", () => {
 	const h = new Host({ plans: [draft("a")] });
-	h.send({ type: "decided", decision: { kind: "setup" }, answer: h.answerDefault({ kind: "setup" }) });
-	h.send({ type: "intended", work: { do: "baseline" }, session_id: null });
-	h.send({ type: "baseline_failed", reason: "npm ci failed" });
+	h.baselineFails = ["npm ci failed"];
 	h.go();
-	assert.deepEqual([h.state.halt?.why, h.state.halt?.evidence, h.state.plans.length], ["baseline", "npm ci failed", 0]);
+	assert.deepEqual([h.state.halt?.why, h.state.problems![0].what, h.state.plans.length], ["problem", "npm ci failed", 0]);
 });

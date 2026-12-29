@@ -179,6 +179,7 @@ test("the choice made when nobody compares a red check says where it was", () =>
 	h.red.main = ["load"];
 	h.integrate("release/v2");
 	assert.deepEqual(h.state.choices.map((c) => c.choice), [
+		"Problem P1, the baseline: accept.",
 		"The red check test of plan 1 counts as a new failure.",
 		"The red check load at the end of the run counts as a new failure.",
 		"The red check load at the merge into the main branch counts as a new failure.",

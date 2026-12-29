@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
+import { redLines } from "../core/checks.ts";
 import { dueDecisions } from "../core/decisions.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
 } from "../core/problems.ts";
 import type { Answer } from "../core/protocol.ts";
-import type { Problem, Resolve, RunState } from "../core/state.ts";
+import type { CheckResult, Problem, Resolve, RunState } from "../core/state.ts";
 import { draft, Host } from "./host.ts";
 
 const AT = "2026-01-02T00:00:00Z";
@@ -205,4 +206,49 @@ test("an answer that the problem does not take is refused, and says what it take
 	assert.deepEqual(refused(open, { do: "again" }), [limit]);
 	assert.deepEqual(refused(open, { do: "repair" }), [limit]);
 	assert.deepEqual(refused(open, { do: "drop" }), []);
+});
+
+test("a baseline that cannot run is a problem for the orchestrator, and halts nothing", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.baselineFails = ["npm ci failed"];
+	h.holdProblems();
+	h.go();
+	assert.deepEqual([h.state.halt, h.state.baseline, h.next()], [null, null, []]);
+	assert.deepEqual(h.state.problems!.map(({ at, ...p }) => p), [{ id: "P1", plan: null, kind: "baseline", step: null, what: "npm ci failed", resolution: null }]);
+	assert.deepEqual(h.resolve("again").slice(0, 3), ["baseline", "ask split", "start p1 lane 0"]);
+});
+
+/** `test` is green in the baseline and `lint` is red, and the problem waits. */
+function redBaseline(): Host {
+	const h = new Host({ plans: [draft("a")], checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.holdProblems();
+	h.go();
+	return h;
+}
+
+test("a red baseline is a problem that names each red check; accepted, it is the baseline", () => {
+	const h = redBaseline();
+	assert.equal(h.state.problems![0].what, "red in the baseline: lint\n- `lint`: `lint`, log `baseline.log`");
+	assert.deepEqual(h.next(), []); // no split yet
+	assert.equal(h.resolve("accept")[0], "ask split");
+	assert.equal(h.state.baseline!.results.find((r) => r.check === "lint")!.ok, false);
+});
+
+test("a red baseline that is done again runs again, and is asked about again", () => {
+	const h = redBaseline();
+	assert.deepEqual(h.resolve("again"), ["baseline", "ask problem"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution?.do ?? null]), [["P1", "again"], ["P2", null]]);
+});
+
+test("a red check is named with its command and its log, and a prompt check with its session", () => {
+	const h = new Host({ plans: [draft("a")], checks: ["test", "lint", "types"], prompts: ["look", "call"] });
+	h.go();
+	const red = (check: string, x: Partial<CheckResult> = {}): CheckResult => ({ check, ok: false, timed_out: false, log: `${check}.log`, limit_min: null, ...x });
+	const results = [red("test"), red("lint", { timed_out: true }), red("types", { ok: true }), red("look", { log: "", step: "p1-check1" }), red("call")];
+	assert.deepEqual(redLines(h.state.setup!, results), [
+		"- `test`: `test`, log `test.log`",
+		"- `lint`: `lint`, timed out, log `lint.log`",
+		"- `look`: its session `p1-check1` found what must not merge",
+		"- `call`, log `call.log`", // the checks could not be done, so it had no session
+	]);
 });
