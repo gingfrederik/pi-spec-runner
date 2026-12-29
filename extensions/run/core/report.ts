@@ -229,15 +229,26 @@ function checkLines(run: RunState, facts: Facts, say: Say): string[] {
 	return [...table(head, rows), "", ...(left.length ? [...new Set(left), ""] : []), say("Nothing else was checked.")];
 }
 
+/**
+ * What gave the last result: the setup can have something else for the check since. Empty for a session of a check that is a
+ * command now: its prompt is not kept.
+ */
+function whatRan(check: Check, { result }: LastResult): string {
+	if (result?.command !== undefined) return result.command;
+	if (isPrompt(check)) return check.prompt;
+	return result?.step ? "" : check.command;
+}
+
 /** The last result can be the one of the merge into the main branch, which is no part of the outcome. */
 function checkRow(run: RunState, check: Check, last: LastResult, facts: Facts, say: Say): string[] {
 	const { name, source } = check;
 	const before = run.baseline?.results.find((r) => r.check === name);
 	const log = logOf(last, facts);
+	const ran = whatRan(check, last);
 	return [
 		name,
 		source,
-		inlineCode(isPrompt(check) ? check.prompt : check.command),
+		ran && inlineCode(ran),
 		before ? say(resultWord(before)) : "",
 		lastTime(run, name, last, say),
 		log && `\`${log}\``,

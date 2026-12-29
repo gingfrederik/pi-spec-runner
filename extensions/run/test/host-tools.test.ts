@@ -32,6 +32,7 @@ const ORCHESTRATOR_TOOLS = [
 
 type RegisteredTool = {
 	name: string;
+	description?: string;
 	parameters?: { properties?: Record<string, unknown> };
 	execute: (...args: unknown[]) => Promise<{ content: { text: string }[] }>;
 };
@@ -630,6 +631,7 @@ test("run_resolve, run_note and run_rule take the same setup, and run_note no en
 	for (const part of ["`run_resolve`", "only with `again` or `repair`"]) assert.ok(schema.description.includes(part), schema.description);
 	for (const name of ["run_note", "run_rule"]) assert.equal(parameters(name).setup, schema, name);
 	assert.ok(!("env" in parameters("run_note")));
+	for (const name of ["run_note", "run_rule"]) assert.match(f.tools.get(name)!.description!, /can also change .*the setup/, name);
 
 	const taken: unknown[] = [];
 	const take = (what: unknown) => (taken.push(what), []);

@@ -4,6 +4,7 @@
  */
 import { commandsAt, promptDue, promptsAt, replacedIn, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
+import { auditsDone, tipCounts } from "./outcome.ts";
 import { addPlan, nextName, openAuditStop } from "./plans.ts";
 import type { Facts, Launch, Work } from "./protocol.ts";
 import type { Audit, CheckRun, RunState, Step, StepKind } from "./state.ts";
@@ -21,17 +22,26 @@ export function endWork(state: RunState, { stale }: Pick<Facts, "stale">): Work 
 	return launchOutside(g, `audit${g}`, "audit");
 }
 
-/** Changes `s`: closes the round when it is over, and adds the gap plan. `apply` calls it after every event. */
+/** Changes `s`: closes the round when it is over, and adds the gap plan. Or opens it again (`checksAgain`). `apply` calls it after every event. */
 export function closeRound(s: RunState): void {
 	const round = s.audits.at(-1);
 	if (!round || s.halt || waits(s)) return;
 	if (isOvertaken(s, round)) return void Object.assign(round, { closed: true, overtaken: true });
+	if (checksAgain(s, round)) {
+		round.closed = false;
+		s.opening = null; // it was about the old result
+	}
 	if (round.closed || roundWork(s, round)) return;
 	round.closed = true;
 	const red = round.checks && round.checks.not_done === undefined ? verdict(s, round.checks).failing : [];
 	if ((!round.gaps?.length && !red.length) || !s.gap_plans_left) return;
 	s.gap_plans_left--;
 	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });
+}
+
+/** The setup has another command for one of its checks since the round was closed, and only the report was left to do. */
+function checksAgain(s: RunState, { closed, checks }: Audit): boolean {
+	return closed && checks !== null && auditsDone(s) && tipCounts(s) && replacedIn(s, checks).length > 0;
 }
 
 /** The last step, while its session did not open and has to be opened again. A check's is given up when the checks ran again after it. */

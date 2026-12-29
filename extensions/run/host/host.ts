@@ -7,6 +7,7 @@ import { branchExists, runGit } from "../../worktree/git.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
+import { allCommands } from "../core/checks.ts";
 import { decide } from "../core/decide.ts";
 import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
@@ -607,9 +608,13 @@ export class RunHost {
 		const { signal } = this.end;
 		const files = this.dir.step(name);
 		const recorded = fs.statSync(files.process, { throwIfNoEntry: false })?.mtimeMs ?? null;
-		if (recorded !== null && recorded < Date.parse(opened)) await closeStep(files, mux); // the window of an earlier opening
+		// The setup changed after this step was decided: there is no prompt for it, and the checks run again in its place.
+		const command_now = work.check !== undefined && allCommands(this.state.setup!).some((c) => c.name === work.check);
+		// The window of an earlier opening, or one that nobody needs any more.
+		if (command_now || (recorded !== null && recorded < Date.parse(opened))) await closeStep(files, mux);
 		signal.throwIfAborted();
 		if (fs.existsSync(files.report)) return this.takeReport(work); // its last act
+		if (command_now) return { type: "launch_failed", step: name, reason: `the check ${work.check} is a command now` };
 
 		try {
 			const launch = this.launchOf(work);

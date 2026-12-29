@@ -324,6 +324,20 @@ test("a check that is a prompt shows it, where it ran last, and its step's repor
 	assert.equal(row(h, "call"), `| call | AGENTS.md | \`/skill:call\` | — | green, at the end | \`${FACTS.report_of("end1-check1")}\` |`);
 });
 
+test("the last result of a check stands beside the command that gave it, also when the setup has another one by now", () => {
+	const h = new Host({ plans: [draft("a")], checks: ["test"], prompts: ["look"] });
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1", "p1-check1"]) h.report(step);
+	assert.deepEqual(h.running(), ["audit1"]);
+	const command = (name: string) => ({ name, source: "AGENTS.md", command: `npm run ${name}` });
+	h.send({ type: "noted", notes: ["Use npm."], changes: [], choices: [], setup: { checks: [command("test"), command("look")] } });
+	h.report("audit1");
+	assert.ok(h.state.ended);
+	assert.equal(row(h, "test"), "| test | AGENTS.md | `test` | — | green, Plan 1 | `p1 merge.log` |");
+	// A session gave it, and nothing keeps the prompt that it had. Its report is named.
+	assert.equal(row(h, "look"), `| look | AGENTS.md | — | — | green, Plan 1 | \`${FACTS.report_of("p1-check1")}\` |`);
+});
+
 test("a check that timed out says so", () => {
 	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
 	h.state = { ...h.state, gap_plans_left: 0 };

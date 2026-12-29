@@ -918,7 +918,7 @@ test("the orchestrator's instructions say what to do when something does not wor
 		"**When something does not work.** The decision `problem` says what happened. Read the log. Find out whether the command, the setup, the step or the code is wrong, and answer with `run_resolve`. You may run commands to find out.",
 		"You do not edit product code: `repair` opens a step that does. You do not repair the machine: for a full disk, a service that is down or a tool that is not installed, answer `halt` and say what the owner has to do.",
 		"(`setup`, `split`, `answer`, `problem`, `compare`, `stop_check`, `revise`, `finish`)",
-		"A ruling on what halted the run, or on a plan that was dropped: `run_rule`.",
+		"A ruling on what halted the run, or on a plan that was dropped: `run_rule`. It can also change the setup (`setup`), for example the command of a check.",
 		"record it with `run_note`; it can also change plans that have not started, or the setup (`setup`): the install command, variables, checks, the cap on lanes, the flags of the steps' `pi`.",
 	]) assert.ok(text.includes(part), part);
 });

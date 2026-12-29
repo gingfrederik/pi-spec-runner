@@ -5,7 +5,7 @@ import { orderProblems } from "../core/after.ts";
 import { ownResults } from "../core/outcome.ts";
 import type { Answer, Decision, SetupPatch } from "../core/protocol.ts";
 import { changeSetup, isEmptyPatch } from "../core/setup.ts";
-import { draft, Host } from "./host.ts";
+import { draft, finishAll, Host } from "./host.ts";
 
 const check = (name: string, command = name) => ({ name, source: "AGENTS.md", command });
 const failed = { status: "failed", summary: "no token" } as const;
@@ -385,4 +385,76 @@ test("a round whose last session never opened has its place in time: a later mer
 	for (const step of ["p2-plan", "p2-execute", "p2-review1"]) h.report(step);
 	const { at, result } = ownResults(h.state).get("load")!;
 	assert.deepEqual([h.running(), at, result?.ok], [["audit2"], 2, true]);
+});
+
+/** Plan 1 merged, the step of plan 2 failed, and `load` is checked at the end. The model waits before it finishes the run. */
+function atFinish(): { h: Host; usual: Host["answer"] } {
+	const h = held({ plans: [draft("a"), draft("b")], endChecks: ["load"] });
+	const usual = h.answer;
+	h.answer = (d) => (d.kind === "finish" ? "wait" : usual(d));
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	h.report("p2-plan", failed);
+	h.resolve("drop");
+	assert.deepEqual(h.report("audit1"), ["verify end", "ask finish"]);
+	return { h, usual };
+}
+const npmLoad: SetupPatch = { checks: [{ ...check("load", "npm run load"), at: ["end"] }] };
+const loadedWith = (h: Host) => h.state.audits.map((a) => a.checks?.results.map((r) => r.command));
+
+test("a note that replaces an end check after the last round has closed: the check runs with its new command before the run is finished", () => {
+	const { h } = atFinish();
+	const note = (setup: SetupPatch) => h.send({ type: "noted", notes: ["Use npm."], changes: [], choices: [], setup });
+	note({ max_lanes: 2 });
+	assert.deepEqual([h.state.audits[0].closed, h.state.decision?.decision.kind], [true, "finish"]); // it touches no result
+	note(npmLoad);
+	assert.equal(h.state.decision, null);
+	assert.deepEqual(h.go(), ["verify end", "ask finish"]);
+	assert.deepEqual([loadedWith(h), h.state.audits[0].closed], [[["npm run load"]], true]);
+
+	// The first lines are there already: they were about the old result.
+	h.send({ type: "decided", decision: { kind: "finish" }, answer: { kind: "finish", opening: "Done.", key_choices: [] } });
+	assert.ok(h.state.opening);
+	note({ checks: [{ ...check("load", "make load"), at: ["end"] }] });
+	assert.equal(h.state.opening, null);
+	h.red.end = ["load"];
+	assert.deepEqual(h.go().slice(0, 2), ["verify end", "start p3 lane 0"]);
+});
+
+test("a ruling that replaces an end check: it runs again once the plan is dropped again, and a plan that merges brings a new round", () => {
+	const ended = () => {
+		const { h, usual } = atFinish();
+		h.answer = usual;
+		h.send({ type: "decided", decision: { kind: "finish" }, answer: finishAll(h.state) });
+		h.go();
+		assert.ok(h.state.ended);
+		return h;
+	};
+	const dropped = ended();
+	assert.deepEqual(dropped.rule("Use npm.", npmLoad), ["ask problem"]);
+	assert.equal(dropped.state.audits[0].closed, true);
+	assert.deepEqual(dropped.resolve("drop"), ["verify end", "ask finish", "write_report"]);
+	assert.deepEqual(loadedWith(dropped), [["npm run load"]]);
+
+	const merged = ended();
+	merged.rule("Use npm.", npmLoad);
+	merged.resolve("again");
+	merged.report("p2-plan-2");
+	merged.report("p2-execute");
+	assert.deepEqual(merged.report("p2-review1"), ["verify p2 merge", "merge p2", "audit2"]);
+	assert.deepEqual(merged.report("audit2"), ["verify end", "ask finish", "write_report"]);
+	assert.deepEqual(loadedWith(merged), [["load"], ["npm run load"]]);
+});
+
+test("a change of an end check during the merge into the main branch opens no round again: the checks before that merge run it", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"] });
+	h.finish();
+	const { opening } = h.state;
+	const work = h.work.bind(h);
+	h.work = (w) => {
+		if (w.do === "sync_main") h.send({ type: "noted", notes: ["Use npm."], changes: [], choices: [], setup: npmLoad });
+		work(w);
+	};
+	assert.deepEqual(h.integrate(), ["sync_main", "verify main", "merge_main", "write_report"]);
+	assert.deepEqual([h.state.audits[0].closed, h.state.opening], [true, opening]);
+	assert.ok(h.state.deliveries[0].checks!.results.some((r) => r.command === "npm run load"));
 });
