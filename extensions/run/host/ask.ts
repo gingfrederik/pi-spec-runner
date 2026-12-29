@@ -216,6 +216,7 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 		`Problem \`${id}\`: ${whereOf(problem)}.`,
 		fenced(what),
 		...redLogs(run, problem),
+		...redFindings(run, dir, problem),
 		...(kind === "step" && !didNotOpen(stepOf(run, step!)!.step) ? [`The step's report: \`${dir.step(step!).report}\``] : []),
 		...(earlier.length ? ["", `Earlier problems ${where}, and what was done:`, ...earlier.map(earlierProblem)] : []),
 		...(run.notes.length ? ["", "The owner's notes:", bullets(run.notes)] : []),
@@ -239,6 +240,18 @@ function redLogs(run: RunState, { kind, plan }: Problem): string[] {
 		if (!tail) return [`The log of \`${check}\`, \`${log}\`, is empty or could not be read.`];
 		return [`The end of the log of \`${check}\`, \`${log}\`:`, fenced(tail)];
 	});
+}
+
+/** What the session of each red prompt check filed against the plan, and its report. `what` has only its name. */
+function redFindings(run: RunState, dir: RunDir, { kind, plan: n }: Problem): string[] {
+	if (kind !== "checks") return [];
+	const plan = planOf(run, n!);
+	const checked = lastRun(plan);
+	const failing = checked ? verdict(run, checked).failing : [];
+	return (checked?.results ?? []).filter((r) => r.step && failing.includes(r.check)).flatMap(({ check, step }) => [
+		`What \`${step}\` found for \`${check}\`, with its report in \`${dir.step(step!).report}\`:`,
+		...plan.findings.filter((f) => f.by === step && f.blocking).map(findingLine),
+	]);
 }
 
 const earlierProblem = ({ id, kind, what, resolution }: Problem) =>

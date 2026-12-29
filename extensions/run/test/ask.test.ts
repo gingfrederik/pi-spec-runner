@@ -318,6 +318,30 @@ test("the tries of a step's problem are counted for the steps of its plan, and t
 	assert.ok(text.endsWith("`again` and `repair` were taken 1 of 3 times for the steps of plan 1."), text);
 });
 
+test("a red prompt check is asked with what its session found, and where its report is", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.holdProblems();
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	assert.deepEqual(h.report("p1-check1", blockers(2, 1)), ["ask problem"]);
+	const text = askText(h.state, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	const found = [
+		"What `p1-check1` found for `look`, with its report in `/runs/demo/steps/p1-check1/report.json`:",
+		"- F1 (blocking) — f0 — not answered",
+		"- F2 (blocking) — f1 — not answered",
+		"",
+	].join("\n");
+	assert.ok(text.includes(found), text);
+	assert.doesNotMatch(text, /F3|— f2|log of `look`/);
+	// Done again and red again: only what the last session found.
+	h.resolve("again");
+	h.report("p1-check2", blockers(1));
+	const second = askText(h.state, dir, { kind: "problem", id: "P2" }, 0);
+	assert.ok(second.includes("What `p1-check2` found for `look`, with its report in `/runs/demo/steps/p1-check2/report.json`:\n- F4 (blocking) — f0 — not answered\n"), second);
+	assert.doesNotMatch(second, /What `p1-check1` found|- F1 /);
+});
+
 test("the problem of a step whose session did not open names no report: there is none", () => {
 	const h = new Host({ plans: twoPlans() });
 	h.holdProblems();
