@@ -115,7 +115,7 @@ export const finalCommit = ({ tip, head }: RunState) => tip ?? head;
 /** What a running plan's last step stopped for, when it is not in the spec word for word. Once a problem is about that step, somebody has looked. */
 export function openStop(s: RunState, plan: Plan): OpenStop | null {
 	const stop = plan.status === "running" ? stopOf(plan.steps.at(-1)) : null;
-	return stop && !s.problems?.some((p) => p.kind === "step" && p.step === stop.step) ? stop : null;
+	return stop && !s.problems.some((p) => p.kind === "step" && p.step === stop.step) ? stop : null;
 }
 
 /** The same for the last step at the end of the run, of an audit or an end check, until someone looked at it. A halt ends the looking. */

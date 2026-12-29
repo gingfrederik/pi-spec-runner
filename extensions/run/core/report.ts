@@ -54,7 +54,7 @@ export function reportText(run: RunState, facts: Facts): string {
 		run.opening?.text?.trim() ?? "",
 		section(say("Open items"), items.map((item) => `- ${openItem(run, item, facts, say)}`)),
 		section(say("Why the run halted"), run.halt ? [fenced(run.halt.evidence)] : []),
-		section(say("Problems"), (run.problems ?? []).map((problem) => problemLine(run, problem, say))),
+		section(say("Problems"), run.problems.map((problem) => problemLine(run, problem, say))),
 		section(say("Checks"), checkLines(run, facts, say)),
 		section(say("Result"), resultLines(run, facts, say)),
 		section(say("After the report"), orderLines(run, say)),

@@ -42,11 +42,10 @@ function atReview(): Host {
 	return h;
 }
 
-test("a run.json from before has no list: nothing is open, and the first problem makes it", () => {
-	const s = two();
-	delete s.problems;
-	assert.deepEqual([openProblems(s), lastProblem(s, 1), isHeld(s, null), toReopen(s), aboutStep(s, "p1-plan")], [[], null, false, [], null]);
-	assert.deepEqual(addProblem(s, checks, AT), { id: "P1", at: AT, ...checks, resolution: null });
+test("an answer that the engine would refuse fails the test that sends it", () => {
+	const h = started();
+	h.report("p1-plan", { status: "failed" });
+	assert.throws(() => h.resolve("accept"), /is not for this problem/);
 });
 
 test("problems are numbered, and an open one holds its plan and no other", () => {

@@ -259,7 +259,7 @@ export type RunState = RunInfo & {
 	questions: Question[];
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
-	problems?: Problem[]; // missing in a `run.json` from before: nothing is open
+	problems: Problem[];
 	halt: Halt | null;
 	// The model's share of the report. text: its first lines, null when it wrote none. owner_tasks: what is left to the owner, in
 	// short; without it the report has what the steps wrote. key_choices: curated choices for the report; without it all choices show

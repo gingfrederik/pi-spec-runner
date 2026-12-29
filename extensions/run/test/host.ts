@@ -1,5 +1,6 @@
 /** A host without I/O: it drives `decide` and `apply` as the real one does, and invents every result. */
 import assert from "node:assert/strict";
+import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
 import { choiceItems, ownerItems, tipCounts } from "../core/outcome.ts";
@@ -289,12 +290,15 @@ export class Host {
 		this.answer = (d) => (d.kind === "problem" ? "wait" : answer(d));
 	}
 
-	/** Answers the problem that waits. */
+	/** Answers the problem that waits. The engine would take the answer: the real host refuses any other. */
 	resolve(answer: Resolve, x: { why?: string; note?: string; instructions?: string } = {}): string[] {
 		const decision = this.state.decision?.decision;
 		assert.ok(decision?.kind === "problem", `no problem waits: ${JSON.stringify(decision)}`);
 		const usual = { why: "w", ...(answer === "repair" && { instructions: "Mend it." }) };
-		this.send({ type: "decided", decision, answer: { kind: "problem", do: answer, ...usual, ...x } });
+		const given: Answer = { kind: "problem", do: answer, ...usual, ...x };
+		const refused = answerProblems(this.state, decision, given, "");
+		assert.deepEqual(refused, [], refused.join("\n"));
+		this.send({ type: "decided", decision, answer: given });
 		return this.go();
 	}
 

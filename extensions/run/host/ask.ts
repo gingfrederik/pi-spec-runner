@@ -208,7 +208,7 @@ function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf
 function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">): string {
 	const problem = problemOf(run, id)!;
 	const { kind, plan, step, what } = problem;
-	const earlier = run.problems!.filter((p) => p.plan === plan && p.id !== id && p.resolution);
+	const earlier = run.problems.filter((p) => p.plan === plan && p.id !== id && p.resolution);
 	const where = plan === null ? "before the first plan" : `of plan ${plan}`;
 	const taken = tries(run, problem);
 	const left = taken < MAX_TRIES ? "" : " So only the other answers are left.";
