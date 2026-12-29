@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { answerProblems } from "../core/answers.ts";
+import { apply } from "../core/apply.ts";
+import { dueDecisions } from "../core/decisions.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
 } from "../core/problems.ts";
-import type { Resolve, RunState } from "../core/state.ts";
+import type { Answer } from "../core/protocol.ts";
+import type { Problem, Resolve, RunState } from "../core/state.ts";
 import { draft, Host } from "./host.ts";
 
 const AT = "2026-01-02T00:00:00Z";
@@ -16,6 +20,22 @@ function two(): RunState {
 	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] });
 	h.go();
 	return structuredClone(h.state);
+}
+
+/** One plan, whose planner runs. Every problem waits for `resolve`. */
+function started(): Host {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.go();
+	return h;
+}
+
+/** The same at its first review. */
+function atReview(): Host {
+	const h = started();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	return h;
 }
 
 test("a run.json from before has no list: nothing is open, and the first problem makes it", () => {
@@ -120,4 +140,69 @@ test("reopening keeps what ended, and adds an open copy that points at it", () =
 	]);
 	assert.equal(problemOf(s, "P1")!.resolution!.do, "drop");
 	assert.deepEqual(toReopen(s), []);
+});
+
+test("an open problem is asked after a step's question and before everything else, and not while the run is halted", () => {
+	const s = two();
+	addProblem(s, checks, AT);
+	s.questions.push({ id: "q1", step: "p1-plan", text: "?", asked: AT, answer: null, delivered: false });
+	assert.deepEqual(dueDecisions(s), [{ kind: "answer", question: "q1" }, { kind: "problem", id: "P1" }]);
+	s.halt = { why: "stop_point", plan: 2, words: "x", evidence: "y", at: AT };
+	assert.deepEqual(dueDecisions(s), [{ kind: "answer", question: "q1" }]);
+});
+
+test("the split waits for a problem before the first plan", () => {
+	const h = new Host({ plans: [draft("a")] });
+	for (let i = 0; i < 2; i++) h.perform(h.decide()[0]); // the setup and the baseline
+	const s = structuredClone(h.state);
+	const { id } = addProblem(s, baseline, AT);
+	assert.deepEqual(dueDecisions(s), [{ kind: "problem", id }]);
+	resolve(s, id, { do: "accept", why: "w" }, AT);
+	assert.deepEqual(dueDecisions(s), [{ kind: "split" }]);
+});
+
+test("an answer is applied once, and no answer halts the run", () => {
+	const s = two();
+	addProblem(s, checks, AT);
+	const decision = { kind: "problem", id: "P1" } as const;
+	const event = { type: "decided", decision, answer: { kind: "problem", do: "again", why: "w" }, at: AT } as const;
+	const next = apply(s, event);
+	assert.deepEqual(next.problems![0].resolution, { do: "again", why: "w", at: AT });
+	assert.equal(apply(next, event), next); // it came twice
+	const none = apply(s, { type: "fell_back", decision, at: AT });
+	assert.deepEqual(
+		[none.halt!.why, none.problems![0].resolution],
+		["problem", { do: "halt", why: "The orchestrator's model gave no answer that could be applied.", at: AT }],
+	);
+});
+
+test("a problem that waits keeps the turn, and is answered once", () => {
+	const h = atReview();
+	const s = structuredClone(h.state);
+	const { id } = addProblem(s, checks, AT);
+	h.state = s;
+	assert.deepEqual([h.go(), h.go()], [["ask problem"], []]);
+	assert.deepEqual(h.resolve("repair"), []); // the review still runs
+	const { at, ...resolution } = problemOf(h.state, id)!.resolution!;
+	assert.deepEqual([resolution, h.state.decision], [{ do: "repair", why: "w", instructions: "Mend it." }, null]);
+});
+
+test("an answer that the problem does not take is refused, and says what it takes", () => {
+	const s = two();
+	const refused = ({ id }: Problem, answer: Omit<Extract<Answer, { kind: "problem" }>, "kind" | "why"> & { why?: string }) =>
+		answerProblems(s, { kind: "problem", id }, { kind: "problem", why: "w", ...answer }, "");
+	const open = addProblem(s, checks, AT);
+	const starts = (problems: string[], start: string) => assert.ok(problems.length === 1 && problems[0].startsWith(start), problems.join("\n"));
+	starts(refused(open, { do: "again", why: " " }), "why is empty");
+	starts(refused(open, { do: "repair" }), "instructions is empty: say what the repair step has to do");
+	starts(refused(open, { do: "repair", instructions: " " }), "instructions is empty");
+	assert.deepEqual(refused(open, { do: "accept" }), ["`accept` is not for this problem: answer `again`, `repair`, `drop`, `halt`."]);
+	assert.deepEqual(refused(open, { do: "again" }), []);
+	assert.deepEqual(refused(open, { do: "repair", instructions: "pin the version" }), []);
+
+	for (let i = 0; i < 3; i++) resolve(s, addProblem(s, checks, AT).id, { do: "again", why: "w" }, AT);
+	const limit = "`again` and `repair` were taken 3 times for the checks of plan 1: answer `drop`, `halt`.";
+	assert.deepEqual(refused(open, { do: "again" }), [limit]);
+	assert.deepEqual(refused(open, { do: "repair" }), [limit]);
+	assert.deepEqual(refused(open, { do: "drop" }), []);
 });

@@ -13,7 +13,7 @@ import { type Look, type Orchestrator, runInline, runOrchestrator, runStep, type
 import { aDraft, commit, makeRepo, makeStep, makeTmp, SPEC, type T, until, write } from "./repo.ts";
 import { aCheck } from "./sim.ts";
 
-const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish"];
+const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish"];
 const OWN = [...DECIDING, "run_note", "run_status", "run_rule", "run_feedback", "run_integrate"];
 const HANG: Say = { hang: "until aborted" };
 const check = (command = "true") => ({ name: "health", source: "AGENTS.md", command });

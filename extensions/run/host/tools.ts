@@ -389,7 +389,7 @@ const changesOf = (description: string) =>
 	);
 
 /** The tools that answer a decision. */
-const DECIDING = new Set(["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish"]);
+const DECIDING = new Set(["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish"]);
 // "model-only": `terminate` has no effect in a codemode script. One after the other: a second answer has to find the first one applied.
 const ALL = { exposure: "model-only", executionMode: "sequential" } as const;
 
@@ -496,6 +496,23 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 		...ALL,
 		async execute(_id, answer) {
 			return decide({ kind: "stop_check", ...answer });
+		},
+	});
+	pi.registerTool({
+		name: "run_resolve",
+		label: "Resolve a problem",
+		description: "Answer the decision `problem`: what happens after something failed. The decision's message says which answers this problem takes.",
+		parameters: Type.Object({
+			do: StringEnum(["again", "repair", "accept", "drop", "halt"]),
+			why: Type.String({ description: "What your answer rests on. The owner reads it in the report." }),
+			note: Type.Optional(Type.String({ description: "With `again` for a step: what it has to know this time. It goes into its prompt." })),
+			instructions: Type.Optional(
+				Type.String({ description: "Required with `repair`: what the repair step has to do. It does not see your session." }),
+			),
+		}),
+		...ALL,
+		async execute(_id, params) {
+			return decide({ kind: "problem", ...params });
 		},
 	});
 	pi.registerTool({

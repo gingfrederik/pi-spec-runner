@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { test } from "node:test";
+import { addProblem, resolve } from "../core/problems.ts";
 import type { Decision, PlanDraft } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { RunState } from "../core/state.ts";
 import { askText, mergeLine, orchestratorText, orderedText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
+import { makeTmp, write } from "./repo.ts";
 
 const dir = runDir("/runs/demo");
 const WORDS = "Stop and report when the price is over 200 dollars.";
@@ -214,6 +217,81 @@ test("a red check before the merge into the main branch is compared by its two l
 	const { state, decision } = asked[0];
 	const open = { ...state, decision: { decision, turn: true, missed: 0, refused: 0 } };
 	assert.ok(statusText(open, h.now(), dir).includes("Open decision: compare (check `test` at the merge into `main`), with `run_compare`."));
+});
+
+const AT = "2026-01-02T00:00:00Z";
+
+/** The checks before the merge of plan 1 were red. */
+function redAtMerge(): RunState {
+	const h = new Host({ plans: twoPlans() });
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	return structuredClone(h.state);
+}
+
+test("a problem is asked with what happened, what was done before, the answers it takes and the count", () => {
+	const s = redAtMerge();
+	const what = "red before its merge: test\n- `test`: `test`, log `p1 merge.log`";
+	const red = { plan: 1, kind: "checks", step: null, what } as const;
+	resolve(s, addProblem(s, red, AT).id, { do: "again", why: "the machine\nwas busy" }, AT);
+	addProblem(s, red, AT);
+	const decision: Decision = { kind: "problem", id: "P2" };
+	const text = askText(s, dir, decision, 0);
+	assertFilled(text);
+	assert.ok(text.startsWith("Decision: problem. Answer with `run_resolve`.\n\nProblem `P2`: the checks of plan 1."), text);
+	for (const part of [
+		`\`\`\`\n${what}\n\`\`\``, "The log of `test`, `p1 merge.log`, is empty or could not be read.",
+		"- `P1` (checks): red before its merge: test - `test`: `test`, log `p1 merge.log` — `again`: the machine was busy\n",
+		"- `again`: The failed work is done again: the checks.", "- `repair`:", "- `drop`:", "- `halt`:", "taken 1 of 3 times for the checks of plan 1.",
+	])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	assert.doesNotMatch(text, /- `accept`:|owner's notes|are left/);
+	const open = { ...s, decision: { decision, turn: true, missed: 0, refused: 0 } };
+	assert.ok(statusText(open, AT, dir).includes("Open decision: problem (`P2`, the checks of plan 1), with `run_resolve`."));
+});
+
+test("a problem's message has the last 40 lines of a red command's log, and the owner's notes", (t) => {
+	const root = makeTmp(t);
+	const log = path.join(root, "test.log");
+	write(root, { "test.log": Array.from({ length: 50 }, (_, i) => `line ${i + 1}\n`).join("") });
+	const s = redAtMerge();
+	s.plans[0].check_runs.at(-1)!.results[0].log = log;
+	s.notes = ["The owner ruled: the price may rise"];
+	addProblem(s, { plan: 1, kind: "checks", step: null, what: "red before its merge: test" }, AT);
+	const text = askText(s, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	assert.ok(text.includes(`\`${log}\`:\n\`\`\`\nline 11\n`) && text.includes("\nline 50\n```"), text);
+	assert.ok(text.includes("The owner's notes:\n- The owner ruled: the price may rise\n"), text);
+	assert.doesNotMatch(text, /Earlier problems|line 10\n/);
+});
+
+test("a red baseline is asked with its log, and can be accepted", () => {
+	const h = new Host({ plans: twoPlans(), checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.go();
+	const s = structuredClone(h.state);
+	addProblem(s, { plan: null, kind: "baseline", step: null, what: "red in the baseline: lint" }, AT);
+	const text = askText(s, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	for (const part of ["Problem `P1`: the baseline.", "The log of `lint`, `baseline.log`", "- `accept`:", "taken 0 of 3 times for the baseline."])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	assert.doesNotMatch(text, /- `(repair|drop)`:|log of `test`/i);
+});
+
+test("a step's problem is asked with its report, and after 3 tries only the other answers are left", () => {
+	const s = redAtMerge();
+	const failed = { plan: 1, kind: "step", step: "p1-execute", what: "p1-execute failed: no disk" } as const;
+	for (let i = 0; i < 3; i++) resolve(s, addProblem(s, failed, AT).id, { do: "again", why: "w" }, AT);
+	addProblem(s, failed, AT);
+	const text = askText(s, dir, { kind: "problem", id: "P4" }, 0);
+	assertFilled(text);
+	for (const part of ["Problem `P4`: step `p1-execute` of plan 1.", "`/runs/demo/steps/p1-execute/report.json`", "taken 3 of 3 times", "only the other answers are left"])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	assert.doesNotMatch(text, /- `(again|repair|accept)`:|p1 merge\.log/);
+	const first = askText({ ...s, problems: s.problems!.slice(3) }, dir, { kind: "problem", id: "P4" }, 0);
+	assert.match(first, /- `again`: The step is done again under its next name, with `note` in its prompt\./);
 });
 
 test("a stop is looked at with the owner's notes, and what they rule on does not stop the run again", () => {

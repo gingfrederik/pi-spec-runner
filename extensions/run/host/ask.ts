@@ -1,13 +1,16 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
+import { tailOf } from "../../jobs/jobs.ts";
 import { lastSyncDelivery, type Order } from "../core/after.ts";
+import { allCommands, lastRun, verdict } from "../core/checks.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import { allowed, MAX_TRIES, problemOf, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
+import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -15,6 +18,8 @@ import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
 type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
 const ORCHESTRATOR = new URL("../text/orchestrator.md", import.meta.url);
+/** Of a red check's log, in the message of a problem. */
+const LOG_LINES = 40;
 
 const TOOLS: Record<Decision["kind"], string> = {
 	setup: "run_setup",
@@ -22,6 +27,7 @@ const TOOLS: Record<Decision["kind"], string> = {
 	answer: "run_answer",
 	stop_check: "run_stop_check",
 	compare: "run_compare",
+	problem: "run_resolve",
 	revise: "run_plans",
 	finish: "run_finish",
 };
@@ -55,6 +61,7 @@ function factsOf(run: RunState, dir: RunDir, decision: Decision): string {
 		case "answer": return answerFacts(run, dir, decision);
 		case "stop_check": return stopFacts(run, decision);
 		case "compare": return compareFacts(run, decision);
+		case "problem": return problemFacts(run, dir, decision);
 		case "revise": return reviseFacts(run, dir, decision);
 		case "finish": return finishFacts(run);
 	}
@@ -196,6 +203,63 @@ function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf
 		`- Log now: \`${logOf(now.results)}\``,
 		"Does it fail now for a reason it did not have in the baseline?",
 	].join("\n");
+}
+
+function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">): string {
+	const problem = problemOf(run, id)!;
+	const { kind, plan, step, what } = problem;
+	const earlier = run.problems!.filter((p) => p.plan === plan && p.id !== id && p.resolution);
+	const where = plan === null ? "before the first plan" : `of plan ${plan}`;
+	const taken = tries(run, problem);
+	const left = taken < MAX_TRIES ? "" : " So only the other answers are left.";
+	return [
+		`Problem \`${id}\`: ${whereOf(problem)}.`,
+		fenced(what),
+		...redLogs(run, problem),
+		...(kind === "step" ? [`The step's report: \`${dir.step(step!).report}\``] : []),
+		...(earlier.length ? ["", `Earlier problems ${where}, and what was done:`, ...earlier.map(earlierProblem)] : []),
+		...(run.notes.length ? ["", "The owner's notes:", bullets(run.notes)] : []),
+		"",
+		"Say what happens now. This problem takes as `do`:",
+		...allowed(run, problem).map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
+		"",
+		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${whereOf(problem)}.${left}`,
+	].join("\n");
+}
+
+/** The end of the log of each red command. The other kinds have what their command said in `what` already. */
+function redLogs(run: RunState, { kind, plan }: Problem): string[] {
+	const checked = kind === "checks" ? lastRun(planOf(run, plan!)) : null;
+	const failing = checked ? verdict(run, checked).failing : [];
+	const inBaseline = kind === "baseline" ? (run.baseline?.results ?? []).filter((r) => !r.ok) : [];
+	const red = checked ? checked.results.filter((r) => failing.includes(r.check)) : inBaseline;
+	const commands = run.setup ? allCommands(run.setup).map((c) => c.name) : [];
+	return red.filter((r) => commands.includes(r.check)).flatMap(({ check, log }) => {
+		const tail = tailOf(log, LOG_LINES);
+		if (!tail) return [`The log of \`${check}\`, \`${log}\`, is empty or could not be read.`];
+		return [`The end of the log of \`${check}\`, \`${log}\`:`, fenced(tail)];
+	});
+}
+
+const earlierProblem = ({ id, kind, what, resolution }: Problem) =>
+	`- \`${id}\` (${kind}): ${cut(what)} — \`${resolution!.do}\`: ${oneLine(resolution!.why)}`;
+
+const FAILED_WORK = { baseline: "the install and the checks of the baseline", start: "the start", checks: "the checks", merge: "the merge" };
+
+/** What an answer to this problem brings about. */
+function meaning(answer: Resolve, { kind }: Problem): string {
+	switch (answer) {
+		case "again":
+			return kind === "step"
+				? "The step is done again under its next name, with `note` in its prompt."
+				: `The failed work is done again: ${FAILED_WORK[kind]}.`;
+		case "repair":
+			return "A step of its own works in the plan's worktree on `instructions`, and then the failed work is done again. That step does " +
+				"not see this session, so `instructions` must say all that it needs. It answers open findings as a fix does.";
+		case "accept": return "The repo is red before the run for reasons of its own. These results are the baseline.";
+		case "drop": return "The plan ends as `blocked`, and what depends on it is `skipped`.";
+		case "halt": return "The run halts. `why` tells the owner what is wrong and what to do.";
+	}
 }
 
 function reviseFacts(run: RunState, dir: RunDir, { plan: n }: DecisionOf<"revise">): string {
@@ -419,6 +483,7 @@ function decisionName(run: RunState, decision: Decision): string {
 			const where = typeof decision.plan === "number" ? `of plan ${decision.plan}` : placeName(run, decision.plan, delivery);
 			return `compare (check \`${decision.check}\` ${where})`;
 		}
+		case "problem": return `problem (\`${decision.id}\`, ${whereOf(problemOf(run, decision.id)!)})`;
 		case "revise": return `revise (after plan ${decision.plan})`;
 		default: return decision.kind;
 	}

@@ -1,9 +1,10 @@
 /** What is wrong with the model's answer to a decision. `apply` relies on this and does not check again. */
 import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
+import { allowed, MAX_TRIES, problemOf, tries, whereOf } from "./problems.ts";
 import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
-import { allowsParallel, hasLaneSlots, type Plan, type RunState, type Setup } from "./state.ts";
+import { allowsParallel, hasLaneSlots, type Plan, type Problem, type RunState, type Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
 
 /** The report's first 10 lines say the outcome and what to look at first; these are the model's share. */
@@ -30,6 +31,8 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 			return blank(answer.why) ? ["why is empty: say what the two logs show."] : [];
 		case "stop_check":
 			return blank(answer.evidence) ? ["evidence is empty: say what shows whether the stop point is met."] : [];
+		case "problem":
+			return resolveProblems(state, problemOf(state, (decision as Extract<Decision, { kind: "problem" }>).id)!, answer);
 		case "finish":
 			return [
 				...openingProblems(answer.opening),
@@ -38,6 +41,22 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 				...choiceProblems(state, answer),
 			];
 	}
+}
+
+/** What is wrong with the answer to an open problem. */
+function resolveProblems(state: RunState, problem: Problem, { do: what, why, instructions = "" }: Extract<Answer, { kind: "problem" }>): string[] {
+	const takes = allowed(state, problem);
+	const problems = blank(why) ? ["why is empty: say what the answer rests on. The owner reads it in the report."] : [];
+	if (!takes.includes(what)) {
+		const left = takes.map((answer) => `\`${answer}\``).join(", ");
+		const spent = (what === "again" || what === "repair") && tries(state, problem) >= MAX_TRIES;
+		const reason = spent
+			? `\`again\` and \`repair\` were taken ${MAX_TRIES} times for ${whereOf(problem)}`
+			: `\`${what}\` is not for this problem`;
+		problems.push(`${reason}: answer ${left}.`);
+	} else if (what === "repair" && blank(instructions))
+		problems.push("instructions is empty: say what the repair step has to do. It does not see your session.");
+	return problems;
 }
 
 /** What is wrong with what the owner said during the run, as `noted` would record it. */

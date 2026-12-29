@@ -3,12 +3,14 @@ import { blockWhenRed, newCheck, runAt } from "./checks.ts";
 import { oneLine, utc } from "./markdown.ts";
 import { ownerItems } from "./outcome.ts";
 import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
+import { resolve } from "./problems.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
 import type { RunState, Time } from "./state.ts";
 
 type AnswerTo<K extends Decision["kind"]> = Extract<Answer, { kind: K }>;
 
+const NO_ANSWER = "The orchestrator's model gave no answer that could be applied.";
 export const FALLBACK_ANSWER = "Decide yourself and list it under decisions.";
 
 /**
@@ -52,6 +54,8 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			if (typeof decision.plan === "number") blockWhenRed(s, planOf(s, decision.plan));
 			return;
 		}
+		case "problem":
+			return resolve(s, decision.id, answer as AnswerTo<"problem">, at);
 		case "revise":
 			changePlans(s, (answer as AnswerTo<"revise">).changes);
 			planOf(s, decision.plan).revision = "done";
@@ -93,7 +97,7 @@ function settleAuditStop(s: RunState, met: boolean, evidence: string, at: Time):
 /** The careful answer where one exists: a wrong guess must not let work merge or a stop point pass. */
 function fallBack(s: RunState, decision: Decision, at: Time): void {
 	const record = (choice: string) =>
-		s.choices.push({ choice, reason: "The orchestrator's model gave no answer that could be applied.", alternatives: [] });
+		s.choices.push({ choice, reason: NO_ANSWER, alternatives: [] });
 	const settled = (choice: string, answer: Answer) => {
 		record(choice);
 		settle(s, decision, answer, at);
@@ -128,6 +132,8 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 				kind: "compare", new_reason: true, why: "nobody compared it",
 			});
 		}
+		case "problem": // resolving it records the choice
+			return resolve(s, decision.id, { do: "halt", why: NO_ANSWER }, at);
 		case "revise":
 			return settled(`The later plans stayed as they were after plan ${decision.plan}.`, {
 				kind: "revise", changes: [], choices: [],

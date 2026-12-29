@@ -17,7 +17,7 @@ import { bootId } from "../io/lease.ts";
 import type { Multiplexer, Mux } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
 import { ask } from "../step/wait.ts";
-import { draft, finishAll } from "./host.ts";
+import { asBefore, draft, finishAll } from "./host.ts";
 import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, until, write } from "./repo.ts";
 
 /** What a fake step does. A report's fields; "silent": it never reports; "gone": its pi ends without a report. */
@@ -224,6 +224,7 @@ function usualAnswer(d: Decision, state: RunState): Answer | "none" {
 		case "stop_check": return { kind: "stop_check", met: false, evidence: "it is not" };
 		case "compare": return { kind: "compare", new_reason: false, why: "the same" };
 		case "revise": return { kind: "revise", changes: [], choices: [] };
+		case "problem": return asBefore(state, d.id);
 		case "finish": return finishAll(state);
 	}
 }

@@ -26,7 +26,7 @@ const { createOrchestratorSlot, modelConfigOf, offerStart, tellLeft } = await im
 const { default: registerExtension } = await import("../index.ts");
 
 const ORCHESTRATOR_TOOLS = [
-	"run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_finish",
+	"run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish",
 	"run_note", "run_rule", "run_feedback", "run_integrate", "run_status",
 ];
 
