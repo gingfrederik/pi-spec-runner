@@ -6,9 +6,9 @@ import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
 import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
-import { isHeld, lastProblem } from "./problems.ts";
+import { aboutStep, isHeld, lastProblem, problemOf } from "./problems.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
-import type { Finding, Plan, RunState, StepKind } from "./state.ts";
+import type { Finding, Plan, RunState, Step, StepKind } from "./state.ts";
 
 const MAX_ROUNDS = 3;
 /** Of one plan since the owner's last order. The run itself moves the integration branch under a plan at most once in that time. */
@@ -70,6 +70,9 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		...(check !== null && { check }),
 		...(problem !== undefined && { problem }),
 	});
+	const launchCheck = (name: string | null) => launch("check", steps.filter((s) => s.kind === "check").length + 1, name);
+	/** The same step under its next name. */
+	const redo = (step: Step) => (step.kind === "check" ? launchCheck(step.check) : launch(step.kind, step.round, null, step.problem));
 	const verify = (stage: "start" | "merge"): Work => ({ do: "verify", plan: n, stage });
 	if (!plan.worktree) return { do: "start_plan", plan: n, lane: plan.lane ?? 0 }; // it could not start, and that is done again
 	const run = lastRun(plan);
@@ -78,9 +81,10 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (latest && !latest.report) return { ...launch(latest.kind, latest.round, latest.check, latest.problem), step: latest.name }; // its session did not open
 	const problem = lastProblem(state, n);
 	if (problem?.resolution?.do === "repair" && !steps.some((s) => s.problem === problem.id)) return launch("repair", null, null, problem.id);
+	if (latest && aboutStep(state, latest.name)?.resolution?.do === "again") return redo(latest);
 	if (latest && latest.report!.status !== "done" && latest.ruling === null) return null;
-	// A check that is done again is still due below, under its next number.
-	if (latest && latest.ruling !== null && latest.kind !== "check") return launch(latest.kind, latest.round, null, latest.problem);
+	// After a ruling a check is still due below, under its next number.
+	if (latest && latest.ruling !== null && latest.kind !== "check") return redo(latest);
 
 	const checks = verdict(state, run);
 	// Red checks that ran again are green now, or a later problem than this one is open.
@@ -100,7 +104,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		const due = promptDue(run, steps);
 		// The owner can have worked there, for example before a ruling. A repair is followed by the checks anyway.
 		if ((due !== null || checks.green) && facts.stale.includes(n) && mayCheckAgain(plan)) return verify("merge");
-		if (due !== null) return launch("check", steps.filter((s) => s.kind === "check").length + 1, due);
+		if (due !== null) return launchCheck(due);
 		if (!checks.green) return null;
 		return facts.behind.includes(n) && maySync(state, plan) ? launch("sync") : { do: "merge", plan: n };
 	}
@@ -122,7 +126,11 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		case "fix":
 			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || answeredNow(f))));
 		default: {
-			// A repair, or a `redfix` of a run from before. It can answer what an earlier one filed, and no check looks at that. A check's own findings it does.
+			// A repair for a step is followed by that step. For a check's session the checks run again, as after any other repair.
+			const about = problemOf(state, last.problem!)!;
+			const failed = about.kind === "step" ? steps.find((s) => s.name === about.step)! : null;
+			if (failed && failed.kind !== "check") return redo(failed);
+			// It can answer what an earlier repair filed, and no check looks at that. A check's own findings it does.
 			const repairs = steps.filter((s) => s.kind === last.kind).map((s) => s.name);
 			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredNow(f) && repairs.includes(f.by)))));
 		}

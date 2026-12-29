@@ -490,3 +490,126 @@ test("two starts that are done again go one after the other", () => {
 	assert.deepEqual(h.next(), ["start p1 lane 0"]);
 	assert.deepEqual(go().filter((did) => did.startsWith("start")), ["start p1 lane 0", "start p2 lane 1"]);
 });
+
+for (const status of ["blocked", "failed"] as const)
+	test(`a ${status} step is a problem; done again, it runs under its next name`, () => {
+		const h = started();
+		h.report("p1-plan");
+		assert.equal(h.report("p1-execute", { status, summary: "no token" }).at(-1), "ask problem");
+		assert.deepEqual(h.state.problems!.map(({ kind, step, what }) => [kind, step, what]), [["step", "p1-execute", `p1-execute ${status}: no token`]]);
+		assert.equal(h.plan(1).status, "running");
+		assert.deepEqual(h.resolve("again", { note: "Use the mirror." }), ["p1-execute-2"]);
+	});
+
+test("a repair that fails is a problem of its own; done again, it keeps its problem and its instructions", () => {
+	const h = atReview();
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("repair", { instructions: "Mend the parser." });
+	assert.equal(h.report("p1-repair", { status: "failed", summary: "died" }).at(-1), "ask problem");
+	assert.deepEqual(h.state.problems!.map((p) => [p.kind, p.step]), [["checks", null], ["step", "p1-repair"]]);
+	assert.deepEqual(h.resolve("again"), ["p1-repair-2"]);
+	assert.equal(stepOf(h.state, "p1-repair-2")!.step.problem, "P1");
+	assert.deepEqual(h.report("p1-repair-2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("a repair that a repair followed is done again for its own problem", () => {
+	const h = started();
+	h.report("p1-plan");
+	h.report("p1-execute", { status: "failed", summary: "no token" });
+	h.resolve("repair");
+	h.report("p1-repair", { status: "failed", summary: "died" });
+	assert.deepEqual(h.resolve("repair"), ["p1-repair-2"]);
+	assert.deepEqual(h.report("p1-repair-2"), ["p1-repair-3"]);
+	assert.deepEqual(h.plan(1).steps.filter((s) => s.kind === "repair").map((s) => s.problem), ["P1", "P2", "P1"]);
+	assert.deepEqual(h.report("p1-repair-3"), ["p1-execute-2"]);
+	assert.deepEqual(h.report("p1-execute-2"), ["p1-review1"]);
+});
+
+const whats = (h: Host) => h.state.problems!.map((p) => p.what);
+
+test("a done report that lacks what its kind needs is a problem", () => {
+	const plan = started();
+	assert.deepEqual(plan.report("p1-plan", { plan_path: undefined }), ["ask problem"]);
+	assert.deepEqual(whats(plan), ["p1-plan names no plan file"]);
+	assert.deepEqual(plan.resolve("again"), ["p1-plan-2"]);
+	const review = atReview();
+	assert.deepEqual(review.report("p1-review1", { findings: undefined }), ["ask problem"]);
+	assert.deepEqual(whats(review), ["p1-review1 does not say what it found"]);
+	assert.equal(review.state.integrating, 1); // it is held, and stays in its place
+	assert.deepEqual(review.resolve("again"), ["p1-review1-2"]);
+	assert.equal(stepOf(review.state, "p1-review1-2")!.step.round, 1);
+});
+
+test("a stop that is no stop point of the spec is a problem, and is not asked about twice", () => {
+	const h = started();
+	h.report("p1-plan");
+	assert.deepEqual(h.report("p1-execute", stopAt("x", false)), ["ask stop_check p1", "ask problem"]);
+	assert.deepEqual(whats(h), ["p1-execute stopped: x: seen. No stop point of the spec: fine"]);
+	assert.deepEqual(dueDecisions(h.state), [{ kind: "problem", id: "P1" }]);
+	assert.deepEqual([h.state.halt, h.plan(1).status], [null, "running"]);
+	assert.deepEqual(h.resolve("again"), ["p1-execute-2"]);
+	assert.ok(!dueDecisions(h.state).length);
+});
+
+test("a step whose session does not open twice is a problem", () => {
+	const h = started();
+	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
+	assert.deepEqual(h.next(), ["p1-plan"]);
+	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
+	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
+	assert.deepEqual([whats(h), h.plan(1).status, h.go()], [["p1-plan failed: no window"], "running", ["ask problem"]]);
+	assert.deepEqual(h.resolve("again"), ["p1-plan-2"]);
+});
+
+test("a repair for a step is followed by that step under its next name", () => {
+	const h = started();
+	h.report("p1-plan");
+	h.report("p1-execute", { status: "failed", summary: "no token" });
+	assert.deepEqual(h.resolve("repair"), ["p1-repair"]);
+	assert.deepEqual(h.report("p1-repair"), ["p1-execute-2"]);
+	const review = atReview();
+	review.report("p1-review1", { status: "failed", summary: "no token" });
+	review.resolve("repair");
+	assert.deepEqual(review.report("p1-repair"), ["p1-review1-2"]);
+});
+
+/** The session of its prompt check `look` runs. */
+function atCheck(): Host {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.holdProblems();
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	return h;
+}
+const noBrowser = { status: "failed", summary: "no browser" } as const;
+
+test("a check's session that fails is done again under its next number, as often as the orchestrator says", () => {
+	const h = atCheck();
+	assert.deepEqual(h.report("p1-check1", noBrowser), ["ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["p1-check2"]);
+	assert.deepEqual(h.report("p1-check2", noBrowser), ["ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["p1-check3"]);
+	assert.deepEqual(h.plan(1).steps.filter((s) => s.kind === "check").map((s) => [s.round, s.check]), [[1, "look"], [2, "look"], [3, "look"]]);
+	assert.equal(h.report("p1-check3")[0], "merge p1");
+	assert.equal(h.plan(1).status, "merged");
+});
+
+test("a check whose sessions failed twice is still done again after a ruling on the stop of its third one", () => {
+	const h = atCheck();
+	for (const step of ["p1-check1", "p1-check2"]) {
+		h.report(step, noBrowser);
+		h.resolve("again");
+	}
+	h.report("p1-check3", stopAt("x"));
+	assert.deepEqual(h.rule(), ["p1-check4"]);
+	assert.equal(h.report("p1-check4")[0], "merge p1");
+});
+
+test("a repair for a check's session is followed by the checks", () => {
+	const h = atCheck();
+	h.report("p1-check1", noBrowser);
+	assert.deepEqual(h.resolve("repair"), ["p1-repair"]);
+	assert.deepEqual(h.report("p1-repair"), ["verify p1 merge", "p1-check2"]);
+	assert.equal(h.report("p1-check2")[0], "merge p1");
+});

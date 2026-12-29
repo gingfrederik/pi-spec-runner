@@ -204,9 +204,9 @@ test("a gap plan that is blocked brings another round, and the last one may brin
 	const h = toAudit({ endChecks: ["load"] });
 	h.alwaysRed.end = ["load"];
 	h.report("audit1");
-	assert.deepEqual(h.report("p2-plan", { status: "blocked" }), ["audit2"]);
+	assert.deepEqual(h.report("p2-plan", { status: "blocked" }), ["ask problem", "audit2"]);
 	assert.deepEqual(h.report("audit2").slice(0, 2), ["verify end", "start p3 lane 0"]);
-	assert.deepEqual(h.report("p3-plan", { status: "blocked" }), ["audit3"]);
+	assert.deepEqual(h.report("p3-plan", { status: "blocked" }), ["ask problem", "audit3"]);
 	assert.deepEqual(h.report("audit3"), ["verify end", ...over]);
 });
 

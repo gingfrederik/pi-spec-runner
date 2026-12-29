@@ -6,7 +6,7 @@ import { allCommands, lastRun, verdict } from "../core/checks.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
-import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import { changedBy, didNotOpen, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import { allowed, MAX_TRIES, problemOf, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
@@ -150,7 +150,7 @@ function answerFacts(run: RunState, dir: RunDir, { question }: DecisionOf<"answe
 
 function stopFacts(run: RunState, { plan: n }: DecisionOf<"stop_check">): string {
 	const plan = n === null ? null : planOf(run, n);
-	const stop = plan ? openStop(plan) : openAuditStop(run);
+	const stop = plan ? openStop(run, plan) : openAuditStop(run);
 	if (!stop) return mergedStopFacts(run, plan!);
 	const { step, words, evidence } = stop;
 	const about = plan ? `, of ${planName(plan)},` : "";
@@ -216,7 +216,7 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 		`Problem \`${id}\`: ${whereOf(problem)}.`,
 		fenced(what),
 		...redLogs(run, problem),
-		...(kind === "step" ? [`The step's report: \`${dir.step(step!).report}\``] : []),
+		...(kind === "step" && !didNotOpen(stepOf(run, step!)!.step) ? [`The step's report: \`${dir.step(step!).report}\``] : []),
 		...(earlier.length ? ["", `Earlier problems ${where}, and what was done:`, ...earlier.map(earlierProblem)] : []),
 		...(run.notes.length ? ["", "The owner's notes:", bullets(run.notes)] : []),
 		"",

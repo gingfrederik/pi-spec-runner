@@ -720,3 +720,90 @@ test("the merger names the earlier target branch when a prior failed sync merged
 	);
 	assert.ok(!prompt.includes("An earlier session did this merge"), prompt);
 });
+
+/** The execute step failed, and its problem waits. */
+function executeFailed(): Host {
+	const h = started();
+	h.holdProblems();
+	h.report("p1-plan");
+	h.report("p1-execute", { status: "failed", summary: "no\ntoken" });
+	return h;
+}
+const GO_ON = "Go on from what is already done.";
+
+test("a step that is done again is told what happened, and what the orchestrator says", () => {
+	const failed = "\n\nThe step `p1-execute` did not finish: p1-execute failed: no token\n";
+	const usual = "/skill:executing-plans /plans/p1-plan.md";
+	const again = executeFailed();
+	again.resolve("again", { note: "Use the mirror." });
+	assert.equal(launchOf(again, "p1-execute-2").prompt, `${usual}${failed}The orchestrator says: Use the mirror.\n${GO_ON}`);
+	again.report("p1-execute-2");
+	assert.equal(launchOf(again, "p1-review1").prompt, "/skill:code-review high"); // only the step itself
+
+	const plain = executeFailed();
+	plain.resolve("again");
+	assert.equal(launchOf(plain, "p1-execute-2").prompt, `${usual}${failed}${GO_ON}`);
+
+	const repaired = executeFailed();
+	repaired.resolve("repair");
+	assert.doesNotMatch(launchOf(repaired, "p1-repair").prompt, /did not finish/); // it has its problem already
+	repaired.report("p1-repair");
+	assert.equal(launchOf(repaired, "p1-execute-2").prompt, `${usual}${failed}\`p1-repair\` then did this: Mend it.\n${GO_ON}`);
+});
+
+test("a repair that is done again has its instructions, and is told that it did not finish", () => {
+	const h = started();
+	h.holdProblems();
+	after(["p1-plan", "p1-execute"], h);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("repair", { instructions: "Mend the parser." });
+	h.report("p1-repair", { status: "failed", summary: "died" });
+	h.resolve("again");
+	const { prompt } = launchOf(h, "p1-repair-2");
+	assert.ok(prompt.startsWith("/skill:systematic-debugging Mend the parser.\n\nWhat happened (problem `P1`):\n"), prompt);
+	assert.ok(prompt.endsWith(`\n\nThe step \`p1-repair\` did not finish: p1-repair failed: died\n${GO_ON}`), prompt);
+});
+
+test("a check after the repair for its session is told of both, and one that is done again of the first", () => {
+	const checkFailed = () => {
+		const h = started(new Host({ plans: [draft("a")], prompts: ["look"] }));
+		h.holdProblems();
+		after(["p1-plan", "p1-execute", "p1-review1"], h);
+		h.report("p1-check1", { status: "failed", summary: "no browser" });
+		return h;
+	};
+	const failed = "/skill:look The step `p1-check1` did not finish: p1-check1 failed: no browser\n";
+	const again = checkFailed();
+	again.resolve("again");
+	assert.equal(launchOf(again, "p1-check2").prompt, `${failed}${GO_ON}`);
+	const repaired = checkFailed();
+	repaired.resolve("repair");
+	repaired.report("p1-repair");
+	assert.equal(launchOf(repaired, "p1-check2").prompt, `${failed}\`p1-repair\` then did this: Mend it.\n${GO_ON}`);
+});
+
+test("a repair for a new problem is not told that it redoes an earlier one", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.alwaysRed["p1 start"] = ["test"];
+	h.go();
+	h.resolve("repair");
+	h.report("p1-repair", { status: "failed", summary: "died" }); // P2
+	h.resolve("repair");
+	assert.deepEqual(h.report("p1-repair-2"), ["verify p1 start", "ask problem"]); // P3
+	h.resolve("repair");
+	const { prompt } = launchOf(h, "p1-repair-3");
+	assert.match(prompt, /What happened \(problem `P3`\)/);
+	assert.doesNotMatch(prompt, /did not finish/);
+});
+
+test("a review after one that did not say what it found looks at everything again", () => {
+	const h = started();
+	h.holdProblems();
+	after(["p1-plan", "p1-execute"], h);
+	h.report("p1-review1", { findings: undefined, head: "abc1234" });
+	h.resolve("again");
+	const { prompt } = launchOf(h, "p1-review1-2", { head: "abc1234" });
+	assert.equal(prompt, `/skill:code-review high\n\nThe step \`p1-review1\` did not finish: p1-review1 does not say what it found\n${GO_ON}`);
+});

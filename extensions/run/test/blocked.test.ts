@@ -10,9 +10,9 @@ const four = () => {
 const statuses = (h: Host) => h.state.plans.map((p) => p.status);
 
 for (const status of ["blocked", "failed"] as const)
-	test(`a ${status} step blocks its plan, skips dependents and goes on with independent plans`, () => {
+	test(`a ${status} step that is dropped blocks its plan, skips dependents and goes on with independent plans`, () => {
 		const h = four();
-		assert.deepEqual(h.report("p1-plan", { status, summary: "no token" }), ["start p4 lane 0", "verify p4 start", "p4-plan"]);
+		assert.deepEqual(h.report("p1-plan", { status, summary: "no token" }), ["ask problem", "start p4 lane 0", "verify p4 start", "p4-plan"]);
 		assert.deepEqual(statuses(h), ["blocked", "skipped", "skipped", "running"]);
 		assert.deepEqual(h.state.plans.slice(0, 3).map((p) => p.why), [
 			{ by: "step", reason: `p1-plan ${status}: no token` },
@@ -22,16 +22,16 @@ for (const status of ["blocked", "failed"] as const)
 		assert.equal(h.plan(1).worktree, "/r/.worktrees/demo-1");
 	});
 
-test("a planner that names no plan file blocks its plan", () => {
+test("a planner that names no plan file blocks its plan once it is dropped", () => {
 	const h = four();
 	h.report("p1-plan", { plan_path: undefined });
 	assert.equal(h.plan(1).status, "blocked");
 });
 
-test("a review that does not say what it found blocks its plan", () => {
+test("a review that does not say what it found blocks its plan once it is dropped", () => {
 	const h = four();
 	for (const step of ["p1-plan", "p1-execute"]) h.report(step);
-	assert.equal(h.report("p1-review1", { findings: undefined })[0], "start p4 lane 0");
+	assert.deepEqual(h.report("p1-review1", { findings: undefined }).slice(0, 2), ["ask problem", "start p4 lane 0"]);
 	assert.deepEqual(h.plan(1).why, { by: "step", reason: "p1-review1 does not say what it found" });
 });
 
@@ -41,7 +41,9 @@ test("a step that does not open is launched once more, then it is failed", () =>
 	assert.deepEqual(h.next(), ["p1-plan"]);
 	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
 	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
-	assert.deepEqual([h.plan(1).steps.length, h.plan(1).steps[0].report?.status, h.plan(1).status], [1, "failed", "blocked"]);
+	assert.deepEqual([h.plan(1).steps.length, h.plan(1).steps[0].report?.status, h.plan(1).status], [1, "failed", "running"]);
+	assert.equal(h.go()[0], "ask problem");
+	assert.deepEqual(h.plan(1).why, { by: "step", reason: "p1-plan failed: no window" });
 });
 
 test("a plan that cannot start, and one that cannot merge, are blocked once the orchestrator drops them", () => {

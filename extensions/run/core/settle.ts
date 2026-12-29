@@ -2,8 +2,8 @@
 import { newCheck, problemWhenRed, runAt } from "./checks.ts";
 import { oneLine, utc } from "./markdown.ts";
 import { ownerItems } from "./outcome.ts";
-import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
-import { resolve } from "./problems.ts";
+import { changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
+import { addProblem, resolve } from "./problems.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
 import type { RunState, Time } from "./state.ts";
@@ -39,10 +39,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			if (decision.plan === null) return settleAuditStop(s, met, evidence, at);
 			recordStopCheck(s, `plan ${decision.plan}`, met, evidence);
 			const plan = planOf(s, decision.plan);
-			const stop = openStop(plan);
+			const stop = openStop(s, plan);
 			if (stop) {
 				if (met) return stopRun(s, plan, stop, at);
-				return block(s, plan, "step", `${stop.step} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`);
+				const what = `${stop.step} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`;
+				return void addProblem(s, { plan: plan.n, kind: "step", step: stop.step, what }, at);
 			}
 			plan.stop_met = met;
 			if (met) haltAt(s, { why: "stop_point", plan: plan.n, words: plan.stop_point, evidence, at });

@@ -33,7 +33,7 @@ export function dueDecisions(state: RunState): Decision[] {
 	if (state.halt) return due;
 	if (!state.setup) due.push({ kind: "setup" });
 	if (state.baseline && !state.plans.length && !isHeld(state, null)) due.push({ kind: "split" });
-	for (const plan of state.plans.filter(stopIsOpen)) due.push({ kind: "stop_check", plan: plan.n });
+	for (const plan of state.plans.filter((p) => stopIsOpen(state, p))) due.push({ kind: "stop_check", plan: plan.n });
 	if (openAuditStop(state)) due.push({ kind: "stop_check", plan: null });
 	for (const plan of state.plans.filter((p) => p.status === "running")) compare(plan.n, plan.check_runs.length, lastRun(plan));
 	const round = state.audits.at(-1);

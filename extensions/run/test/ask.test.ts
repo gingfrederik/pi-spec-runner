@@ -294,6 +294,19 @@ test("a step's problem is asked with its report, and after 3 tries only the othe
 	assert.match(first, /- `again`: The step is done again under its next name, with `note` in its prompt\./);
 });
 
+test("the problem of a step whose session did not open names no report: there is none", () => {
+	const h = new Host({ plans: twoPlans() });
+	h.holdProblems();
+	h.go();
+	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
+	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
+	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
+	const text = askText(h.state, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	assert.ok(text.includes("Problem `P1`: step `p1-plan` of plan 1.\n```\np1-plan failed: no window\n```\n"), text);
+	assert.doesNotMatch(text, /report/);
+});
+
 test("a stop is looked at with the owner's notes, and what they rule on does not stop the run again", () => {
 	const rule = "What the owner has ruled on in them does not stop the run again: then it is `met: false`.";
 	const h = new Host({ plans: twoPlans().map((p, i) => (i ? p : { ...p, stop_point: WORDS })) });

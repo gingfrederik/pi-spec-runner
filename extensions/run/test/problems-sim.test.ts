@@ -9,9 +9,9 @@ import { openProblems } from "../core/problems.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { Problem, RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
-import { draft } from "./host.ts";
+import { draft, stopAt } from "./host.ts";
 import { aRun, commit, git, makeTmp, write } from "./repo.ts";
-import { aCheck, type Sim, simulate, type SimModel, type Simulated } from "./sim.ts";
+import { aCheck, type Play, type Sim, simulate, type SimModel, type Simulated } from "./sim.ts";
 
 type ProblemAnswer = Extract<Answer, { kind: "problem" }>;
 
@@ -207,3 +207,19 @@ test("the host stops while the repair's session opens: the next host goes on, wi
 	assert.equal(sim.opened.filter((step) => step === "p1-repair").length, 1);
 	assert.match(fs.readFileSync(dir.step("p1-repair").launch, "utf8"), /Write good\./);
 });
+
+const undone: { name: string; step: string; play: Play; what: RegExp }[] = [
+	{ name: "a step that reports blocked", step: "p1-execute", play: { status: "blocked", summary: "no token" }, what: /^p1-execute blocked: no token$/ },
+	{ name: "a step that reports failed", step: "p1-execute", play: { status: "failed", summary: "no token" }, what: /^p1-execute failed: no token$/ },
+	{ name: "a step whose session dies each time", step: "p1-execute", play: "gone", what: /^p1-execute failed: / },
+	{ name: "a planner that names no plan file", step: "p1-plan", play: { plan_path: undefined }, what: /^p1-plan names no plan file$/ },
+	{ name: "a review that does not say what it found", step: "p1-review1", play: { findings: undefined }, what: /^p1-review1 does not say what it found$/ },
+	{
+		name: "a stop that is no stop point of the spec", step: "p1-execute", play: stopAt("x", false),
+		what: /^p1-execute stopped: x: seen\. No stop point of the spec: it is not$/,
+	},
+];
+for (const { name, step, play, what } of undone)
+	rowTest(name, { play: (played) => (played === step ? play : {}) }, {
+		kind: "step", what, also: ({ run }) => assert.equal(run.problems![0].step, step),
+	});

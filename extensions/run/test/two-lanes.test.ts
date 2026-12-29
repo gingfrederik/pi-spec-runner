@@ -35,6 +35,8 @@ test("while a plan is being started no other one merges", () => {
 	const h = planned();
 	h.report("p1-execute");
 	reported(h, "p2-execute", "blocked");
+	assert.deepEqual(h.next(), ["ask problem"]);
+	h.perform(h.decide()[0]); // it is dropped
 	assert.deepEqual(h.next(), ["start p3 lane 1"]);
 	h.send({ type: "intended", work: { do: "start_plan", plan: 3, lane: 1 }, session_id: null });
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge"]);

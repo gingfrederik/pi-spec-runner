@@ -112,9 +112,10 @@ export function stopOf(step: Step | undefined): OpenStop | null {
 /** Where the integration branch is, as far as the run knows. */
 export const finalCommit = ({ tip, head }: RunState) => tip ?? head;
 
-/** What a running plan's last step stopped for, when it is not in the spec word for word. */
-export function openStop(plan: Plan): OpenStop | null {
-	return plan.status === "running" ? stopOf(plan.steps.at(-1)) : null;
+/** What a running plan's last step stopped for, when it is not in the spec word for word. Once a problem is about that step, somebody has looked. */
+export function openStop(s: RunState, plan: Plan): OpenStop | null {
+	const stop = plan.status === "running" ? stopOf(plan.steps.at(-1)) : null;
+	return stop && !s.problems?.some((p) => p.kind === "step" && p.step === stop.step) ? stop : null;
 }
 
 /** The same for the last step at the end of the run, of an audit or an end check, until someone looked at it. A halt ends the looking. */
@@ -139,7 +140,7 @@ export function endPlansOfHalt(s: RunState): void {
 		p.why = { by: "halt", reason };
 	}
 	for (const p of s.plans.filter((p) => p.status === "running")) {
-		const stop = openStop(p); // nobody looks any more whether it is met
+		const stop = openStop(s, p); // nobody looks any more whether it is met
 		block(s, p, "halt", stop ? `${reason}; ${stop.step} stopped: ${stop.evidence}` : reason);
 	}
 }
@@ -162,8 +163,8 @@ export function stepOf(s: RunState, name: string): { step: Step; plan: Plan | nu
 }
 
 /** Someone has to look whether a stop point is met: after a merge, or because a step says so. */
-export function stopIsOpen(plan: Plan): boolean {
-	return openStop(plan) !== null || (plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null);
+export function stopIsOpen(s: RunState, plan: Plan): boolean {
+	return openStop(s, plan) !== null || (plan.status === "merged" && plan.stop_point !== null && plan.stop_met === null);
 }
 
 /** Merged, and the later plans are not revised yet. */
@@ -191,9 +192,9 @@ export function unresolvedBlocking(plan: Plan): string[] {
 	return plan.findings.filter((f) => f.blocking && f.answer?.result !== "fixed" && !f.rechecked?.holds).map((f) => f.id);
 }
 
-/** The last one that is done. Its `round` says how many review rounds have run. */
+/** The last one that is done and says what it found. Its `round` says how many review rounds have run. */
 export function lastReview(plan: Plan): Step | null {
-	return plan.steps.findLast((s) => s.kind === "review" && s.report?.status === "done") ?? null;
+	return plan.steps.findLast((s) => s.kind === "review" && s.report?.status === "done" && s.report.findings) ?? null;
 }
 
 /** The steps that changed what the executor had built: its own summary knows nothing of them. */

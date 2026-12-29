@@ -382,7 +382,7 @@ test("feedback that is blocked ends in a report without an audit", () => {
 	const h = merged();
 	h.report("audit1");
 	h.feedBack();
-	assert.deepEqual(h.report("p2-plan", { status: "blocked" }), over);
+	assert.deepEqual(h.report("p2-plan", { status: "blocked" }), ["ask problem", ...over]);
 	assert.equal(h.state.audits.length, 1);
 });
 

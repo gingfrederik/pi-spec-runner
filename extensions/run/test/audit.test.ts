@@ -63,5 +63,5 @@ test("the repeated audit counts like the first", () => {
 test("the audit also runs when a plan is blocked", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
-	assert.deepEqual(h.report("p1-plan", { status: "blocked" }), ["audit1"]);
+	assert.deepEqual(h.report("p1-plan", { status: "blocked" }), ["ask problem", "audit1"]);
 });

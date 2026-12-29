@@ -30,7 +30,7 @@ test("a revision is no longer due when the last pending plan is skipped, nor whe
 	h.send({ type: "asked", id: "q1", step: "p2-execute", text: "?" });
 	h.send({ type: "asked_model", decision: { kind: "answer", question: "q1" } });
 	assert.deepEqual([h.report("p1-review1").at(-1), h.plan(1).revision], ["merge p1", "due"]);
-	assert.deepEqual(h.report("p2-execute", { status: "blocked" }), ["audit1"]);
+	assert.deepEqual(h.report("p2-execute", { status: "blocked" }), ["ask problem", "audit1"]);
 	assert.equal(h.report("audit1", { gaps: ["x"] })[0], "start p4 lane 0");
 });
 

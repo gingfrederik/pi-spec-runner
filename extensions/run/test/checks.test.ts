@@ -244,7 +244,7 @@ test("a finding that does not block leaves the check green and stays in the ledg
 	assert.deepEqual(h.plan(1).findings.map((f) => [f.id, f.by, f.answer]), [["F1", "p1-check1", null]]);
 });
 
-test("a check session that fails, or does not say what it found, blocks the plan", () => {
+test("a check session that fails, or does not say what it found, blocks the plan once it is dropped", () => {
 	const cases: [Partial<StepReport>, string][] = [
 		[{ status: "failed", summary: "no browser" }, "p1-check1 failed: no browser"],
 		[{ status: "blocked", summary: "no token" }, "p1-check1 blocked: no token"],
@@ -266,10 +266,10 @@ test("a stop point of the spec that a check session meets halts the run", () => 
 	assert.deepEqual([h.plan(1).why, h.plan(2).status], [{ by: "stop", reason: "stop when big: seen" }, "skipped"]);
 });
 
-test("a stop of a check session whose words are not in the spec is looked at; not met, it blocks the plan", () => {
+test("a stop of a check session whose words are not in the spec is looked at; not met and dropped, it blocks the plan", () => {
 	const h = toReview({ prompts: ["look"] });
 	h.report("p1-review1");
-	assert.deepEqual(h.report("p1-check1", stopAt("x", false)), ["ask stop_check p1", "audit1"]);
+	assert.deepEqual(h.report("p1-check1", stopAt("x", false)), ["ask stop_check p1", "ask problem", "audit1"]);
 	assert.deepEqual([h.state.halt, h.plan(1).why], [
 		null, { by: "step", reason: "p1-check1 stopped: x: seen. No stop point of the spec: fine" },
 	]);
@@ -312,12 +312,12 @@ test("a check session that did not open is opened again under its name, for the 
 	]);
 });
 
-test("a check with two unfinished sessions in this run is not due any more, and earlier runs do not count", () => {
+test("a check with two unfinished sessions in this run is not due any more, but before a plan's merge, and earlier runs do not count", () => {
 	const step = (name: string, check: string | null, status?: StepReport["status"]): Step => ({
 		name, kind: check ? "check" : "repair", round: null, check, session_id: "", handle: null, started: "", opened: "", ended: null, launch_failures: 0, reopened: 0, ruling: null,
 		report: status ? { step: name, status, summary: "", commits: [], decisions: [], manual_checks: [], notes: "" } : null,
 	});
-	const run: CheckRun = { stage: "merge", results: [], prompts: ["look", "call"], compared: [], after: "p1-repair" };
+	const run: CheckRun = { stage: "end", results: [], prompts: ["look", "call"], compared: [], after: "p1-repair" };
 	const before = [step("p1-check1", "look", "failed"), step("p1-check2", "look", "failed"), step("p1-repair", null, "done")];
 	const third = step("p1-check3", "look", "failed");
 	assert.equal(promptDue(run, before), "look");
@@ -326,6 +326,7 @@ test("a check with two unfinished sessions in this run is not due any more, and 
 	assert.equal(promptDue(run, [...before, third, { ...step("p1-check4", "look", "stop"), ruling: "go on" }]), "look");
 	const twice = [...before, third, step("p1-check4", "look", "blocked")];
 	assert.equal(promptDue(run, twice), "call");
+	assert.equal(promptDue({ ...run, stage: "merge" }, twice), "look"); // the orchestrator said each time that it is done again
 	const called = { check: "call", ok: true, timed_out: false, log: "", limit_min: null, step: "p1-check5" };
 	assert.equal(promptDue({ ...run, results: [called] }, twice), null);
 });

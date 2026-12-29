@@ -6,7 +6,7 @@ import { lastSyncDelivery, openSync } from "../core/after.ts";
 import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
-import { problemOf } from "../core/problems.ts";
+import { aboutStep, problemOf } from "../core/problems.ts";
 import type { Launch } from "../core/protocol.ts";
 import { deliveryTarget, type CheckRun, type Delivery, type Finding, type Plan, type PromptCheck, type RunState, type Step } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
@@ -30,7 +30,8 @@ export type FromGit = { lacks?: Plan[]; head?: string };
 export function stepText(run: RunState, dir: RunDir, work: Launch, from_git: FromGit = {}): StepText {
 	const { role, prompt } = usualText(run, dir, work, from_git);
 	const { plan, audit, delivery } = stepOf(run, work.step)!;
-	return { role, prompt: asMessage(`${prompt}${ruledText((plan ?? audit ?? delivery)!.steps, work.step)}`) };
+	const { steps } = (plan ?? audit ?? delivery)!;
+	return { role, prompt: asMessage(`${prompt}${ruledText(steps, work.step)}${redoneText(run, steps, work.step)}`) };
 }
 
 /** For the step right after the one that the owner ruled on: most often the same one again. The later ones have it in their notes. */
@@ -40,6 +41,27 @@ function ruledText(steps: Step[], name: string): string {
 	const { stop, summary } = before.report!;
 	const saw = stop ? `${stop.words ? `“${oneLine(stop.words)}”. ` : ""}${oneLine(stop.evidence)}` : oneLine(summary);
 	return `\n\nThe step before you, \`${before.name}\`, stopped: ${saw}\nThe owner ruled on that: ${before.ruling}\nGo on from what is already done.`;
+}
+
+/** For a step that does again what did not finish, right after that one or after its repair. */
+function redoneText(run: RunState, steps: Step[], name: string): string {
+	const at = steps.findIndex((s) => s.name === name);
+	const [before, step] = [steps[at - 1], steps[at]];
+	if (!before) return "";
+	const own = aboutStep(run, before.name);
+	const repaired = before.problem === undefined ? undefined : problemOf(run, before.problem);
+	const problem = own?.resolution?.do === "again" ? own : repaired;
+	if (problem?.kind !== "step") return "";
+	const failed = stepOf(run, problem.step!)!.step;
+	const same = failed.kind === step.kind && failed.check === step.check && failed.problem === step.problem;
+	if (!same || (step.kind !== "check" && failed.round !== step.round)) return "";
+	const { note, instructions } = problem.resolution!;
+	return [
+		`\n\nThe step \`${failed.name}\` did not finish: ${oneLine(problem.what)}`,
+		...(problem === own ? [] : [`\`${before.name}\` then did this: ${instructions}`]),
+		...(note ? [`The orchestrator says: ${note}`] : []),
+		"Go on from what is already done.",
+	].join("\n");
 }
 
 function usualText(run: RunState, dir: RunDir, work: Launch, { lacks = [], head }: FromGit): StepText {
