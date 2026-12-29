@@ -1,6 +1,6 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
 import { deliveryWork, openDelivery } from "./after.ts";
-import { beginsRed, lastRun, mayCheckAgain, promptDue, redNow, verdict } from "./checks.ts";
+import { beginsRed, isPrompt, lastRun, mayCheckAgain, promptDue, redNow, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan, working } from "./lanes.ts";
@@ -72,10 +72,12 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		...(check !== null && { check }),
 		...(problem !== undefined && { problem }),
 	});
-	const launchCheck = (name: string | null) => launch("check", steps.filter((s) => s.kind === "check").length + 1, name);
+	const verify = (stage: "start" | "merge"): Work => ({ do: "verify", plan: n, stage });
+	/** A session for a prompt check. The setup can have changed since its run: a command has none, and runs with all the checks. */
+	const launchCheck = (name: string | null): Work =>
+		state.setup!.checks.some((c) => c.name === name && isPrompt(c)) ? launch("check", steps.filter((s) => s.kind === "check").length + 1, name) : verify("merge");
 	/** The same step under its next name. */
 	const redo = (step: Step) => (step.kind === "check" ? launchCheck(step.check) : launch(step.kind, step.round, null, step.problem));
-	const verify = (stage: "start" | "merge"): Work => ({ do: "verify", plan: n, stage });
 	if (!plan.worktree) return { do: "start_plan", plan: n, lane: plan.lane ?? 0 }; // it could not start, and that is done again
 	const run = lastRun(plan);
 	if (!run) return verify("start");
@@ -83,8 +85,10 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (latest && !latest.report) return { ...launch(latest.kind, latest.round, latest.check, latest.problem), step: latest.name }; // its session did not open
 	const problem = lastProblem(state, n);
 	if (problem?.resolution?.do === "repair" && !steps.some((s) => s.problem === problem.id)) return launch("repair", null, null, problem.id);
-	if (latest && aboutStep(state, latest.name)?.resolution?.do === "again") return redo(latest);
-	if (latest && latest.report!.status !== "done" && latest.ruling === null) return null;
+	// The checks ran again after a check's session, for example because that check is a command now. Then nothing of it is left to do.
+	const settled = latest?.kind === "check" && run.after === latest.name;
+	if (latest && !settled && aboutStep(state, latest.name)?.resolution?.do === "again") return redo(latest);
+	if (latest && !settled && latest.report!.status !== "done" && latest.ruling === null) return null;
 	// After a ruling a check is still due below, under its next number.
 	if (latest && latest.ruling !== null && latest.kind !== "check") return redo(latest);
 

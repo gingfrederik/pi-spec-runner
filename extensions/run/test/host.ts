@@ -6,7 +6,7 @@ import { decide } from "../core/decide.ts";
 import { choiceItems, ownerItems, tipCounts } from "../core/outcome.ts";
 import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import { problemOf } from "../core/problems.ts";
-import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
+import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, SetupPatch, Work } from "../core/protocol.ts";
 import { type CheckResult, newRun, type Plan, type Resolve, type RunState, type StepReport } from "../core/state.ts";
 
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
@@ -290,7 +290,7 @@ export class Host {
 	}
 
 	/** Answers the problem that waits. The engine would take the answer: the real host refuses any other. */
-	resolve(answer: Resolve, x: { why?: string; note?: string; instructions?: string } = {}): string[] {
+	resolve(answer: Resolve, x: { why?: string; note?: string; instructions?: string; setup?: SetupPatch } = {}): string[] {
 		const decision = this.state.decision?.decision;
 		assert.ok(decision?.kind === "problem", `no problem waits: ${JSON.stringify(decision)}`);
 		const usual = { why: "w", ...(answer === "repair" && { instructions: "Mend it." }) };

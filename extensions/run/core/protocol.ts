@@ -57,6 +57,14 @@ export type CheckDraft = {
 	fresh?: boolean;
 	timeout_min?: number;
 };
+/** A change of the setup during the run. A field that is left out stays as it is. */
+export type SetupPatch = {
+	install_command?: string | null;
+	env?: EnvPatch;
+	checks?: CheckDraft[]; // by name: replaces or adds. No check is removed during a run
+	max_lanes?: number | null;
+	pi_flags?: string[];
+};
 export type Answer =
 	| { kind: "setup"; setup: Omit<Setup, "checks"> & { checks: CheckDraft[] }; choices: Choice[] }
 	| { kind: "split"; plans: PlanDraft[]; choices: Choice[] } // numbered from 1 in this order
@@ -64,7 +72,7 @@ export type Answer =
 	| { kind: "answer"; text: string; choices: Choice[] }
 	| { kind: "compare"; new_reason: boolean; why: string }
 	| { kind: "stop_check"; met: boolean; evidence: string }
-	| { kind: "problem"; do: Resolve; why: string; note?: string; instructions?: string }
+	| { kind: "problem"; do: Resolve; why: string; note?: string; instructions?: string; setup?: SetupPatch }
 	| {
 			kind: "finish";
 			opening: string;

@@ -220,8 +220,9 @@ test("a note or instructions that nothing would read is refused, and says where 
 		answerProblems(s, { kind: "problem", id }, { kind: "problem", why: "w", ...answer }, "");
 	const red = addProblem(s, checks, AT);
 	const noStep = "note is not read for this problem: it goes into the prompt of a step that is done again, and no step failed here. Leave it out";
-	assert.deepEqual(refused(red, { do: "again", note: "run it with PATH=/opt/bin:$PATH" }), [`${noStep}, or answer \`repair\` and say it in \`instructions\`.`]);
-	assert.deepEqual(refused(red, { do: "repair", instructions: "pin it", note: "use node 24" }), [`${noStep}, and say it in \`instructions\`.`]);
+	const bySetup = "What a command or a check needs, change with `setup`.";
+	assert.deepEqual(refused(red, { do: "again", note: "run it with PATH=/opt/bin:$PATH" }), [`${noStep}, or answer \`repair\` and say it in \`instructions\`. ${bySetup}`]);
+	assert.deepEqual(refused(red, { do: "repair", instructions: "pin it", note: "use node 24" }), [`${noStep}, and say it in \`instructions\`. ${bySetup}`]);
 	assert.deepEqual(refused(red, { do: "again", instructions: "pin it" }), [
 		"instructions is not read with `again`: only the step of a `repair` gets it. Leave it out, or answer `repair`.",
 	]);
@@ -231,7 +232,7 @@ test("a note or instructions that nothing would read is refused, and says where 
 	assert.deepEqual(refused(red, { do: "again", note: " ", instructions: "" }), []);
 	const start = addProblem(s, { plan: 2, kind: "start", step: null, what: "no worktree" }, AT);
 	assert.deepEqual(refused(start, { do: "again", note: "x", instructions: "y" }), [
-		`${noStep}.`, "instructions is not read with `again`: only the step of a `repair` gets it. Leave it out.",
+		`${noStep}. ${bySetup}`, "instructions is not read with `again`: only the step of a `repair` gets it. Leave it out.",
 	]);
 
 	const failed = addProblem(s, { plan: 1, kind: "step", step: "p1-plan", what: "p1-plan failed" }, AT);

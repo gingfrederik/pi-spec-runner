@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { apply } from "../core/apply.ts";
 import { planOf, stepOf } from "../core/plans.ts";
 import { openProblems } from "../core/problems.ts";
-import type { Answer, RunEvent } from "../core/protocol.ts";
+import type { Answer, Decision, RunEvent } from "../core/protocol.ts";
 import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { Problem, RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
@@ -276,4 +276,32 @@ test("a ruling after a drop: the dropped plan and what was skipped for it are bu
 	assert.deepEqual([run.halt, run.plans.map((p) => p.status)], [null, ["merged", "merged"]]);
 	assert.deepEqual(summed(run), [["P1", "drop", undefined], ["P2", "again", "P1"]]);
 	heldOnly(events, 1);
+});
+
+const health = (command: string) => ({ name: "health", source: "AGENTS.md", command });
+
+test("a setup change before the baseline is done again: the new command runs, and the run completes", async (t) => {
+	const setup = { checks: [health("sh check.sh")] };
+	const { run } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "no-such-command" })],
+		answer: resolved({ do: "again", why: "the command had a typo", setup }),
+	});
+	assert.match(run.problems[0].what, /`no-such-command`, exit 127, log /);
+	assert.deepEqual([resolutions(run), run.baseline!.results.map((r) => r.ok), run.plans[0].status], [["again"], [true], "merged"]);
+	assert.deepEqual(run.setup_changes.map((c) => [c.problem, c.why, c.patch]), [["P1", "the command had a typo", setup]]);
+});
+
+test("a setup change after the baseline: the changed check has no baseline result, and red it is a problem", async (t) => {
+	const { run, events } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "false" })],
+		play: failsOnce,
+		answer: resolved({ do: "accept" }, { do: "again", setup: { checks: [health("false; exit 3")] } }, { do: "again", setup: { checks: [health("sh check.sh")] } }),
+	});
+	assert.deepEqual(run.problems.map((p) => [p.kind, p.resolution!.do]), [["baseline", "accept"], ["step", "again"], ["checks", "again"]]);
+	assert.match(run.problems[2].what, /^red before its merge: health\n- `health`: `false; exit 3`, exit 3, log /);
+	const compared = events.flatMap((e): Decision[] => (e.type === "decided" && e.decision.kind === "compare" ? [e.decision] : []));
+	assert.deepEqual(compared, [{ kind: "compare", plan: 1, run: 1, check: "health" }]);
+	assert.deepEqual([run.baseline!.results, planOf(run, 1).status], [[], "merged"]);
 });

@@ -19,7 +19,7 @@
  * be ordered: the integration worktree is gone. After a refused one, everything can.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
-import type { Decision, Work } from "./protocol.ts";
+import type { Decision, SetupPatch, Work } from "./protocol.ts";
 
 /** ISO 8601 UTC. */
 export type Time = string;
@@ -211,6 +211,8 @@ export type Problem = {
 	resolution: Resolution | null; // null: open
 	reopens?: string; // the id of the problem that ended in `halt` or `drop`, and that a ruling opened again as this one
 };
+/** problem: whose answer brought it; null: the owner's word. */
+export type SetupChange = { at: Time; problem: string | null; why: string; patch: SetupPatch };
 export type Halt = {
 	why: "stop_point" | "setup" | "split" | "problem";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it
@@ -245,7 +247,8 @@ export type RunInfo = {
 };
 export type RunState = RunInfo & {
 	version: 2;
-	setup: Setup | null;
+	setup: Setup | null; // as it is now
+	setup_changes: SetupChange[]; // since it was settled
 	baseline: { results: CheckResult[]; at: Time } | null;
 	head: string; // the integration branch after the last plan merged
 	tip?: string; // the same branch at the end of the run, once someone committed there after that merge
@@ -273,6 +276,7 @@ export function newRun(info: RunInfo): RunState {
 		...info,
 		version: 2,
 		setup: null,
+		setup_changes: [],
 		baseline: null,
 		head: info.base_commit,
 		plans: [],

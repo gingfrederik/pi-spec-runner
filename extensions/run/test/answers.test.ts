@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerProblems } from "../core/answers.ts";
+import { answerProblems, setupPatchProblems } from "../core/answers.ts";
 import { newCheck } from "../core/checks.ts";
+import { addProblem } from "../core/problems.ts";
+import type { Answer, SetupPatch } from "../core/protocol.ts";
+import type { Problem } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 import { draft, Host } from "./host.ts";
 
@@ -166,6 +169,48 @@ test("a bad setup is answered with what to change", () => {
 	for (const bad of [{ env: { "MY-VAR": "1" } }, { env: { "": "1" } }, { env: { "1A": "1" } }, { lane_env: [{}, { "A B": "1" }] }])
 		assert.match(setup(bad), /^The variable name ".*" cannot be exported: use letters, digits and _, and no digit first\.$/);
 	assert.equal(setup({ env: { _A1: "1" }, lane_env: [{}, { PORT: "2" }] }), "");
+});
+
+test("a change of the setup is refused with what to change", () => {
+	const { state } = at(2);
+	const patch = (setup: SetupPatch, s = state) => setupPatchProblems(s, setup).join("\n");
+	const look = { name: "look", source: "AGENTS.md" };
+	const good: SetupPatch = { install_command: null, env: { A: "1", OLD: null }, checks: [{ ...look, command: "sh look.sh" }], max_lanes: 2, pi_flags: [] };
+	assert.equal(patch(good), "");
+	assert.equal(patch({ max_lanes: null }), "");
+	assert.equal(patch({ checks: [{ ...look, command: "npm test", prompt: "/skill:look" }] }), "Check look has a command and a prompt: give it only one of them.");
+	assert.equal(patch({ checks: [{ ...look, command: "a" }, { ...look, command: "b" }] }), "Check names must be unique.");
+	assert.equal(patch({ max_lanes: 3 }), "max_lanes (3) cannot exceed the number of lane_env entries (2).");
+	assert.equal(patch({ max_lanes: 0 }), "max_lanes must be a positive integer, or null for unlimited.");
+	assert.equal(patch({ env: { "MY-VAR": "1" } }), 'The variable name "MY-VAR" cannot be exported: use letters, digits and _, and no digit first.');
+
+	const h = new Host({ plans: [draft("a")] });
+	assert.match(patch(good, h.state), /^There is no setup yet/);
+	h.perform(h.decide()[0]); // the setup
+	h.send({ type: "intended", work: { do: "baseline" }, session_id: null });
+	assert.equal(patch({ install_command: "npm i" }, h.state), "The baseline runs with the setup as it was. Send the change again when it has ended.");
+	h.work({ do: "baseline" });
+	assert.equal(patch({ install_command: "npm i" }, h.state), "");
+});
+
+test("a setup that an answer would not apply is refused, and one that it applies is looked at", () => {
+	const s = structuredClone(at(1).state);
+	const refused = ({ id }: Problem, answer: Omit<Extract<Answer, { kind: "problem" }>, "kind" | "why">) =>
+		answerProblems(s, { kind: "problem", id }, { kind: "problem", why: "w", ...answer }, SPEC);
+	const setup: SetupPatch = { install_command: "npm i" };
+	const checks = addProblem(s, { plan: 1, kind: "checks", step: null, what: "red before its merge: test" }, s.started);
+	const baseline = addProblem(s, { plan: null, kind: "baseline", step: null, what: "red in the baseline: test" }, s.started);
+	const notApplied = (what: string) => `setup is not applied with \`${what}\`: it changes the setup before the failed work is done again. Leave it out`;
+	for (const what of ["halt", "drop"] as const) assert.deepEqual(refused(checks, { do: what, setup }), [`${notApplied(what)}, or answer \`again\`.`]);
+	assert.deepEqual(refused(baseline, { do: "accept", setup }), [`${notApplied("accept")}, or answer \`again\`.`]);
+	assert.deepEqual(refused(checks, { do: "halt", setup: {} }), []); // it changes nothing
+	assert.deepEqual(refused(checks, { do: "again", setup }), []);
+	assert.deepEqual(refused(checks, { do: "repair", instructions: "Mend it.", setup }), []);
+	assert.deepEqual(refused(checks, { do: "again", setup: { max_lanes: 0 } }), ["max_lanes must be a positive integer, or null for unlimited."]);
+	assert.match(refused(checks, { do: "again", note: "PATH needs /opt/bin" }).join(), /What a command or a check needs, change with `setup`\.$/);
+
+	for (let i = 0; i < 3; i++) addProblem(s, checks, s.started).resolution = { do: "again", why: "w", at: s.started };
+	assert.deepEqual(refused(checks, { do: "halt", setup }), [`${notApplied("halt")}.`]); // it takes `again` no more
 });
 
 test("a check is a command or a prompt, and a blank one counts as left out", () => {
