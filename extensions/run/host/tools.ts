@@ -643,7 +643,7 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	pi.registerTool({
 		name: "run_status",
 		label: "Show the run's status",
-		description: "Show the plans, the running steps and the open decision of this run.",
+		description: "Show the plans, the running steps, the open problems and the open decision of this run.",
 		parameters: Type.Object({}),
 		...ALL,
 		async execute() {

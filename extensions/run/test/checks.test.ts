@@ -165,6 +165,41 @@ test("a commit that comes right before the merge brings the checks again, and th
 	assert.equal(h.plan(1).status, "merged");
 });
 
+for (const when of ["before the merge", "right before git merges"])
+	test(`checks that were done again after a red result leave the tries for a commit that comes later, ${when}`, () => {
+		const h = toReview();
+		h.holdProblems();
+		h.alwaysRed["p1 merge"] = ["test"];
+		h.report("p1-review1");
+		h.resolve("again");
+		h.alwaysRed = {};
+		const early = when === "before the merge";
+		if (early) h.facts.stale = [1];
+		const work = h.work.bind(h);
+		let checked = 0;
+		h.work = (w) => {
+			if (w.do === "merge" && !early && !h.facts.stale.length) {
+				h.facts.stale = [1];
+				return h.send({ type: "merge_failed", plan: w.plan, reason: "moved", stale: true });
+			}
+			work(w);
+			if (w.do === "verify" && ++checked === 2) h.facts.stale = []; // these saw the commit
+		};
+		const third = early ? ["verify p1 merge"] : ["verify p1 merge", "merge p1"];
+		assert.deepEqual(h.resolve("again").slice(0, third.length + 2), [...third, "verify p1 merge", "merge p1"]);
+		assert.deepEqual([h.plan(1).status, h.state.problems.map((p) => p.kind)], ["merged", ["checks", "checks"]]);
+	});
+
+test("a red prompt check gives no new tries: with a command that commits each time, the other prompt checks still get their turn", () => {
+	const h = toReview({ prompts: ["look", "call"] });
+	h.facts.stale = [1];
+	const tries = ["verify p1 merge", "verify p1 merge", "verify p1 merge"];
+	assert.deepEqual(h.report("p1-review1"), [...tries, "p1-check1"]);
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-check2"]);
+	assert.deepEqual(checkSteps(h).map(([, , check]) => check), ["look", "call"]);
+	assert.equal(h.report("p1-check2")[0], "ask problem");
+});
+
 test("a green check confirms only its own blocking findings", () => {
 	const h = toReview({ prompts: ["look", "call"] });
 	h.report("p1-review1");

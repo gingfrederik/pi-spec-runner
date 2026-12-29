@@ -10,7 +10,7 @@ import { stepOf } from "../core/plans.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
 } from "../core/problems.ts";
-import type { Answer } from "../core/protocol.ts";
+import type { Answer, PlanDraft } from "../core/protocol.ts";
 import type { CheckResult, Problem, Resolve, RunState } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
@@ -682,6 +682,34 @@ test("a ruling after a drop: the plan runs again, its dependent is pending, and 
 	assert.deepEqual(h.resolve("again"), ["p1-execute-2"]);
 	h.finish();
 	assert.deepEqual(h.state.plans.map((p) => p.status), ["merged", "merged"]);
+});
+
+test("a plan that a ruling makes pending again is revised for what merged while it was skipped", () => {
+	const h = new Host({ plans: [draft("a"), draft("b"), draft("c", { depends_on: [1] })] });
+	h.finish({ "p1-execute": noBrowser });
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["blocked", "merged", "skipped"]);
+	assert.ok(!h.log.includes("ask revise p2"));
+	h.holdProblems();
+	h.rule();
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["running", "merged", "pending"]);
+	assert.ok(dueDecisions(h.state).some((d) => d.kind === "revise" && d.plan === 2), JSON.stringify(dueDecisions(h.state)));
+	assert.deepEqual(h.resolve("again"), ["ask revise p2", "p1-execute-2"]);
+});
+
+test("a ruling asks for the revision only after the plan that merged last, and for none when it makes no plan pending or nothing has merged", () => {
+	const revisions = (h: Host) => dueDecisions(h.state).filter((d) => d.kind === "revise");
+	const ruled = (plans: PlanDraft[], failed: string) => {
+		const h = new Host({ plans });
+		h.finish({ [failed]: noBrowser });
+		h.holdProblems();
+		h.rule();
+		return h;
+	};
+	const waits = draft("d", { depends_on: [1] });
+	// Plan 3 merges before plan 2, which waits for it.
+	assert.deepEqual(revisions(ruled([draft("a"), draft("b", { depends_on: [3] }), draft("c"), waits], "p1-execute")), [{ kind: "revise", plan: 2 }]);
+	assert.deepEqual(revisions(ruled([draft("a"), draft("b")], "p1-execute")), []);
+	assert.deepEqual(revisions(ruled([draft("a"), waits], "p1-execute")), []);
 });
 
 test("a ruling after a halt for a problem: asked again, and the limit counts anew", () => {

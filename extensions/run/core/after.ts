@@ -81,6 +81,10 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 	}
 	if (halt?.why === "stop_point" && halt.plan === null) lastEndStep(s).ruling = ruling;
 
+	// A plan that was skipped for a dropped one was in no revision since: what merged meanwhile can change it. One that the halt
+	// skipped needs none: it was pending at every merge, so it was in that revision, or that one is still due.
+	const lastMerged = s.plans.filter((p) => p.merged).sort((a, b) => Date.parse(a.merged!.at) - Date.parse(b.merged!.at)).at(-1);
+	if (lastMerged && s.plans.some((p) => p.status === "skipped" && p.why?.by === "dependency")) lastMerged.revision = "due";
 	for (const plan of s.plans) {
 		if (plan.status === "skipped") Object.assign(plan, { status: "pending", why: null });
 		else if (goesOn(plan)) Object.assign(plan, { status: "running", why: null });

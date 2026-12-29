@@ -649,6 +649,17 @@ test("run_resolve, run_note and run_rule take the same setup, and run_note no en
 	]);
 });
 
+test("run_status says that it shows the open problems", async (t) => {
+	const dir = runDir(makeTmp(t));
+	saveState(dir, aRun(makeTmp(t)));
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+	assert.equal(await slot.attach({ run: dir.root }, f.ctx), true);
+	const { description } = f.tools.get("run_status")!;
+	assert.equal(description, "Show the plans, the running steps, the open problems and the open decision of this run.");
+});
+
 test("start_run rejects when slot.attach returns false and slot.attach rejects on missing state when throwOnHeld is true", async (t) => {
 	// 1. slot.attach with throwOnHeld: true rejects when run.json is missing.
 	const missingDir = runDir(`${makeTmp(t)}/missing`);

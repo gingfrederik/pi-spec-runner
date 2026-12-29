@@ -470,7 +470,8 @@ export function mergeLine(run: RunState): string {
 		const left = result.stayed.length ? ` Still there: ${oneLine(result.stayed.join("; "))}` : "";
 		return `Merged into \`${target}\` as \`${result.commit}\`.${left}`;
 	}
-	const repair = run.halt ? "rule on what halted the run" : "give feedback that repairs it";
+	const dropped = toReopen(run).length ? "rule on what was dropped, or " : "";
+	const repair = run.halt ? "rule on what halted the run" : `${dropped}give feedback that repairs it`;
 	return `Not merged into \`${target}\`: ${oneLine(result.refused)}. Set that right and order the merge again, or ${repair}.`;
 }
 

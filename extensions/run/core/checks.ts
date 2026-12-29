@@ -32,13 +32,17 @@ export function lastRun(plan: Plan): CheckRun | null {
 const MAX_RUNS = 3;
 
 /**
- * Whether the checks run again when the worktree is no longer what they saw. A command that commits brings that each time: then
- * the merge is refused. A run of checks that the setup has replaced since is no try.
+ * Whether the checks run again for a commit that came since. A command that commits brings one each time: then the merge is
+ * refused. Runs up to the last red one that was done `again` are no tries, nor is a run of checks that the setup has replaced
+ * since.
  */
 export function mayCheckAgain(state: RunState, plan: Plan): boolean {
 	const last = lastRun(plan)!;
 	const same = plan.check_runs.filter((run) => run.stage === last.stage && run.after === last.after);
-	return same.filter((run) => !replacedIn(state, run).length).length < MAX_RUNS;
+	// The last one is left out: nobody answered it with `again` yet. A prompt check that is red in it would bring new tries each
+	// time, and with a command that commits each time the plan's other prompt checks would never get their turn.
+	const red = same.slice(0, -1).findLastIndex((run) => verdict(state, run).failing.length > 0);
+	return same.slice(red + 1).filter((run) => !replacedIn(state, run).length).length < MAX_RUNS;
 }
 
 /** The last one. */

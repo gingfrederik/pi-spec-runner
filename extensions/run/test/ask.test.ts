@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { addProblem, resolve } from "../core/problems.ts";
 import type { Decision, PlanDraft, SetupPatch } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
-import type { RunState } from "../core/state.ts";
+import type { RunState, StepReport } from "../core/state.ts";
 import { askText, mergeLine, orchestratorText, orderedText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -767,16 +767,18 @@ test("the status after an order to merge says what came of it", () => {
 });
 
 test("the owner's line about a refused merge is one line, and names what he can do", () => {
-	const h = ended();
-	h.mainFails = "main moved\nagain";
-	h.integrate();
+	const refused = (script: Record<string, Partial<StepReport>> = {}) => {
+		const h = new Host({ plans: twoPlans() });
+		h.finish(script);
+		h.mainFails = "main moved\nagain";
+		h.integrate();
+		return mergeLine(h.state);
+	};
 	const line = "Not merged into `main`: main moved again. Set that right and order the merge again, or ";
-	assert.equal(mergeLine(h.state), `${line}give feedback that repairs it.`);
-	const halted = new Host({ plans: twoPlans() });
-	halted.finish({ "p2-plan": stopAt(WORDS) });
-	halted.mainFails = "main moved\nagain";
-	halted.integrate();
-	assert.equal(mergeLine(halted.state), `${line}rule on what halted the run.`);
+	assert.equal(refused(), `${line}give feedback that repairs it.`);
+	assert.equal(refused({ "p2-plan": stopAt(WORDS) }), `${line}rule on what halted the run.`);
+	const dropped = refused({ "p2-plan": { status: "blocked", summary: "no account" } });
+	assert.equal(dropped, `${line}rule on what was dropped, or give feedback that repairs it.`);
 });
 
 test("the answer to an order to merge names each plan that is left out, and says that it is the last word", () => {
