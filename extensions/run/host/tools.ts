@@ -505,9 +505,9 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 		parameters: Type.Object({
 			do: StringEnum(["again", "repair", "accept", "drop", "halt"]),
 			why: Type.String({ description: "What your answer rests on. The owner reads it in the report." }),
-			note: Type.Optional(Type.String({ description: "With `again` for a step: what it has to know this time. It goes into its prompt." })),
+			note: Type.Optional(Type.String({ description: "Only with `again` or `repair` for a step: what the step that is done again has to know this time. It goes into its prompt." })),
 			instructions: Type.Optional(
-				Type.String({ description: "Required with `repair`: what the repair step has to do. It does not see your session." }),
+				Type.String({ description: "Required with `repair`, and only with it: what the repair step has to do. It does not see your session." }),
 			),
 		}),
 		...ALL,

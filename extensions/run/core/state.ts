@@ -199,7 +199,7 @@ export type Question = {
 };
 export type Choice = { choice: string; reason: string; alternatives: string[] };
 export type Resolve = "again" | "repair" | "accept" | "drop" | "halt";
-/** note: with `again` for a step. instructions: with `repair`. */
+/** note: with `again` or `repair` for a step, for the step that is done again. instructions: with `repair`. */
 export type Resolution = { do: Resolve; why: string; at: Time; note?: string; instructions?: string };
 export type Problem = {
 	id: string; // P1, P2, …

@@ -4,7 +4,7 @@ import { choiceItems, ownerItems } from "./outcome.ts";
 import { allowed, MAX_TRIES, problemOf, triedFor, tries } from "./problems.ts";
 import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
-import { allowsParallel, hasLaneSlots, type Plan, type Problem, type RunState, type Setup } from "./state.ts";
+import { allowsParallel, hasLaneSlots, type Plan, type Problem, type Resolve, type RunState, type Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
 
 /** The report's first 10 lines say the outcome and what to look at first; these are the model's share. */
@@ -44,7 +44,7 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 }
 
 /** What is wrong with the answer to an open problem. */
-function resolveProblems(state: RunState, problem: Problem, { do: what, why, instructions = "" }: Extract<Answer, { kind: "problem" }>): string[] {
+function resolveProblems(state: RunState, problem: Problem, { do: what, why, note = "", instructions = "" }: Extract<Answer, { kind: "problem" }>): string[] {
 	const takes = allowed(state, problem);
 	const problems = blank(why) ? ["why is empty: say what the answer rests on. The owner reads it in the report."] : [];
 	if (!takes.includes(what)) {
@@ -53,9 +53,29 @@ function resolveProblems(state: RunState, problem: Problem, { do: what, why, ins
 		const reason = spent
 			? `\`again\` and \`repair\` were taken ${MAX_TRIES} times for ${triedFor(problem)}`
 			: `\`${what}\` is not for this problem`;
-		problems.push(`${reason}: answer ${left}.`);
-	} else if (what === "repair" && blank(instructions))
+		return [...problems, `${reason}: answer ${left}.`];
+	}
+	if (what === "repair" && blank(instructions))
 		problems.push("instructions is empty: say what the repair step has to do. It does not see your session.");
+	return [...problems, ...unreadProblems(problem, what, takes.includes("repair"), { note, instructions })];
+}
+
+/**
+ * What the answer gives and nothing would read. Taken in silence, it looks applied: the same work fails again, and a try is spent.
+ * Only the step that is done again reads `note`, and only the step of a repair reads `instructions`.
+ */
+function unreadProblems({ kind }: Problem, what: Resolve, mayRepair: boolean, { note, instructions }: { note: string; instructions: string }): string[] {
+	const problems: string[] = [];
+	const redone = what === "again" || what === "repair";
+	if (!blank(note) && kind !== "step") {
+		const instead = what === "repair" ? ", and say it in `instructions`" : mayRepair && redone ? ", or answer `repair` and say it in `instructions`" : "";
+		problems.push(`note is not read for this problem: it goes into the prompt of a step that is done again, and no step failed here. Leave it out${instead}.`);
+	} else if (!blank(note) && !redone)
+		problems.push(`note is not read with \`${what}\`: it goes into the prompt of the step that is done again. Leave it out.`);
+	if (!blank(instructions) && what !== "repair") {
+		const instead = mayRepair && redone ? ", or answer `repair`" : "";
+		problems.push(`instructions is not read with \`${what}\`: only the step of a \`repair\` gets it. Leave it out${instead}.`);
+	}
 	return problems;
 }
 

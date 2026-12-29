@@ -215,6 +215,36 @@ test("an answer that the problem does not take is refused, and says what it take
 	assert.deepEqual(refused(later, { do: "again" }), ["`again` and `repair` were taken 3 times for the steps of plan 2: answer `drop`, `halt`."]);
 });
 
+test("a note or instructions that nothing would read is refused, and says where it belongs", () => {
+	const s = two();
+	const refused = ({ id }: Problem, answer: Omit<Extract<Answer, { kind: "problem" }>, "kind" | "why">) =>
+		answerProblems(s, { kind: "problem", id }, { kind: "problem", why: "w", ...answer }, "");
+	const red = addProblem(s, checks, AT);
+	const noStep = "note is not read for this problem: it goes into the prompt of a step that is done again, and no step failed here. Leave it out";
+	assert.deepEqual(refused(red, { do: "again", note: "run it with PATH=/opt/bin:$PATH" }), [`${noStep}, or answer \`repair\` and say it in \`instructions\`.`]);
+	assert.deepEqual(refused(red, { do: "repair", instructions: "pin it", note: "use node 24" }), [`${noStep}, and say it in \`instructions\`.`]);
+	assert.deepEqual(refused(red, { do: "again", instructions: "pin it" }), [
+		"instructions is not read with `again`: only the step of a `repair` gets it. Leave it out, or answer `repair`.",
+	]);
+	assert.deepEqual(refused(red, { do: "drop", instructions: "pin it", note: "x" }), [
+		`${noStep}.`, "instructions is not read with `drop`: only the step of a `repair` gets it. Leave it out.",
+	]);
+	assert.deepEqual(refused(red, { do: "again", note: " ", instructions: "" }), []);
+	const start = addProblem(s, { plan: 2, kind: "start", step: null, what: "no worktree" }, AT);
+	assert.deepEqual(refused(start, { do: "again", note: "x", instructions: "y" }), [
+		`${noStep}.`, "instructions is not read with `again`: only the step of a `repair` gets it. Leave it out.",
+	]);
+
+	const failed = addProblem(s, { plan: 1, kind: "step", step: "p1-plan", what: "p1-plan failed" }, AT);
+	assert.deepEqual(refused(failed, { do: "again", note: "Use the mirror." }), []);
+	assert.deepEqual(refused(failed, { do: "repair", instructions: "pin it", note: "Use the mirror." }), []);
+	assert.deepEqual(refused(failed, { do: "halt", note: "Use the mirror." }), [
+		"note is not read with `halt`: it goes into the prompt of the step that is done again. Leave it out.",
+	]);
+	// What the model cannot take is said alone: the rest follows from the new answer.
+	assert.deepEqual(refused(failed, { do: "accept", note: "x", instructions: "y" }), ["`accept` is not for this problem: answer `again`, `repair`, `drop`, `halt`."]);
+});
+
 test("a baseline that cannot run is a problem for the orchestrator, and halts nothing", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.baselineFails = ["npm ci failed"];
