@@ -3,7 +3,7 @@ import { badSync, lastSyncDelivery } from "./after.ts";
 import { isPrompt } from "./checks.ts";
 import { bold, fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, choiceItems, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
-import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
+import { changedBy, didNotOpen, isFinishedReview, lastEndStep, planOf } from "./plans.ts";
 import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type RunState, type Step, type Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
@@ -284,7 +284,7 @@ function foundPerRound(plan: Plan, say: Say): string[] {
 	const byReview = (f: Finding) => reviews.some((s) => s.name === f.by);
 	const rounds = [...new Set(reviews.map((s) => s.round))].flatMap((round) => {
 		const steps = reviews.filter((s) => s.round === round);
-		const done = steps.find((s) => s.report!.status === "done"); // only its rechecks count
+		const done = steps.find(isFinishedReview); // only its rechecks count
 		const refused = (done?.report!.rechecked ?? []).filter((r) => !r.holds).map((r) => r.id);
 		const again = plan.findings.filter((f) => refused.includes(f.id));
 		const found = plan.findings.filter((f) => steps.some((s) => s.name === f.by));

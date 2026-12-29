@@ -417,6 +417,21 @@ test("a review that is done again after a ruling is the same round, with what th
 	assert.equal(rounds(none), "—");
 });
 
+test("a round's recheck counts from the review that says what it found, not from the one before it that did not", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.report("p1-review1", blockers(1));
+	h.report("p1-fix1");
+	h.report("p1-review2", { findings: undefined, rechecked: undefined });
+	h.resolve("again");
+	h.report("p1-review2-2", { rechecked: [{ id: "F1", holds: false, why: "it is still there" }] });
+	h.finish();
+	assert.equal(rounds(h), "1 (1 blocking), 1 (1 blocking, 1 opened again), 0 (0 blocking)");
+});
+
 test("a finding that was opened again says why, and one of a check that passes now is not listed", () => {
 	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
 	const again = { rechecked: [{ id: "F1", holds: false, why: "it is\nstill there" }] };

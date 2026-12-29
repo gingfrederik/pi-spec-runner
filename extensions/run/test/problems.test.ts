@@ -574,6 +574,30 @@ test("a repair for a step is followed by that step under its next name", () => {
 	assert.deepEqual(review.report("p1-repair"), ["p1-review1-2"]);
 });
 
+test("a blocking finding that a repair answered for a failed fix gets its review round, once the fix is done", () => {
+	const h = atReview();
+	h.report("p1-review1", blockers(1));
+	h.report("p1-fix1", { status: "failed", summary: "died" });
+	h.resolve("repair");
+	assert.deepEqual(h.report("p1-repair"), ["p1-fix1-2"]);
+	assert.equal(h.plan(1).findings[0].answer!.by, "p1-repair");
+	assert.deepEqual(h.report("p1-fix1-2"), ["p1-review2"]);
+	assert.deepEqual(h.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("a blocking finding of a failed repair that another repair answered gets its review round", () => {
+	const h = atReview();
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("repair");
+	h.report("p1-repair", { status: "failed", summary: "died", ...blockers(1) });
+	assert.deepEqual(h.resolve("repair"), ["p1-repair-2"]);
+	assert.deepEqual(h.report("p1-repair-2"), ["p1-repair-3"]);
+	assert.equal(h.plan(1).findings[0].answer!.by, "p1-repair-2");
+	assert.deepEqual(h.report("p1-repair-3"), ["p1-review2"]);
+	assert.deepEqual(h.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
 /** The session of its prompt check `look` runs. */
 function atCheck(): Host {
 	const h = new Host({ plans: [draft("a")], prompts: ["look"] });

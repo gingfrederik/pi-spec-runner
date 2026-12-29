@@ -512,6 +512,19 @@ test("the finish says what the fixes changed after the executor's summary", () =
 	textFor(asked, "finish", ["reviews: 2 — two splitters\n  - then p1-fix1: one splitter is gone\n"]);
 });
 
+test("the finish does not count a review that did not say what it found", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.report("p1-review1", { findings: undefined });
+	h.resolve("again");
+	h.finish();
+	textFor(asked, "finish", ["reviews: 1 — ok\n"]);
+});
+
 test("the finish cuts a long summary, and says that the owner's own work is not open", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const asked = recording(h);

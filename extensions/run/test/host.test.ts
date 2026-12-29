@@ -285,7 +285,7 @@ function restarting(s: ReturnType<typeof setUp>, step: string, before = () => {}
 	return made;
 }
 
-// When plan 1 ends the run goes on and opens other windows: these tests name the step's own.
+// A step that is given up is a problem that holds its plan: no other window opens. After a report the next step's does, so these tests name the step's own.
 test("a Rex tab that came back as a shell is closed before its step is opened again, and when the step is given up", async (t) => {
 	const s = setUp(t);
 	s.sim.kind = "rex";

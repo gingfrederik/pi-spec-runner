@@ -192,9 +192,14 @@ export function unresolvedBlocking(plan: Plan): string[] {
 	return plan.findings.filter((f) => f.blocking && f.answer?.result !== "fixed" && !f.rechecked?.holds).map((f) => f.id);
 }
 
-/** The last one that is done and says what it found. Its `round` says how many review rounds have run. */
+/** A review that is done and says what it found. Any other one is done again, as the same round. */
+export function isFinishedReview({ kind, report }: Step): boolean {
+	return kind === "review" && report?.status === "done" && !!report.findings;
+}
+
+/** The last finished one. Its `round` says how many review rounds have run. */
 export function lastReview(plan: Plan): Step | null {
-	return plan.steps.findLast((s) => s.kind === "review" && s.report?.status === "done" && s.report.findings) ?? null;
+	return plan.steps.findLast(isFinishedReview) ?? null;
 }
 
 /** The steps that changed what the executor had built: its own summary knows nothing of them. */

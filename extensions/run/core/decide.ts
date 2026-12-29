@@ -5,7 +5,7 @@ import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
+import { isDoing, isFinishedReview, isTail, lastReview, nextName, openFindings } from "./plans.ts";
 import { aboutStep, isHeld, lastProblem, problemOf } from "./problems.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Finding, Plan, RunState, Step, StepKind } from "./state.ts";
@@ -113,7 +113,9 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		const round = lastReview(plan)?.round ?? 0;
 		return due && round < MAX_ROUNDS ? launch("review", round + 1) : verify("merge");
 	};
-	const answeredNow = (f: Finding) => f.answer?.by === last.name;
+	const unseen = steps.slice(steps.findLastIndex(isFinishedReview) + 1).map((s) => s.name);
+	/** By a step after the last review. That can be an earlier one than the last: a repair answers what is open for the fix that failed. */
+	const answeredSince = (f: Finding) => f.answer !== null && unseen.includes(f.answer.by);
 	switch (last.kind) {
 		case "plan":
 			return launch("execute");
@@ -124,7 +126,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		case "review":
 			return openFindings(plan).length ? launch("fix", last.round) : verify("merge");
 		case "fix":
-			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || answeredNow(f))));
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || answeredSince(f))));
 		default: {
 			// A repair for a step is followed by that step. For a check's session the checks run again, as after any other repair.
 			const about = problemOf(state, last.problem!)!;
@@ -132,7 +134,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 			if (failed && failed.kind !== "check") return redo(failed);
 			// It can answer what an earlier repair filed, and no check looks at that. A check's own findings it does.
 			const repairs = steps.filter((s) => s.kind === last.kind).map((s) => s.name);
-			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredNow(f) && repairs.includes(f.by)))));
+			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredSince(f) && repairs.includes(f.by)))));
 		}
 	}
 }

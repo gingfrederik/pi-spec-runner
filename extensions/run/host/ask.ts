@@ -6,7 +6,7 @@ import { allCommands, lastRun, verdict } from "../core/checks.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
-import { changedBy, didNotOpen, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import { allowed, MAX_TRIES, problemOf, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
@@ -337,7 +337,7 @@ const executed = (plan: Plan) => plan.steps.find((s) => s.kind === "execute" && 
 
 /** The model hears of no plan's end, unless it had something to decide about it. */
 function endedPlan(plan: Plan): string {
-	const reviews = plan.steps.filter((s) => s.kind === "review" && s.report?.status === "done");
+	const reviews = plan.steps.filter(isFinishedReview);
 	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
 	// The executor says that it left out the review: the run does it.
 	const built = plan.merged ? `, reviews: ${reviews.length} — ${summary(executed(plan))}` : "";

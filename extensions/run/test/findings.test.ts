@@ -49,6 +49,14 @@ test("a recheck that does not hold opens the finding again", () => {
 	assert.equal(h.plan(1).findings[0].rechecked, null); // the new answer is not rechecked yet
 });
 
+test("a blocking finding whose answer a review has seen brings no other round", () => {
+	const h = reviewing();
+	h.report("p1-review1", blockers(1));
+	h.report("p1-fix1");
+	assert.deepEqual(h.report("p1-review2", blockers(0, 1)), ["p1-fix2"]);
+	assert.deepEqual(h.report("p1-fix2").slice(0, 2), CHECKS_AND_MERGE);
+});
+
 test("a deferred finding is not rechecked", () => {
 	const h = reviewing();
 	h.report("p1-review1", blockers(1, 1));
