@@ -45,8 +45,10 @@ test("again and repair are taken 3 times for one plan and kind, counted anew aft
 	assert.deepEqual([tries(s, fourth), allowed(s, fourth)], [3, ["drop", "halt"]]);
 	assert.deepEqual([tries(s, { plan: 1, kind: "merge" }), tries(s, { plan: 2, kind: "checks" })], [0, 0]);
 	s.resumed.push({ ended: AT, at: "2026-01-03T00:00:00Z", by: "ruling", text: "go on" });
-	s.resumed.push({ ended: AT, at: "2026-01-04T00:00:00Z", by: "feedback", text: "blue" }); // feedback starts no new count
 	assert.equal(tries(s, fourth), 0);
+	resolve(s, addProblem(s, checks, AT).id, { do: "again", why: "w" }, "2026-01-03T12:00:00Z");
+	s.resumed.push({ ended: AT, at: "2026-01-04T00:00:00Z", by: "feedback", text: "blue" }); // feedback starts no new count
+	assert.equal(tries(s, fourth), 1);
 });
 
 test("which answers each kind of problem takes", () => {
