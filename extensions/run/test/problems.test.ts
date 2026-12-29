@@ -779,3 +779,23 @@ test("no plan begins beside a step under way that it does not fit, also when its
 	h.finish();
 	assert.deepEqual(h.state.plans.map((p) => p.status), ["blocked", "merged", "merged"]);
 });
+
+for (const met of [true, false])
+	test(`no plan works while a merged plan's stop point waits to be checked, and ${met ? "met, it halts the run" : "not met, the other plan goes on"}`, () => {
+		const h = new Host({ plans: [draft("a", { stop_point: "x" }), draft("b")] });
+		h.finish({ "p1-execute": noBrowser, "p2-execute": noBrowser });
+		h.holdProblems();
+		const { answer } = h;
+		h.answer = (d) => (d.kind === "stop_check" ? "wait" : answer(d));
+		h.rule();
+		h.resolve("again");
+		h.resolve("again");
+		h.report("p1-execute-2");
+		assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "merge p1", "ask stop_check p1"]);
+		assert.deepEqual([working(h.state).map((p) => p.n), h.next(), h.running()], [[2], [], []]);
+		h.send({ type: "decided", decision: { kind: "stop_check", plan: 1 }, answer: { kind: "stop_check", met, evidence: "seen" } });
+		assert.deepEqual(h.go(), met ? ["ask finish", "write_report"] : ["p2-execute-2"]);
+		assert.deepEqual([h.state.halt?.why, h.plan(2).steps.map((s) => s.name)], met
+			? ["stop_point", ["p2-plan", "p2-execute"]]
+			: [undefined, ["p2-plan", "p2-execute", "p2-execute-2"]]);
+	});

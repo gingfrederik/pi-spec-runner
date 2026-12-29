@@ -76,7 +76,7 @@ export function block(s: RunState, plan: Plan, by: NonNullable<Plan["why"]>["by"
 }
 
 /** Changes `s`: skips every pending plan that waits for `plan`, which will not merge, also through another one. */
-export function skipDependents(s: RunState, plan: Plan): void {
+function skipDependents(s: RunState, plan: Plan): void {
 	const lost = [plan];
 	for (const from of lost)
 		for (const p of s.plans.filter((p) => p.status === "pending" && p.depends_on.includes(from.n))) {

@@ -716,6 +716,13 @@ test("the answer to a ruling says that the problems are asked about again, and n
 	stopped.finish({ "p1-plan": stopAt(WORDS) });
 	assert.ok(!orderedText(stopped.state, ruling).includes(again));
 	assert.ok(!orderedText(dropped.state, { do: "feedback", scope: "x", paths: [] }).includes(again));
+	// The ruling opens the dropped plan's problem again, and the other stop halts the run before anyone is asked about it.
+	const twice = new Host({ plans: ["a", "b", "c"].map((name) => draft(name, { paths: [name] })), lanes: 3 });
+	twice.finish({ "p1-plan": { status: "failed", summary: "no token" }, "p2-plan": stopAt("x"), "p3-plan": stopAt("y") });
+	twice.rule();
+	assert.deepEqual([twice.state.halt!.words, twice.state.problems!.map((p) => p.resolution?.do)], ["y", ["drop", undefined]]);
+	assert.ok(orderedText(twice.state, ruling).includes(again));
+	assert.ok(twice.rule().includes("ask problem"));
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {

@@ -10,7 +10,7 @@ import { pathProblems } from "./answers.ts";
 import { promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { working } from "./lanes.ts";
-import { addPlan, haltAt, inTail, lastEndStep, planOf, skipDependents, stopOf } from "./plans.ts";
+import { addPlan, haltAt, inTail, lastEndStep, planOf, stopOf } from "./plans.ts";
 import { reopen, toReopen } from "./problems.ts";
 import type { Work } from "./protocol.ts";
 import { allowsParallel, deliveryTarget, type Delivery, type Plan, type RunState, type Step, type Time } from "./state.ts";
@@ -85,7 +85,6 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 		else if (goesOn(plan)) Object.assign(plan, { status: "running", why: null });
 	}
 	for (const { plan } of reopen(s, at)) if (plan !== null) Object.assign(planOf(s, plan), { status: "running", why: null });
-	for (const plan of s.plans.filter((p) => p.status === "blocked" && p.why?.by !== "stop")) skipDependents(s, plan);
 	// It must merge before another plan moves the integration branch. A refused delivery can have moved that already: then it syncs again.
 	// One that waits for its turn to work holds no place: a plan before it could need that.
 	s.integrating = working(s).find((p) => p.steps.some(inTail))?.n ?? null;

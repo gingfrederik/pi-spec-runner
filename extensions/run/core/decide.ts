@@ -5,7 +5,7 @@ import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan, working } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { isDoing, isFinishedReview, isTail, lastReview, nextName, openFindings } from "./plans.ts";
+import { isDoing, isFinishedReview, isTail, lastReview, nextName, openFindings, stopIsOpen } from "./plans.ts";
 import { aboutStep, isHeld, lastProblem, problemOf } from "./problems.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Finding, Plan, RunState, Step, StepKind } from "./state.ts";
@@ -36,6 +36,8 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 		const work = endWork(state, facts);
 		return work ? [work] : [];
 	}
+	// A ruling can open a plan with a stop point and another one again together. When the point is met, that one must not have gone on.
+	if (state.plans.some((p) => p.status === "merged" && stopIsOpen(state, p))) return [];
 
 	// Starting and merging a plan both change the git directory that all worktrees share: one at a time.
 	const works: Work[] = [];
