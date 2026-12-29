@@ -380,21 +380,6 @@ test("feedback that is blocked ends in a report without an audit", () => {
 	assert.equal(h.state.audits.length, 1);
 });
 
-test("an order ends an outage: the model has just passed it on", () => {
-	const h = merged();
-	h.send({ type: "reported", step: "audit1", report: {
-		step: "audit1", status: "done", summary: "", commits: [], decisions: [], manual_checks: [], notes: "", audit_file: "/a.md", gaps: [],
-	} });
-	const decision = { kind: "finish" } as const;
-	h.send({ type: "asked_model", decision });
-	h.send({ type: "turn_ended", decision, ending: "outage" });
-	h.send({ type: "fell_back", decision });
-	h.go();
-	assert.ok(h.state.ended && h.state.outage);
-	h.feedBack();
-	assert.equal(h.state.outage, null);
-});
-
 test("the summary of a repeated execution is the last one's", () => {
 	const h = started();
 	h.report("p1-plan");
@@ -425,7 +410,8 @@ const merging = ["verify main", "merge_main", "write_report"];
 
 test("merge it: sync, checks, merge, report", () => {
 	const h = ended({ endChecks: ["load"], prompts: ["look"] });
-	const { opening, ended: before, head, outage } = h.state;
+	h.state = { ...h.state, gap_plans_left: 1 };
+	const { opening, ended: before, head } = h.state;
 	assert.deepEqual(h.integrate(), ["sync_main", ...merging]);
 	const [delivery] = h.state.deliveries;
 	assert.deepEqual({ ...delivery, checks: null }, {
@@ -433,7 +419,7 @@ test("merge it: sync, checks, merge, report", () => {
 	});
 	const { stage, results, prompts, after } = delivery.checks!;
 	assert.deepEqual([stage, results.map((x) => x.check), prompts, after], ["main", ["test", "load"], [], null]);
-	assert.deepEqual([h.state.opening, h.state.head, h.state.outage], [opening, head, outage]);
+	assert.deepEqual([h.state.opening, h.state.head, h.state.gap_plans_left], [opening, head, 1]);
 	assert.deepEqual(h.state.resumed, [{ ended: before, at: h.state.resumed[0].at, by: "merge", text: "" }]);
 	assert.ok(h.state.ended! > before!);
 });
@@ -811,13 +797,6 @@ test("merge it: a sync session that did not end well stays open, also after feed
 	h.integrate();
 	h.report("main2-sync");
 	assert.deepEqual(outcome(h.state), { result: "complete", items: [] });
-});
-
-test("merge it: an order ends an outage, and leaves the gap plans that were left", () => {
-	const h = ended();
-	h.state = { ...h.state, gap_plans_left: 1, outage: { since: h.now(), retry_at: h.now() } };
-	h.integrate();
-	assert.deepEqual([h.state.outage, h.state.gap_plans_left], [null, 1]);
 });
 
 const runs = {

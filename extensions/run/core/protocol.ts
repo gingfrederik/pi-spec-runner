@@ -6,7 +6,6 @@ export type At = number | "end" | "main";
 
 /** What the host looks up before it calls `decide`. */
 export type Facts = {
-	now: Time;
 	behind: number[]; // running plans whose branch lacks the integration branch's head
 	stale: At[]; // running plans, and the end of the run, whose worktree is no longer what their last checks saw
 	turn_quiet_min: number | null; // minutes without an event in the running decision turn
@@ -76,7 +75,7 @@ export type Answer =
 	  };
 
 /** How a turn ended that brought no answer. */
-export type TurnEnding = "no_call" | "outage" | "other" | "restart";
+export type TurnEnding = "no_call" | "error" | "other" | "restart";
 export type RunEvent = { at: Time } & (
 	| { type: "intended"; work: Work; session_id: string | null } // session_id: for a launch
 	| { type: "baseline_done"; results: CheckResult[] }
@@ -96,6 +95,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "answer_written"; question: string }
 	| { type: "asked_model"; decision: Decision }
 	| { type: "turn_ended"; decision: Decision; ending: TurnEnding }
+	| { type: "turn_ok" } // a turn of the orchestrator's session ended without an error, or a host started on the run
 	| { type: "call_refused"; decision: Decision }
 	| { type: "decided"; decision: Decision; answer: Answer }
 	| { type: "fell_back"; decision: Decision }

@@ -4,8 +4,7 @@ import type { Decision, TurnEnding } from "../core/protocol.ts";
 import { settle } from "../core/settle.ts";
 import { draft, Host, stopAt } from "./host.ts";
 
-const MINUTE = 60_000;
-const DAY = 24 * 60 * MINUTE;
+const DAY = 24 * 60 * 60_000;
 const q1: Decision = { kind: "answer", question: "q1" };
 const ask = (h: Host, id: string, step: string) => h.send({ type: "asked", id, step, text: "Which name?" });
 const turn = (h: Host, decision: Decision, ending: TurnEnding) => {
@@ -41,85 +40,42 @@ test("five refused calls bring the fallback, even while the turn is running", ()
 	assert.deepEqual(h.next(), ["fall_back answer"]);
 });
 
-test("an outage is no reminder: the decision is sent again after 30 minutes, and steps go on", () => {
+test("five refused calls bring the fallback although the last turn ended with an error", () => {
 	const h = asked();
-	for (let i = 0; i < 4; i++) {
-		assert.deepEqual(h.next(), ["ask answer"]);
-		turn(h, q1, "outage");
+	turn(h, q1, "error");
+	for (let i = 0; i < 5; i++) {
 		assert.deepEqual(h.next(), []);
-		h.t += 30 * MINUTE;
+		h.send({ type: "call_refused", decision: q1 }); // in a turn that is not the host's
 	}
-	turn(h, q1, "outage");
-	assert.equal(h.report("p1-plan")[0], "p1-execute");
-});
-
-test("when a try fails 8 days into an outage the open decision falls back, and the next one at once", () => {
-	const h = new Host({ plans: [draft("a")] });
-	turn(h, { kind: "setup" }, "outage");
-	h.t += 8 * DAY - MINUTE;
-	turn(h, { kind: "setup" }, "outage");
-	h.t += 30 * MINUTE;
-	assert.deepEqual(h.next(), ["ask setup"]);
-	turn(h, { kind: "setup" }, "outage");
-	assert.deepEqual(h.next(), ["fall_back setup"]);
-	h.send({ type: "fell_back", decision: { kind: "setup" } });
-	assert.deepEqual(h.next(), ["fall_back finish"]);
-});
-
-test("a computer that slept for 9 days asks the model once more before the fallback", () => {
-	const h = asked();
-	turn(h, q1, "outage");
-	h.t += 9 * DAY;
-	assert.deepEqual(h.next(), ["ask answer"]);
-	turn(h, q1, "outage");
 	assert.deepEqual(h.next(), ["fall_back answer"]);
 });
 
-test("a model that answers again ends the outage", () => {
+test("a turn that ends with an error counts nothing and is not asked again until a turn ends well", () => {
+	const h = asked();
+	for (let i = 0; i < 4; i++) {
+		assert.deepEqual(h.next(), ["ask answer"]);
+		turn(h, q1, "error");
+		assert.deepEqual([h.next(), h.state.decision?.missed], [[], 0]);
+		h.t += 9 * DAY;
+		assert.deepEqual(h.next(), []);
+		h.send({ type: "turn_ok" });
+	}
+	turn(h, q1, "error");
+	assert.equal(h.report("p1-plan")[0], "p1-execute"); // the steps go on
+});
+
+test("a turn that ends well changes nothing when no decision waits after an error", () => {
 	const h = new Host({ plans: [draft("a")] });
-	turn(h, { kind: "setup" }, "outage");
-	h.send({ type: "decided", decision: { kind: "setup" }, answer: h.answerDefault({ kind: "setup" }) });
-	assert.equal(h.state.outage, null);
-});
-
-test("a refused call shows that the model answers, so the 8 days start again", () => {
-	const h = asked();
-	turn(h, q1, "outage");
-	h.t += 7 * DAY;
-	h.send({ type: "asked_model", decision: q1 });
-	h.send({ type: "call_refused", decision: q1 });
-	h.send({ type: "turn_ended", decision: q1, ending: "outage" });
-	h.t += 2 * DAY;
-	assert.deepEqual(h.next(), ["ask answer"]);
-});
-
-test("an outage does not go on when its decision is dropped", () => {
-	const h = asked();
-	turn(h, q1, "outage");
-	h.report("p1-plan", { status: "failed" });
-	assert.deepEqual([h.running(), h.state.outage], [["p2-plan"], null]);
-});
-
-test("a step that asks or reports shows that the model is back, so the next decision is sent again", () => {
-	const fellBack = () => {
-		const h = asked();
-		turn(h, q1, "outage");
-		h.t += 8 * DAY;
-		turn(h, q1, "outage");
-		assert.deepEqual(h.go(), ["fall_back answer", "write_answer q1"]);
-		return h;
+	const same = () => {
+		const before = h.state;
+		h.send({ type: "turn_ok" });
+		assert.equal(h.state, before);
 	};
-	const asks = fellBack();
-	ask(asks, "q2", "p1-plan");
-	assert.deepEqual(asks.next(), ["ask answer"]);
-	assert.equal(fellBack().report("p1-plan", stopAt("x", false))[0], "ask stop_check p1");
-	const done = fellBack();
-	done.report("p1-plan");
-	assert.equal(done.state.outage, null);
-	// Code reports `failed` for a step whose model said nothing.
-	const failed = fellBack();
-	failed.report("p1-plan", { status: "failed" });
-	assert.notEqual(failed.state.outage, null);
+	same();
+	h.send({ type: "asked_model", decision: { kind: "setup" } });
+	same();
+	h.send({ type: "turn_ended", decision: { kind: "setup" }, ending: "no_call" });
+	same();
 });
 
 test("a turn that is silent for 30 minutes is aborted and counts, unless the owner is there", () => {

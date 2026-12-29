@@ -658,23 +658,23 @@ test("a halt that is no stop point says why it came", () => {
 
 const minutesAfter = (time: string, minutes: number) => new Date(Date.parse(time) + minutes * 60_000).toISOString();
 
-test("the status lists the plans, the running steps, the open decision and the outage", () => {
+test("the status lists the plans, the running steps, the open decision and that its turn ended with an error", () => {
 	const plans = [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { depends_on: [1] })];
 	const h = new Host({ plans, lanes: 2 });
 	h.go();
 	const early = statusText(h.state, h.now(), dir);
-	assert.doesNotMatch(early, /Open decision|reached|halted|report/);
+	assert.doesNotMatch(early, /Open decision|error|halted|report/);
 	h.send({ type: "asked", id: "q1", step: "p1-plan", text: "which?" });
 	const decision: Decision = { kind: "answer", question: "q1" };
 	h.send({ type: "asked_model", decision });
-	h.send({ type: "turn_ended", decision, ending: "outage" });
+	h.send({ type: "turn_ended", decision, ending: "error" });
 	const text = statusText(h.state, minutesAfter(h.state.doing[0].since, 12.5), dir);
 	assertFilled(text);
 	for (const part of [
 		"- plan 1 `a`: running, lane 0", "- plan 2 `b`: running, lane 1", "- plan 3 `c`: pending\n",
 		"- p1-plan: 12 min", "- p2-plan: 12 min",
 		"Open decision: answer (question `q1`), with `run_answer`.",
-		`next try at ${h.state.outage?.retry_at}`,
+		"Its last turn ended with an error. It is asked again after the next turn of this session that ends without one.",
 	])
 		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
 });

@@ -223,6 +223,7 @@ export type OpenDecision = {
 	turn: boolean; // the model is working on it now
 	missed: number; // turns that ended without an answer
 	refused: number; // answers that could not be applied
+	errored?: true; // its last turn ended with an error: asked again after a turn of this session that ends without one, or when a host starts
 };
 
 export type RunInfo = {
@@ -255,7 +256,6 @@ export type RunState = RunInfo & {
 	gap_plans_left: number; // since the start, or since the owner's last ruling or feedback
 	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
 	decision: OpenDecision | null; // the one the model was asked for
-	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
 	questions: Question[];
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
@@ -282,7 +282,6 @@ export function newRun(info: RunInfo): RunState {
 		gap_plans_left: MAX_GAP_PLANS,
 		doing: [],
 		decision: null,
-		outage: null,
 		questions: [],
 		choices: [],
 		warnings: [],

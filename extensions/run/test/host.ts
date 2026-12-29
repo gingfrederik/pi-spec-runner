@@ -89,8 +89,7 @@ function nameOf(action: Action): string {
 
 export class Host {
 	state: RunState;
-	/** `now` is always taken from the clock. */
-	facts: Facts = { now: "", behind: [], stale: [], turn_quiet_min: null, owner_present: false };
+	facts: Facts = { behind: [], stale: [], turn_quiet_min: null, owner_present: false };
 	/** Where git has the integration branch. A test that sets it is someone who commits there. */
 	tip = "c0";
 	t = Date.parse("2026-01-01T00:00:00Z");
@@ -174,7 +173,7 @@ export class Host {
 	}
 
 	decide(facts: Partial<Facts> = {}): Action[] {
-		return decide(this.state, { ...this.facts, now: this.now(), ...facts });
+		return decide(this.state, { ...this.facts, ...facts });
 	}
 
 	next(facts: Partial<Facts> = {}): string[] {

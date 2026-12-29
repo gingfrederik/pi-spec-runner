@@ -474,14 +474,16 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 		work.do === "launch" ? [`- ${work.step}: ${Math.floor((Date.parse(now) - Date.parse(since)) / 60_000)} min`] : [],
 	);
 	const open = openProblems(run).map((problem) => `- ${problem.id}: ${whereOf(problem)}`);
-	const { decision, outage, halt, ended } = run;
+	const { decision, halt, ended } = run;
 	return [
 		`Run \`${run.slug}\`.`,
 		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
 		...(running.length ? ["Running steps:", ...running] : []),
 		...(open.length ? ["Open problems:", ...open] : []),
 		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
-		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
+		...(decision?.errored
+			? ["Its last turn ended with an error. It is asked again after the next turn of this session that ends without one."]
+			: []),
 		...(halt ? [haltText(run)] : []),
 		...deliveryStatus(run),
 		...(ended ? [`The run ended at ${ended}. Its report: \`${dir.report}\``] : []),

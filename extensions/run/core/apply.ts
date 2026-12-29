@@ -1,7 +1,7 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
 import { mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
-import { isDue, retryAt, sameDecision } from "./decisions.ts";
+import { isDue, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
 import {
@@ -25,11 +25,7 @@ export function apply(state: RunState, event: RunEvent): RunState {
 	endPlansOfHalt(s);
 	closeRound(s);
 	refuseWhenRed(s);
-	if (s.decision && !isDue(s, s.decision.decision)) {
-		s.decision = null;
-		// Nobody tries to reach the model any more. After a fallback the outage still counts for the next decision.
-		if (event.type !== "fell_back") s.outage = null;
-	}
+	if (s.decision && !isDue(s, s.decision.decision)) s.decision = null;
 	return s;
 }
 
@@ -111,8 +107,6 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "reported":
 			if (!finished(s, e.step)) return false;
 			takeReport(s, e.step, e.report, e.at);
-			// Steps use the same model, so it is back. Code reports `failed` for a step whose model said nothing.
-			if (e.report.status !== "failed") s.outage = null;
 			return true;
 
 		case "merged":
@@ -149,7 +143,6 @@ function change(s: RunState, e: RunEvent): boolean {
 			const { id, step, text } = e;
 			if (!isDoing(s, step) || s.questions.some((q) => q.id === id)) return false;
 			s.questions.push({ id, step, text, asked: e.at, answer: null, delivered: false });
-			s.outage = null; // the step's model answers, and it is the same one
 			return true;
 		}
 
@@ -165,6 +158,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!due || s.decision?.turn) return false;
 			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
 			s.decision.turn = true;
+			delete s.decision.errored;
 			return true;
 		}
 
@@ -172,24 +166,24 @@ function change(s: RunState, e: RunEvent): boolean {
 			const open = s.decision;
 			if (!open?.turn || !sameDecision(open.decision, e.decision)) return false;
 			open.turn = false;
-			if (e.ending === "outage") s.outage = { since: s.outage?.since ?? e.at, retry_at: retryAt(e.at) };
-			if (e.ending === "no_call" || e.ending === "other") {
-				open.missed++;
-				s.outage = null;
-			}
+			if (e.ending === "error") open.errored = true;
+			if (e.ending === "no_call" || e.ending === "other") open.missed++;
 			return true;
 		}
+
+		case "turn_ok":
+			if (!s.decision?.errored) return false;
+			delete s.decision.errored;
+			return true;
 
 		case "call_refused":
 			if (!s.decision || !sameDecision(s.decision.decision, e.decision)) return false;
 			s.decision.refused++;
-			s.outage = null; // the model answers
 			return true;
 
 		case "decided":
 			if (!isDue(s, e.decision)) return false;
 			settle(s, e.decision, e.answer, e.at);
-			s.outage = null;
 			return true;
 
 		case "fell_back":

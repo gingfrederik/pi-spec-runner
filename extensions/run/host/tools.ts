@@ -13,7 +13,6 @@ import { ROLE_ENTRY } from "../role.ts";
 import { textResult } from "../step/tools.ts";
 import { orchestratorText, orderedText, statusText } from "./ask.ts";
 import { RunHost } from "./host.ts";
-import { isOutage } from "./outage.ts";
 import { startRun } from "./start.ts";
 
 /** For the files of runs, and the flags of every pi that a run starts. Tests and dry runs set the variables. */
@@ -313,10 +312,7 @@ function follow(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	});
 	pi.on("agent_settled", ({ aborted }) => {
 		typed = false;
-		const host = activeHost();
-		if (!host) return;
-		if (aborted) return host.turnEnded("other");
-		host.turnEnded(error === null ? "completed" : isOutage(error) ? "outage" : "other");
+		activeHost()?.turnEnded(aborted ? "other" : error === null ? "completed" : "error");
 	});
 
 	// What the owner sends while Pi is idle counts only when its message comes: another extension can take it, or it fails.

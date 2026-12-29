@@ -104,10 +104,10 @@ export function feedBack(s: RunState, scope: string, paths: string[], at: Time):
 	addPlan(s, "feedback", { slug: `feedback-${k}`, scope, paths });
 }
 
-/** Changes `s`. The model has just passed the order on, so it can be reached. */
+/** Changes `s`: the run goes on. */
 function resume(s: RunState, by: RunState["resumed"][number]["by"], text: string, at: Time): void {
 	s.resumed.push({ ended: s.ended!, at, by, text });
-	Object.assign(s, { ended: null, outage: null });
+	s.ended = null;
 }
 
 /** Changes `s`: there is work on the plans again. */

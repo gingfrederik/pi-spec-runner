@@ -123,6 +123,7 @@ export class RunHost {
 		this.draft = this.options.draft?.() ?? "";
 		const { decision } = this.state;
 		if (decision?.turn) this.send({ type: "turn_ended", decision: decision.decision, ending: "restart" }); // of the host before
+		this.send({ type: "turn_ok" }); // a decision that waits after an error is asked again now
 		this.drive();
 	}
 
@@ -379,13 +380,17 @@ export class RunHost {
 		this.ran_at = this.quiet_from = this.clock();
 	}
 
-	/** Can come for any turn, also for one from before the host's question, which has not started then. */
-	turnEnded(how: "completed" | "outage" | "other"): void {
+	/**
+	 * Can come for any turn, also for one from before the host's question, which has not started then.
+	 * One that completes and is not the host's shows that the model answers again.
+	 */
+	turnEnded(how: "completed" | "error" | "other"): void {
 		const { owner_spoke } = this;
 		this.owner_spoke = false;
 		this.aborted = null;
 		this.quiet_from = this.clock(); // the model can be busy a moment longer
 		if (this.turn?.started) this.endTurn(how !== "completed" ? how : owner_spoke ? "restart" : "no_call");
+		else if (how === "completed") this.send({ type: "turn_ok" });
 		this.wake();
 	}
 
@@ -460,11 +465,10 @@ export class RunHost {
 		this.options.stuck?.();
 	}
 
-	private turnFacts(): Pick<Facts, "now" | "turn_quiet_min" | "owner_present"> {
+	private turnFacts(): Pick<Facts, "turn_quiet_min" | "owner_present"> {
 		const now = this.clock();
 		const quiet_ms = awakeElapsed(this.quiet_from, now, this.sleeps);
 		return {
-			now: new Date(now).toISOString(),
 			turn_quiet_min: this.options.model.busy() ? quiet_ms / MIN_MS : null,
 			owner_present: now - this.owner_at < OWNER_STAYS_MS,
 		};

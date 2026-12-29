@@ -117,11 +117,14 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		for (const text of seen.slice(3)) assert.match(text, /The open decision is split, not revise/); // no change is an answer to a revise
 	});
 
-	it("a model that cannot be reached is asked again later, and any other error is a missed turn", async (t) => {
-		const o = await runOrchestrator(t, { says: [{ error: "invalid api key" }, { error: "You have hit your usage limit" }] });
-		const { run, seen, events } = await o.until(({ run }) => run.outage !== null, "the outage");
-		assert.deepEqual(events.flatMap((e) => (e.type === "turn_ended" ? [e.ending] : [])), ["other", "outage"]);
-		assert.deepEqual([run.decision?.missed, seen.length], [1, 2]);
+	it("a turn that ends with an error is not counted, and the decision is asked again after the owner's next turn", async (t) => {
+		const o = await runOrchestrator(t, { says: [{ error: "invalid api key" }, "hello", HANG] });
+		const { run, seen, events } = await o.until(({ run }) => run.decision?.errored === true, "the error");
+		assert.deepEqual(events.flatMap((e) => (e.type === "turn_ended" ? [e.ending] : [])), ["error"]);
+		assert.deepEqual([run.decision?.missed, seen.length], [0, 1]);
+		await o.mux.send(o.handle, "Hi");
+		const after = await o.until(({ seen }) => seen.length === 3, "the question once more");
+		assert.match(after.seen[2], /^Decision: setup/); // without a reminder
 	});
 
 	it("run_finish gives the report its first lines and its words", async (t) => {

@@ -187,26 +187,44 @@ test("a good answer is applied, and its turn may end as it likes", async (t) => 
 	assert.deepEqual(s.endings(), []);
 });
 
-test("a turn that ends in an outage is asked again after 30 minutes, without a reminder", async (t) => {
+test("an error after the answer was applied marks nothing: the next decision is asked", async (t) => {
+	const s = await askedOnce(t);
+	assert.deepEqual(s.host.answer(setupAnswer), []);
+	await until(() => s.host.state.baseline !== null, "the baseline");
+	s.model.end("error");
+	await until(() => s.model.asked.length === 2, "the next decision");
+	assert.match(s.model.asked[1], /^Decision: split/);
+	assert.deepEqual([s.endings(), s.host.state.decision?.errored], [[], undefined]);
+});
+
+test("a turn that ends with an error is asked again after a turn that completes, and not after one that errors or is aborted", async (t) => {
 	const s = await questionOfExecute(t);
-	s.model.end("outage");
-	await s.minutes(28);
-	assert.equal(s.model.asked.length, 1);
-	assert.ok(s.host.state.outage);
-	await s.minutes(3);
-	assert.deepEqual([s.model.asked.length, s.model.asked[1]], [2, s.model.asked[0]]);
-	s.model.end("outage");
+	s.model.end("error");
+	await s.minutes(40);
+	for (const how of ["error", "other"] as const) {
+		s.model.begin(); // not the host's
+		s.model.end(how);
+		await ticks(5);
+	}
+	const { missed, errored } = s.host.state.decision!;
+	assert.deepEqual([s.model.asked.length, missed, errored], [1, 0, true]);
+	s.model.begin();
+	s.model.end("completed");
+	await until(() => s.model.asked.length === 2, "the question once more");
+	assert.equal(s.model.asked[1], s.model.asked[0]); // without a reminder
+	assert.deepEqual([s.endings(), s.count("turn_ok")], [["error"], 1]);
+	s.model.end("error");
 	await s.stops(); // its report is taken all the same
 });
 
 test("auto-resume can answer in a turn of its own", async (t) => {
 	const s = await askedOnce(t);
-	s.model.end("outage");
+	s.model.end("error");
 	s.model.begin();
 	assert.deepEqual(s.host.answer(setupAnswer), []);
 	s.model.end("completed");
 	await until(() => s.model.asked.length === 2, "the next decision");
-	assert.deepEqual([s.endings(), s.host.state.outage], [["outage"], null]);
+	assert.deepEqual(s.endings(), ["error"]);
 });
 
 test("a turn for the owner does not count", async (t) => {
@@ -420,6 +438,12 @@ test("a host that starts in the middle of a turn asks again without a reminder",
 	assert.deepEqual(s.endings(), ["restart"]);
 });
 
+test("a host that starts on a run whose decision waits after an error asks at once", async (t) => {
+	const s = await askedOnce(t, { ...NEW, decision: { decision: { kind: "setup" }, turn: false, missed: 0, refused: 0, errored: true } });
+	assert.match(s.model.asked[0], /^Decision: setup/);
+	assert.deepEqual(s.recorded.map((e) => e.type), ["turn_ok", "asked_model"]);
+});
+
 test("an answer without a question is told so", async (t) => {
 	const s = setUp(t, {});
 	s.sim.play = () => "silent";
@@ -511,9 +535,9 @@ for (const [name, before, taken] of [
 	["one in an earlier turn", ["owner", "completed"], false],
 	["one now", ["owner"], true],
 	["one now, after a turn of somebody else", ["completed", "owner"], true],
-	["one before an outage", ["owner", "outage"], false],
-	["one in a turn that was aborted, or failed for good", ["owner", "other"], false],
-] as [string, ("owner" | "completed" | "outage" | "other")[], boolean][])
+	["one in a turn that ended with an error", ["owner", "error"], false],
+	["one in a turn that was aborted", ["owner", "other"], false],
+] as [string, ("owner" | "completed" | "error" | "other")[], boolean][])
 	test(`an order needs a message of the owner: ${name}`, (t) => {
 		const s = setUp(t, ENDED);
 		s.sim.play = () => "silent";

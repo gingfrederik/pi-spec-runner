@@ -35,7 +35,7 @@ test("a reopening keeps the session, waits for its window, and counts only when 
 	assert.deepEqual([step().handle, step().session_id, step().started, step().reopened], [null, session_id, started, 1]);
 	assert.ok(step().opened > started);
 	h.send({ type: "launched", step: "p1-plan", handle: "@p1-plan" }); // a window can get the same handle again
-	h.send({ type: "reopening", step: "p1-plan", counts: false, why: "outage" });
+	h.send({ type: "reopening", step: "p1-plan", counts: false, why: "the computer slept" });
 	assert.equal(step().reopened, 1);
 	const before = h.state;
 	h.send({ type: "reopening", step: "p1-execute", counts: true, why: "gone" });
