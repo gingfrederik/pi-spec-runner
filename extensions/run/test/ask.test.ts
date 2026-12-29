@@ -253,6 +253,17 @@ test("a problem is asked with what happened, what was done before, the answers i
 	assert.ok(statusText(open, AT, dir).includes("Open decision: problem (`P2`, the checks of plan 1), with `run_resolve`."));
 });
 
+test("the status lists the open problems", () => {
+	const h = redAtMerge();
+	const status = () => statusText(h.state, h.now(), dir);
+	assert.ok(status().includes("Open problems:\n- P1: the checks of plan 1\n"), status());
+	h.resolve("again");
+	assert.ok(status().includes("Open problems:\n- P2: the checks of plan 1\n"), status());
+	assert.doesNotMatch(status(), /- P1:/);
+	h.resolve("drop");
+	assert.doesNotMatch(status(), /Open problems/);
+});
+
 test("a problem's message has the last 40 lines of a red command's log, and the owner's notes", (t) => {
 	const root = makeTmp(t);
 	const log = path.join(root, "test.log");

@@ -459,11 +459,13 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 	const running = run.doing.flatMap(({ work, since }) =>
 		work.do === "launch" ? [`- ${work.step}: ${Math.floor((Date.parse(now) - Date.parse(since)) / 60_000)} min`] : [],
 	);
+	const open = openProblems(run).map((problem) => `- ${problem.id}: ${whereOf(problem)}`);
 	const { decision, outage, halt, ended } = run;
 	return [
 		`Run \`${run.slug}\`.`,
 		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
 		...(running.length ? ["Running steps:", ...running] : []),
+		...(open.length ? ["Open problems:", ...open] : []),
 		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
 		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
 		...(halt ? [haltText(run)] : []),

@@ -833,6 +833,53 @@ test("an opening without key_choices falls back to all recorded choices formatte
 	);
 });
 
+test("the report lists each problem: what happened, what was done each time, and how it ended", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("again");
+	h.report("p2-plan", { status: "failed", summary: "no token" });
+	h.resolve("drop", { why: "there is\nno token" });
+	h.finish();
+	h.rule();
+	h.resolve("again");
+	h.finish();
+	const text = report(h);
+	const problems = text.split("## Problems\n\n")[1]?.split("\n\n## ")[0];
+	assert.ok(problems, `no section Problems in:\n${text}`);
+	assert.equal(problems.split("\n").filter((line) => line.startsWith("- ")).length, 3, problems);
+	assertHas(problems, "P1", "`checks`", "red before its merge: test", "`again`: w", "P2", "`drop`: there is no token", "P3", "opened again: P2");
+	assert.ok(text.indexOf("## Problems") < text.indexOf("## Checks"), text);
+});
+
+test("a run without problems has no such section", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	assert.doesNotMatch(report(h), /## Problems/);
+});
+
+test("a problem that is still open when another lane halts the run is listed as open", () => {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.report("p2-plan", stopAt("x"));
+	h.finish();
+	const lines = section(report(h), "Problems").trim().split("\n").slice(2);
+	assert.equal(lines.length, 1, lines.join("\n"));
+	assert.match(lines[0], /^- P1, Plan 1 `a`, `step`: .*no token.* — open$/);
+});
+
+test("a problem before the first plan says so in the report", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.finish();
+	assert.match(section(report(h), "Problems"), /^- P1, before the first plan, `baseline`: .* — `accept`: the usual answer$/m);
+});
+
 /** Runs whose reports have every section and every label between them, without a word of a label in what sessions and the repo wrote. */
 function everything(): RunState[] {
 	const plans = [draft("a", { paths: ["a"] }), draft("b"), draft("c", { depends_on: [2] })];
@@ -900,14 +947,21 @@ function everything(): RunState[] {
 	const noKey = new Host({ plans: [draft("a")] });
 	noKey.answer = (d) => (d.kind !== "finish" ? noKey.answerDefault(d) : { kind: "finish", opening: "o1", key_choices: [] });
 	noKey.finish({ "p1-execute": { decisions: ["d2"] } });
+	// A problem that nobody answered, and the one a ruling made of another.
+	const held = new Host({ plans: [draft("a")] });
+	held.finish({ "p1-plan": { status: "failed" } });
+	held.holdProblems();
+	held.rule("r8");
 	const states = [
 		running, halted, refused, h.state, e.state, merged, b.state, without("p2 merge"), endedPrompts({ checks: [] }).state, failed.state,
-		audit.state, { ...m.state, head: "m9" }, noKey.state,
+		audit.state, { ...m.state, head: "m9" }, noKey.state, held.state,
 	];
 	// Code's own reasons are in English.
 	const why = (reason: string, plan: RunState["plans"][number]) => (plan.why ? { ...plan.why, reason } : null);
+	const problems = (s: RunState) => s.problems?.map((p) => ({ ...p, what: "p9", resolution: p.resolution && { ...p.resolution, why: "r7" } }));
 	const plain = (s: RunState) => ({
 		...s, choices: s.choices.slice(0, 1), plans: s.plans.map((p) => ({ ...p, scope: "s2", why: why("r4", p) })), halt: s.halt && { ...s.halt, evidence: "v1" },
+		problems: problems(s),
 	});
 	return states.map(plain);
 }
