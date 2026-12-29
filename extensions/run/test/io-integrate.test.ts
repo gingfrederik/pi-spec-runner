@@ -556,7 +556,7 @@ test("only the commit that was checked is merged", async (t) => {
 	await go(syncing);
 	const checked = await go(verifying);
 	assert.ok(checked.type === "checked");
-	run.deliveries[0].checks = { stage: "main", results: [], prompts: [], compared: [], after: null, commit: checked.commit };
+	run.deliveries[0].checks = { stage: "main", results: [], prompts: [], compared: [], changes: 0, after: null, commit: checked.commit };
 	const main = tip(repo);
 	commit(demo, { "late.txt": "x" });
 	const said = await go(merging);

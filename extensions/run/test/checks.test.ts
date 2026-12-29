@@ -223,13 +223,13 @@ test("still red after a repair and dropped, a prompt check blocks the plan, and 
 test("a prompt check never counts as red in the baseline", () => {
 	const h = toReview();
 	const red = { check: "look", ok: false, timed_out: false, ending: "", log: "" };
-	const run: CheckRun = { stage: "merge", results: [{ ...red, step: "p1-check1" }], prompts: ["look"], compared: [], after: "p1-review1" };
+	const run: CheckRun = { stage: "merge", results: [{ ...red, step: "p1-check1" }], prompts: ["look"], compared: [], changes: 0, after: "p1-review1" };
 	const { failing, undecided } = verdict({ ...h.state, baseline: { results: [red], at: h.now() } }, run);
 	assert.deepEqual([failing, undecided], [["look"], []]);
 });
 
 test("a run is not green while a prompt check has no result", () => {
-	const run: CheckRun = { stage: "merge", results: [], prompts: ["look"], compared: [], after: "p1-review1" };
+	const run: CheckRun = { stage: "merge", results: [], prompts: ["look"], compared: [], changes: 0, after: "p1-review1" };
 	assert.deepEqual(verdict(toReview().state, run), { green: false, failing: [], undecided: [], missing: ["look"] });
 });
 
@@ -352,7 +352,7 @@ test("a check with two unfinished sessions in this run is not due any more, but 
 		name, kind: check ? "check" : "repair", round: null, check, session_id: "", handle: null, started: "", opened: "", ended: null, launch_failures: 0, reopened: 0, ruling: null,
 		report: status ? { step: name, status, summary: "", commits: [], decisions: [], manual_checks: [], notes: "" } : null,
 	});
-	const run: CheckRun = { stage: "end", results: [], prompts: ["look", "call"], compared: [], after: "p1-repair" };
+	const run: CheckRun = { stage: "end", results: [], prompts: ["look", "call"], compared: [], changes: 0, after: "p1-repair" };
 	const before = [step("p1-check1", "look", "failed"), step("p1-check2", "look", "failed"), step("p1-repair", null, "done")];
 	const third = step("p1-check3", "look", "failed");
 	assert.equal(promptDue(run, before), "look");

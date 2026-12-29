@@ -643,7 +643,10 @@ test("run_resolve, run_note and run_rule take the same setup, and run_note no en
 		["run_rule", { ruling: "r", choices: [], setup }],
 		["run_rule", { ruling: "r", choices: [] }],
 	];
-	for (const [name, params] of calls) await f.tools.get(name)!.execute("c", params, undefined, undefined, f.ctx);
+	const said: string[] = [];
+	for (const [name, params] of calls) said.push((await f.tools.get(name)!.execute("c", params, undefined, undefined, f.ctx)).content[0].text);
+	// A note says what its `setup` did: the run has no plan yet.
+	assert.equal(said[1], "Recorded.\nThe setup is changed as you gave it.\nThe baseline runs again with it.");
 	assert.deepEqual(taken, [
 		{ kind: "problem", do: "again", why: "w", setup }, { notes: ["n"], changes: [], choices: [], setup }, { do: "rule", ruling: "r", setup }, { do: "rule", ruling: "r" },
 	]);

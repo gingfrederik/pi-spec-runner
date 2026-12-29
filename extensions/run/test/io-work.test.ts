@@ -239,7 +239,7 @@ test("a plan whose last checks could not be done is not merged", async (t) => {
 	await go(start);
 	commit(plan().worktree!, { "b.txt": "b" });
 	const demo = git(repo, "rev-parse", "demo");
-	const run = { stage: "merge" as const, results: [], prompts: [], compared: [], after: null };
+	const run = { stage: "merge" as const, results: [], prompts: [], compared: [], changes: 0, after: null };
 	at.run.plans[0].check_runs = [{ ...run, not_done: "no room on the disk" }];
 	assert.deepEqual(stale(at.run), [1]); // so they are tried again
 	assert.deepEqual(await go(merge), {
@@ -308,7 +308,7 @@ test("the end of the run is stale when the integration branch got a commit after
 	assert.deepEqual(stale(at.run), []);
 	const checked = await doWork({ do: "verify", plan: "end" }, at);
 	assert.ok(checked.type === "checked");
-	at.run.audits[0].checks = { stage: "end", results: [], prompts: [], compared: [], after: null, commit: checked.commit };
+	at.run.audits[0].checks = { stage: "end", results: [], prompts: [], compared: [], changes: 0, after: null, commit: checked.commit };
 	assert.deepEqual([checked.commit, stale(at.run)], [git(repo, "rev-parse", "demo"), []]);
 	commit(at.run.integration_worktree, { "b.txt": "b" });
 	assert.deepEqual(stale(at.run), ["end"]);

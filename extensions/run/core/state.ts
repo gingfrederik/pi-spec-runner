@@ -132,6 +132,7 @@ export type CheckRun = {
 	prompts: string[]; // the prompt checks this run needs, by name
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
 	after: string | null; // the last step of its plan, round or delivery when the checks ran
+	changes: number; // how many changes the setup had when the checks were begun: what a later one brought is not in them
 	commit?: string; // what was checked, and nothing else may be merged
 	not_done?: string; // why the checks could not be done at all; of a plan every result is red then, and at the end there may be none
 };
@@ -212,8 +213,12 @@ export type Problem = {
 	resolution: Resolution | null; // null: open
 	reopens?: string; // the id of the problem that ended in `halt` or `drop`, and that a ruling opened again as this one
 };
-/** problem: whose answer brought it; null: the owner's word. */
-export type SetupChange = { at: Time; problem: string | null; why: string; patch: SetupPatch };
+/**
+ * problem: whose answer brought it; null: the owner's word. patch: only what differs from the setup before. was: the checks
+ * that it replaced, as they were. ended: the open problem of the baseline that the owner's change ended, because the baseline
+ * runs again with it.
+ */
+export type SetupChange = { at: Time; problem: string | null; why: string; patch: SetupPatch; was: Check[]; ended?: string };
 export type Halt = {
 	why: "stop_point" | "setup" | "split" | "problem";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it
@@ -258,7 +263,8 @@ export type RunState = RunInfo & {
 	audits: Audit[];
 	deliveries: Delivery[]; // the last one counts
 	gap_plans_left: number; // since the start, or since the owner's last ruling or feedback
-	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
+	// intended and not finished; a running step stays here until its report. changes: of a `verify`, see `CheckRun`
+	doing: { work: Work; since: Time; changes?: number }[];
 	decision: OpenDecision | null; // the one the model was asked for
 	questions: Question[];
 	choices: Choice[]; // made for the owner

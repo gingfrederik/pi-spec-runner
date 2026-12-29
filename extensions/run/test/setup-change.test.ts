@@ -2,12 +2,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { orderProblems } from "../core/after.ts";
+import { outdatedIn } from "../core/checks.ts";
 import { ownResults } from "../core/outcome.ts";
-import type { Answer, Decision, SetupPatch } from "../core/protocol.ts";
+import { allowed, tries } from "../core/problems.ts";
+import type { Answer, Decision, SetupPatch, Work } from "../core/protocol.ts";
 import { changeSetup, isEmptyPatch } from "../core/setup.ts";
 import { draft, finishAll, Host } from "./host.ts";
 
 const check = (name: string, command = name) => ({ name, source: "AGENTS.md", command });
+/** The same as the setup keeps it. */
+const whole = (name: string, command = name) => ({ name, source: "AGENTS.md", at: ["plan"], paths: [], command, fresh: false, timeout_min: 60 });
+const note = (h: Host, setup: SetupPatch) => h.send({ type: "noted", notes: ["The owner said so."], changes: [], choices: [], setup });
 const failed = { status: "failed", summary: "no token" } as const;
 
 /** Every problem waits for `resolve`. */
@@ -35,8 +40,9 @@ test("before the first plan a change discards the baseline, and it runs again", 
 	assert.equal(h.resolve("again", { setup })[0], "baseline");
 	const { at, ...resolution } = h.state.problems[0].resolution!;
 	assert.deepEqual(resolution, { do: "again", why: "w" });
-	assert.deepEqual(h.state.setup_changes, [{ at, problem: "P1", why: "w", patch: setup }]);
-	assert.deepEqual(h.state.setup!.checks, [{ ...check("test", "npm test"), at: ["plan"], paths: [], fresh: false, timeout_min: 60 }]);
+	assert.deepEqual(h.state.setup_changes, [{ at, problem: "P1", why: "w", patch: setup, was: [whole("test")] }]);
+	assert.deepEqual(h.state.setup!.checks, [whole("test", "npm test")]);
+	assert.equal(tries(h.state, h.state.problems[0]), 1); // the orchestrator's own answer
 });
 
 test("after the baseline a changed check has no baseline result, and an unchanged one keeps it", () => {
@@ -121,6 +127,38 @@ test("an empty patch changes and records nothing", () => {
 	for (const nothing of [{}, { env: {} }, { env: {}, checks: [] }]) h.resolve("again", { setup: nothing });
 	assert.deepEqual([h.state.setup, h.state.setup_changes], [setup, []]);
 	assert.ok(!isEmptyPatch({ pi_flags: [] }) && !isEmptyPatch({ install_command: null }) && !isEmptyPatch({ max_lanes: null }));
+});
+
+test("a patch that gives what the setup has changes and records nothing, and the baseline stays", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const { answer } = h;
+	h.answer = (d) => (d.kind === "split" ? "wait" : answer(d));
+	h.go();
+	const { setup, baseline } = h.state;
+	note(h, { install_command: "npm ci", env: { ABSENT: null }, checks: [check("test")], max_lanes: 1, pi_flags: [] });
+	assert.deepEqual([h.state.setup, h.state.baseline, h.state.setup_changes, h.state.notes], [setup, baseline, [], ["The owner said so."]]);
+	assert.deepEqual(h.state.decision?.decision, { kind: "split" });
+	assert.deepEqual(h.next(), []); // no baseline, and the split is not asked a second time
+
+	// Without a cap `max_lanes` is null, or left out.
+	const open = new Host({ lanes: null, plans: [draft("a", { paths: ["a"] })] });
+	open.go();
+	note(open, { max_lanes: null });
+	assert.deepEqual(open.state.setup_changes, []);
+});
+
+test("of a patch only what differs from the setup is applied and recorded", () => {
+	const h = held({ plans: [draft("a")], checks: ["test", "lint"], baselineRed: ["test", "lint"] });
+	h.resolve("accept");
+	const longer = { ...check("test"), timeout_min: 90 };
+	note(h, { install_command: "npm ci", env: { A: "1", ABSENT: null }, checks: [longer, check("lint"), check("types")], pi_flags: [] });
+	const [{ at: _, ...change }] = h.state.setup_changes;
+	assert.deepEqual(change, {
+		problem: null, why: "The owner said so.", patch: { env: { A: "1" }, checks: [longer, check("types")] }, was: [whole("test")],
+	});
+	assert.deepEqual(h.state.baseline!.results.map((r) => r.check), ["lint"]);
+	note(h, { env: { A: "1" }, checks: [longer] });
+	assert.equal(h.state.setup_changes.length, 1);
 });
 
 /** Plan 1 is at its merge, which failed. Its check `test` is red as in the baseline, and that was compared. */
@@ -303,7 +341,7 @@ test("a note before the first plan discards the baseline, and the split is asked
 	h.send({ type: "noted", notes: ["Use npm.", "Set MODE."], changes: [], choices: [], setup });
 	const at = h.now();
 	assert.deepEqual([h.state.baseline, h.state.decision, h.state.notes], [null, null, ["Use npm.", "Set MODE."]]);
-	assert.deepEqual(h.state.setup_changes, [{ at, problem: null, why: "Use npm. Set MODE.", patch: setup }]);
+	assert.deepEqual(h.state.setup_changes, [{ at, problem: null, why: "Use npm. Set MODE.", patch: setup, was: [whole("test")] }]);
 	h.answer = answer;
 	assert.deepEqual(h.go().slice(0, 2), ["baseline", "ask split"]);
 	assert.deepEqual([h.state.baseline!.results.map((r) => r.command), h.state.setup!.env], [["npm test"], { MODE: "ci" }]);
@@ -321,7 +359,7 @@ test("a ruling with a change of the setup: the problem is open again, and done a
 	assert.deepEqual(h.rule("Use npm.", setup), ["ask problem"]);
 	assert.deepEqual(h.state.problems.map((p) => [p.id, p.resolution?.do, p.reopens]), [["P1", "halt", undefined], ["P2", undefined, "P1"]]);
 	const [{ at: _, ...change }] = h.state.setup_changes;
-	assert.deepEqual([h.state.setup_changes.length, change], [1, { problem: null, why: "Use npm.", patch: setup }]);
+	assert.deepEqual([h.state.setup_changes.length, change], [1, { problem: null, why: "Use npm.", patch: setup, was: [whole("test")] }]);
 	assert.deepEqual(h.resolve("again").slice(0, 2), ["verify p1 merge", "merge p1"]);
 	assert.deepEqual(h.plan(1).check_runs.at(-1)!.results.map((r) => r.command), ["npm test"]);
 });
@@ -457,4 +495,174 @@ test("a change of an end check during the merge into the main branch opens no ro
 	assert.deepEqual(h.integrate(), ["sync_main", "verify main", "merge_main", "write_report"]);
 	assert.deepEqual([h.state.audits[0].closed, h.state.opening], [true, opening]);
 	assert.ok(h.state.deliveries[0].checks!.results.some((r) => r.command === "npm run load"));
+});
+
+// A check that the setup gets or changes after the checks of a plan, of the end or of a merge have run
+
+test("a check that a note adds while the session of a plan's prompt check runs is run before the merge", () => {
+	const h = atLook();
+	note(h, { checks: [check("lint")] });
+	h.opts.checks = ["test", "lint"];
+	assert.deepEqual(outdatedIn(h.state, h.plan(1).check_runs.at(-1)!), ["lint"]);
+	assert.deepEqual(h.report("p1-check1"), ["verify p1 merge", "p1-check2"]);
+	assert.deepEqual(h.plan(1).check_runs.at(-1)!.results.map((r) => r.check), ["test", "lint"]);
+	assert.deepEqual(h.report("p1-check2").slice(0, 1), ["merge p1"]);
+});
+
+test("a prompt check that the setup gets, or whose prompt changes, gets a session before the merge", () => {
+	const changed = atLook();
+	note(changed, { checks: [{ name: "look", source: "AGENTS.md", prompt: "/skill:look closely" }] });
+	assert.deepEqual(changed.report("p1-check1"), ["verify p1 merge", "p1-check2"]);
+	assert.deepEqual(changed.report("p1-check2").slice(0, 1), ["merge p1"]);
+
+	const added = mergeFailed();
+	added.opts.prompts = ["look"];
+	assert.deepEqual(added.resolve("again", { setup: { checks: [{ name: "look", source: "AGENTS.md", prompt: "/skill:look" }] } }), [
+		"verify p1 merge", "p1-check1",
+	]);
+});
+
+test("a check that `at` or its paths bring to a plan runs before the merge, and one that only gets another limit does not", () => {
+	/** `load` is for the end, and `docs` was left out for its paths. */
+	const failed = () => {
+		const h = held({ plans: [draft("a")], endChecks: ["load"] });
+		note(h, { checks: [{ ...check("docs"), paths: ["docs/"] }] });
+		h.report("p1-plan");
+		h.report("p1-execute");
+		h.mergeFails[1] = "conflict";
+		assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "merge p1", "ask problem"]);
+		h.mergeFails = {};
+		return h;
+	};
+	const again = (setup: SetupPatch, checks = ["test"]) => {
+		const h = failed();
+		h.opts.checks = checks;
+		return h.resolve("again", { setup }).slice(0, 2).join(", ");
+	};
+	const merged = "merge p1, audit1";
+	assert.equal(again({ checks: [{ ...check("load"), at: ["plan", "end"] }] }, ["test", "load"]), "verify p1 merge, merge p1");
+	assert.equal(again({ checks: [check("docs")] }, ["test", "docs"]), "verify p1 merge, merge p1");
+	// The host decides about the paths: here they still leave it out.
+	assert.equal(again({ checks: [{ ...check("docs"), paths: ["docs/", "README.md"] }] }), "verify p1 merge, merge p1");
+	assert.equal(again({ checks: [{ ...check("docs", "make docs"), paths: ["docs/"] }] }), "verify p1 merge, merge p1");
+
+	assert.equal(again({ checks: [{ ...check("load"), at: ["end"], timeout_min: 90 }] }), merged);
+	assert.equal(again({ checks: [{ ...check("docs"), paths: ["docs/"], fresh: true }] }), merged);
+	assert.equal(again({ checks: [{ ...check("smoke"), at: ["end"] }] }), merged); // not for a plan
+	assert.equal(again({ env: { A: "1" }, max_lanes: null }), merged);
+});
+
+test("a check that the setup got while the checks ran, and that they ran already, does not make them run again", () => {
+	const h = held({ plans: [draft("a")] });
+	h.report("p1-plan");
+	h.report("p1-execute");
+	const work = h.work.bind(h);
+	h.work = (w) => {
+		// The host reads the setup when it does the work.
+		if (w.do === "verify" && !h.state.setup_changes.length) {
+			note(h, { checks: [check("lint")] });
+			h.opts.checks = ["test", "lint"];
+		}
+		work(w);
+	};
+	assert.deepEqual(h.report("p1-review1").slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.plan(1).check_runs.at(-1)!.results.map((r) => r.check), ["test", "lint"]);
+});
+
+test("an end check that the setup gets after the last round has closed runs before the run is finished, also the first one", () => {
+	const first = new Host({ plans: [draft("a")] });
+	const { answer } = first;
+	first.answer = (d) => (d.kind === "finish" ? "wait" : answer(d));
+	first.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) first.report(step);
+	assert.deepEqual(first.report("audit1"), ["ask finish"]);
+	note(first, { checks: [check("lint")] }); // for the plans, and they have merged
+	assert.deepEqual([first.state.audits[0].closed, first.state.decision?.decision.kind], [true, "finish"]);
+	note(first, npmLoad);
+	first.opts.endChecks = ["load"];
+	assert.equal(first.state.decision, null);
+	assert.deepEqual(first.go(), ["verify end", "ask finish"]);
+	assert.deepEqual(loadedWith(first), [["npm run load"]]);
+
+	const { h } = atFinish();
+	note(h, { checks: [{ ...check("smoke"), at: ["end"] }] });
+	h.opts.endChecks = ["load", "smoke"];
+	assert.deepEqual(h.go(), ["verify end", "ask finish"]);
+	assert.deepEqual(h.state.audits[0].checks!.results.map((r) => r.check), ["load", "smoke"]);
+});
+
+test("a check that the setup gets after the checks before the merge into the main branch runs before that merge", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	const work = h.work.bind(h);
+	h.work = (w) => {
+		work(w);
+		if (w.do === "verify" && w.plan === "main" && !h.state.setup_changes.length) {
+			note(h, { checks: [{ ...check("load"), at: ["end"] }] });
+			h.opts.endChecks = ["load"];
+		}
+	};
+	assert.deepEqual(h.integrate().slice(0, 4), ["sync_main", "verify main", "verify main", "merge_main"]);
+	assert.deepEqual(h.state.deliveries[0].checks!.results.map((r) => r.check), ["test", "load"]);
+});
+
+// A change by the owner's word while a problem of the baseline is open
+
+test("a note that changes the setup ends the open problem of the baseline: the baseline runs again, and that is no try", () => {
+	const h = held({ plans: [draft("a")], baselineRed: ["test"] });
+	assert.deepEqual(allowed(h.state, h.state.problems[0]), ["again", "accept", "halt"]);
+	note(h, { env: { A: "1" } });
+	const [{ resolution }] = h.state.problems;
+	assert.deepEqual([resolution?.do, resolution?.why], ["again", "The setup changed, and the baseline runs again with it: The owner said so."]);
+	assert.deepEqual([h.state.baseline, h.state.decision, h.state.setup_changes[0].ended], [null, null, "P1"]);
+	assert.deepEqual(h.state.choices, []); // nobody chose for the owner
+	assert.deepEqual(h.go(), ["baseline", "ask problem"]);
+	const [, again] = h.state.problems;
+	assert.deepEqual([tries(h.state, again), allowed(h.state, again)], [0, ["again", "accept", "halt"]]);
+
+	// A patch that changes nothing leaves the problem, and what it takes.
+	note(h, { env: { A: "1" } });
+	assert.deepEqual([again.id, h.state.decision?.decision], ["P2", { kind: "problem", id: "P2" }]);
+	assert.ok(h.state.baseline);
+});
+
+test("with the tries spent, a note that changes the setup still runs the baseline again", () => {
+	const h = held({ plans: [draft("a")], baselineRed: ["test"] });
+	h.opts.baselineRed = [];
+	h.baselineFails = ["install failed", "install failed", "install failed"];
+	for (const _ of [1, 2, 3]) h.resolve("again");
+	assert.deepEqual(allowed(h.state, h.state.problems.at(-1)!), ["halt"]);
+	note(h, { install_command: "pnpm i" });
+	assert.deepEqual(h.go().slice(0, 2), ["baseline", "ask split"]);
+	assert.deepEqual(h.state.problems.map((p) => p.resolution?.do), ["again", "again", "again", "again"]);
+	assert.equal(tries(h.state, h.state.problems[0]), 3);
+});
+
+test("a ruling that changes the setup after the baseline halted the run: the baseline runs again, and nobody is asked about the old one", () => {
+	const h = held({ plans: [draft("a")], baselineRed: ["test"] });
+	h.resolve("halt");
+	assert.ok(h.state.ended);
+	h.opts.baselineRed = [];
+	assert.deepEqual(h.rule("Use npm.", { checks: [check("test", "npm test")] }).slice(0, 2), ["baseline", "ask split"]);
+	assert.deepEqual(h.state.problems.map((p) => [p.id, p.resolution?.do, p.reopens]), [["P1", "halt", undefined], ["P2", "again", "P1"]]);
+	assert.equal(h.state.setup_changes[0].ended, "P2");
+
+	// Without a change the problem is asked again, as after any ruling.
+	const asked = held({ plans: [draft("a")], baselineRed: ["test"] });
+	asked.resolve("halt");
+	assert.deepEqual(asked.rule("Go on.", { checks: [check("test")] }), ["ask problem"]);
+});
+
+test("a check's session that is not opened because its check became a command is no failed launch", () => {
+	const h = atLook();
+	h.send({ type: "launch_failed", step: "p1-check1", reason: "no window" });
+	const [again] = h.decide();
+	assert.deepEqual(again, { do: "launch", step: "p1-check1", kind: "check", plan: 1, round: 1, check: "look" });
+	h.send({ type: "intended", work: again as Work, session_id: "s-p1-check1" });
+	note(h, lookIsACommand);
+	h.send({ type: "launch_failed", step: "p1-check1", reason: "the check look is a command now" });
+	const [step] = h.plan(1).steps.slice(-1);
+	assert.deepEqual([step.launch_failures, step.report, h.state.problems, h.running()], [1, null, [], []]);
+	Object.assign(h.opts, { checks: ["test", "look"], prompts: [] });
+	assert.deepEqual(h.go().slice(0, 2), ["verify p1 merge", "merge p1"]);
 });

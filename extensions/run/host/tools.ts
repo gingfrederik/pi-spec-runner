@@ -11,7 +11,7 @@ import { holds, type Owner, takeLease } from "../io/lease.ts";
 import { currentMux, multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
 import { textResult } from "../step/tools.ts";
-import { orchestratorText, orderedText, statusText } from "./ask.ts";
+import { notedText, orchestratorText, orderedText, statusText } from "./ask.ts";
 import { RunHost } from "./host.ts";
 import { startRun } from "./start.ts";
 
@@ -372,13 +372,14 @@ const setupPatch = Type.Optional(
 			checks: Type.Optional(
 				Type.Array(check, {
 					description:
-						"Only the checks that change, each with all its fields: one that is named replaces the check of its name, or is added. None is removed.",
+						"Only the checks that change, each with all its fields: one that is named replaces the check of its name, or is added, and a " +
+						"field that is left out gets its default, not what the check has. `run_status` shows the checks as they are. None is removed.",
 				}),
 			),
 			max_lanes: Type.Optional(
 				Type.Union([Type.Number(), Type.Null()], { description: "The cap on concurrent plans (positive integer), null for none. Plans that run keep their lanes." }),
 			),
-			pi_flags: Type.Optional(list("Replaces the flags for the `pi` of every step. [] for none.")),
+			pi_flags: Type.Optional(list("Replaces the flags for the `pi` of every step. [] for none; leave it out when they stay.")),
 		},
 		{
 			description:
@@ -596,8 +597,10 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 		}),
 		...ALL,
 		async execute(_id, note) {
-			failOn(currentHost().note(note));
-			return textResult("Recorded.");
+			const host = currentHost();
+			const before = host.state;
+			failOn(host.note(note));
+			return textResult(notedText(before, note.setup));
 		},
 	});
 	pi.registerTool({

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { answerProblems } from "../core/answers.ts";
-import type { Decision, SetupPatch } from "../core/protocol.ts";
+import type { CheckDraft, Decision, SetupPatch } from "../core/protocol.ts";
 import { isEnglish, LABELS, choicesText, reportText } from "../core/report.ts";
 import type { RunState, StepReport } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
@@ -880,12 +880,14 @@ test("the report lists each change of the setup with its reason, and no value of
 	const h = new Host({ plans: [draft("a")] });
 	h.holdProblems();
 	h.go();
+	h.send({ type: "noted", notes: ["OLD is set."], changes: [], choices: [], setup: { env: { OLD: "1" } } });
 	h.report("p1-plan", { status: "failed", summary: "no token" });
 	const check = { name: "test", source: "AGENTS.md", command: "npm run test" };
 	h.resolve("again", { why: "the token\nwas missing", setup: { checks: [check], env: { TOKEN: "s3cret", OLD: null } } });
 	h.send({ type: "noted", notes: ["Use two lanes."], changes: [], choices: [], setup: { install_command: null, max_lanes: 2 } });
 	const text = report(h);
 	assert.deepEqual(section(text, "Setup changes").trim().split("\n").slice(2), [
+		"- 2026-01-01 00:00 UTC: `env`: `OLD` — Reason: OLD is set.",
 		"- 2026-01-01 00:00 UTC, P1: Check `test`: `npm run test`; `env`: `TOKEN`, `OLD` — Reason: the token was missing",
 		"- 2026-01-01 00:00 UTC: `install_command`: none; `max_lanes`: 2 — Reason: Use two lanes.",
 	]);
@@ -894,7 +896,7 @@ test("the report lists each change of the setup with its reason, and no value of
 	assert.doesNotMatch(text, /s3cret/);
 });
 
-test("a change of the setup names each field it gives, and only those", () => {
+test("a change of the setup names each field it changes, and only those", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
 	const look = { name: "look", source: "AGENTS.md", prompt: "/skill:look" };
@@ -903,9 +905,29 @@ test("a change of the setup names each field it gives, and only those", () => {
 		return section(report(h), "Setup changes").trim().split("\n").at(-1);
 	};
 	const line = (parts: string) => `- 2026-01-01 00:00 UTC: ${parts} — Reason: n`;
-	assert.equal(changed({ install_command: "npm ci", checks: [look], env: {}, max_lanes: null, pi_flags: ["-a", "-b"] }),
-		line("`install_command`: `npm ci`; Check `look`: `/skill:look`; `max_lanes`: none; `pi_flags`: `-a -b`"));
-	assert.equal(changed({ checks: [], pi_flags: [] }), line("`pi_flags`: none"));
+	assert.equal(changed({ install_command: "pnpm i", checks: [look], env: {}, max_lanes: null, pi_flags: ["-a", "-b"] }),
+		line("`install_command`: `pnpm i`; Check `look`: `/skill:look`; `max_lanes`: none; `pi_flags`: `-a -b`"));
+	// What the setup has already is no change.
+	assert.equal(changed({ install_command: "pnpm i", checks: [look], max_lanes: null, pi_flags: [] }), line("`pi_flags`: none"));
+});
+
+test("a changed check is listed with what changed in it, an added one with what is not the default, and one that was sent as it is not at all", () => {
+	const h = new Host({ plans: [draft("a")], checks: ["test", "lint"] });
+	h.go();
+	const check = (name: string, x: Partial<CheckDraft> = {}) => ({ name, source: "AGENTS.md", command: name, ...x });
+	const changed = (checks: CheckDraft[]) => {
+		h.send({ type: "noted", notes: ["n"], changes: [], choices: [], setup: { checks } });
+		return section(report(h), "Setup changes").trim().split("\n").at(-1);
+	};
+	const line = (parts: string) => `- 2026-01-01 00:00 UTC: ${parts} — Reason: n`;
+	assert.equal(changed([check("test", { timeout_min: 240 }), check("lint")]), line("Check `test`: `timeout_min` 60 → 240"));
+	assert.equal(changed([check("test", { command: "npm test", timeout_min: 240, paths: ["api/", "web/"], fresh: true })]),
+		line("Check `test`: `npm test`, `paths` none → `api/ web/`, `fresh` false → true"));
+	assert.equal(changed([check("lint", { at: ["end"], source: "README.md" }), check("load", { at: ["plan", "end"], paths: ["api/"], timeout_min: 90 })]),
+		line("Check `lint`: `source` `AGENTS.md` → `README.md`, `at` `plan` → `end`; Check `load`: `load`, `at` `plan end`, `paths` `api/`, `timeout_min` 90"));
+	// A command that becomes a prompt has no limit any more, and a prompt that becomes a command gets the defaults.
+	assert.equal(changed([{ name: "test", source: "AGENTS.md", prompt: "/skill:test" }]), line("Check `test`: `/skill:test`, `paths` `api/ web/` → none"));
+	assert.equal(changed([check("test", { command: "/skill:test", timeout_min: 90 })]), line("Check `test`: `/skill:test`, `timeout_min` 90"));
 });
 
 test("a run whose setup did not change has no such section", () => {

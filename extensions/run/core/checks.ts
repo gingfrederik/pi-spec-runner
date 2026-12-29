@@ -18,6 +18,16 @@ export function promptsAt({ checks }: Setup, at: "plan" | "end", every = false):
 	return checks.filter(isPrompt).filter((c) => every || c.at.includes(at));
 }
 
+/**
+ * The checks that a run of this stage is for, before their paths are looked at. At the start of a plan no prompt check: it has
+ * no step yet that a session could follow. Before the merge into the target branch every command. every: of the end, see `Audit`.
+ */
+export function askedAt(setup: Setup, stage: CheckRun["stage"], every = false): { commands: CommandCheck[]; prompts: PromptCheck[] } {
+	if (stage === "main") return { commands: allCommands(setup), prompts: promptsAt(setup, "plan") };
+	if (stage === "end") return { commands: commandsAt(setup, "end", every), prompts: promptsAt(setup, "end", every) };
+	return { commands: commandsAt(setup, "plan"), prompts: stage === "start" ? [] : promptsAt(setup, "plan") };
+}
+
 export function newCheck({ name, source, command, prompt, at = ["plan"], paths = [], fresh = false, timeout_min = 60 }: CheckDraft): Check {
 	const asked = { name, source, at, paths };
 	// Pi and the baseline look for a skill at the very start of a prompt.
@@ -33,8 +43,8 @@ const MAX_RUNS = 3;
 
 /**
  * Whether the checks run again for a commit that came since. A command that commits brings one each time: then the merge is
- * refused. Runs up to the last red one that was done `again` are no tries, nor is a run of checks that the setup has replaced
- * since.
+ * refused. Runs up to the last red one that was done `again` are no tries, nor is a run of checks that the setup has got or
+ * changed since.
  */
 export function mayCheckAgain(state: RunState, plan: Plan): boolean {
 	const last = lastRun(plan)!;
@@ -42,7 +52,7 @@ export function mayCheckAgain(state: RunState, plan: Plan): boolean {
 	// The last one is left out: nobody answered it with `again` yet. A prompt check that is red in it would bring new tries each
 	// time, and with a command that commits each time the plan's other prompt checks would never get their turn.
 	const red = same.slice(0, -1).findLastIndex((run) => verdict(state, run).failing.length > 0);
-	return same.slice(red + 1).filter((run) => !replacedIn(state, run).length).length < MAX_RUNS;
+	return same.slice(red + 1).filter((run) => !outdatedIn(state, run).length).length < MAX_RUNS;
 }
 
 /** The last one. */
@@ -52,15 +62,48 @@ export function runAt(s: RunState, at: At): CheckRun | null {
 }
 
 /**
- * The checks of this run, by name, that the setup has as another command now: this run says nothing about these, as if they had
- * not run. While there is one, the checks run again before anything follows from the run. A result without a command counts.
+ * The checks, by name, that this run says nothing about, or no longer, as if they had not run. While there is one, the checks
+ * run again before anything follows from the run.
+ * - A command that the setup has replaced by another one or by a prompt, and a prompt that is a command now. A result without
+ *   a command counts.
+ * - A check that the setup got after the checks were begun, or whose command, prompt, `at` or paths it changed since, unless
+ *   the run has what the check asks for now: a result of its command, or, while its prompt is the same, its session among
+ *   those that are due. Such a command can be left out for its paths again: only the host can tell, when the checks run.
+ * A check that only got another limit, `fresh` or source is none: what ran is what the setup has.
  */
-export function replacedIn({ setup }: RunState, run: CheckRun): string[] {
-	const commandOf = (name: string) => setup && allCommands(setup).find((c) => c.name === name)?.command;
-	return [
+export function outdatedIn(state: RunState, run: CheckRun): string[] {
+	const { setup, audits } = state;
+	if (!setup) return [];
+	const commandOf = (name: string) => allCommands(setup).find((c) => c.name === name)?.command;
+	const since = changedSince(state, run);
+	const { commands, prompts } = askedAt(setup, run.stage, audits.find((a) => a.checks === run)?.every_check);
+	const ran = ({ name, command }: CommandCheck) => run.results.some((r) => r.check === name && r.command === command);
+	return [...new Set([
 		...run.results.filter((r) => r.command !== undefined && r.command !== commandOf(r.check)).map((r) => r.check),
 		...run.prompts.filter((name) => commandOf(name) !== undefined), // it was a prompt then
-	];
+		...commands.filter((c) => since.has(c.name) && !ran(c)).map((c) => c.name),
+		...prompts.filter(({ name }) => since.get(name) === "text" || (since.has(name) && !run.prompts.includes(name))).map((c) => c.name),
+	])];
+}
+
+/** What a check is: its command or its prompt. */
+const textOf = (check: Check) => (isPrompt(check) ? { prompt: check.prompt } : { command: check.command });
+const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * The checks that the setup got or changed after the checks of this run were begun, by name. "text": it is new, or has another
+ * command or prompt. "place": only its `at` or its paths changed. One whose limit, `fresh` or source changed is not among them.
+ */
+function changedSince({ setup_changes }: RunState, run: CheckRun): Map<string, "text" | "place"> {
+	const changed = new Map<string, "text" | "place">();
+	for (const { patch, was } of setup_changes.slice(run.changes)) {
+		for (const check of (patch.checks ?? []).map(newCheck)) {
+			const before = was.find((c) => c.name === check.name);
+			if (!before || !equal(textOf(before), textOf(check))) changed.set(check.name, "text");
+			else if (!equal([before.at, before.paths], [check.at, check.paths]) && !changed.has(check.name)) changed.set(check.name, "place");
+		}
+	}
+	return changed;
 }
 
 const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
@@ -79,17 +122,17 @@ export function promptDue(run: CheckRun, steps: Step[]): string | null {
  * `failing`: red, and green or unknown in the baseline, or red there for another reason. All that is red when the
  * checks could not be done: nothing is known then, and no log of a check is there to compare.
  * `undecided`: red here and in the baseline, and nobody compared the two yet. A comparison that was made stands for its run,
- * also when the check was changed since and has no result in the baseline any more. None while a check was replaced: it is
+ * also when the check was changed since and has no result in the baseline any more. None while a check is outdated: it is
  * compared when the checks have run again.
- * `missing`: a prompt check without a result, and a check that was replaced since.
+ * `missing`: a prompt check without a result, and a check that is outdated (`outdatedIn`).
  */
 export function verdict(state: RunState, run: CheckRun): { green: boolean; failing: string[]; undecided: string[]; missing: string[] } {
-	const replaced = replacedIn(state, run);
-	const red = run.results.filter((r) => !r.ok && !replaced.includes(r.check));
+	const outdated = outdatedIn(state, run);
+	const red = run.results.filter((r) => !r.ok && !outdated.includes(r.check));
 	const named = (as: "failing" | "undecided") => red.filter((r) => judged(state, run, r) === as).map((r) => r.check);
 	const failing = named("failing");
-	const undecided = replaced.length ? [] : named("undecided");
-	const missing = [...replaced, ...run.prompts.filter((name) => !hasResult(run, name) && !replaced.includes(name))];
+	const undecided = outdated.length ? [] : named("undecided");
+	const missing = [...outdated, ...run.prompts.filter((name) => !hasResult(run, name) && !outdated.includes(name))];
 	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
 }
 
@@ -101,7 +144,7 @@ function judged({ baseline }: RunState, run: CheckRun, { check, step }: CheckRes
 	return !step && baseline?.results.some((r) => r.check === check && !r.ok) ? "undecided" : "failing";
 }
 
-/** The failing results of this run, also of a check that was replaced since: for a text about what went wrong then. */
+/** The failing results of this run, also of a check that is outdated by now: for a text about what went wrong then. */
 export function failingThen(state: RunState, run: CheckRun): CheckResult[] {
 	return run.results.filter((r) => !r.ok && judged(state, run, r) === "failing");
 }
@@ -116,11 +159,11 @@ export function redLines(setup: Setup, results: CheckResult[]): string[] {
 }
 
 /**
- * What is red. [] too while it is too early to say: the checks run again because one was replaced, something is left to
+ * What is red. [] too while it is too early to say: the checks run again because one is outdated, something is left to
  * compare, or only prompt checks are red and others are left. Those run first, so that the reason names all that is red.
  */
 export function redNow(state: RunState, run: CheckRun, steps: Step[]): string[] {
-	if (replacedIn(state, run).length) return [];
+	if (outdatedIn(state, run).length) return [];
 	const { failing, undecided } = verdict(state, run);
 	const command = run.results.some((r) => !r.step && failing.includes(r.check));
 	return !undecided.length && (command || promptDue(run, steps) === null) ? failing : [];

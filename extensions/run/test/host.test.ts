@@ -553,7 +553,7 @@ function mergingMain(t: T, retry_ms: number) {
 	const s = setUp(t, {
 		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
 		resumed: [{ ended: at, at, by: "merge", text: "" }],
-		deliveries: [{ d: 1, moved: false, conflict: null, steps: [], checks: { stage: "main", results: [], prompts: [], compared: [], after: null }, result: null }],
+		deliveries: [{ d: 1, moved: false, conflict: null, steps: [], checks: { stage: "main", results: [], prompts: [], compared: [], changes: 0, after: null }, result: null }],
 		doing: [{ work: { do: "merge_main" }, since: at }],
 	}, { retry_ms });
 	const head = commit(s.run.integration_worktree, { "a.txt": "run" });

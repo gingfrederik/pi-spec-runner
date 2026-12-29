@@ -609,6 +609,7 @@ export class RunHost {
 		const files = this.dir.step(name);
 		const recorded = fs.statSync(files.process, { throwIfNoEntry: false })?.mtimeMs ?? null;
 		// The setup changed after this step was decided: there is no prompt for it, and the checks run again in its place.
+		// `apply` counts no failed launch for it.
 		const command_now = work.check !== undefined && allCommands(this.state.setup!).some((c) => c.name === work.check);
 		// The window of an earlier opening, or one that nobody needs any more.
 		if (command_now || (recorded !== null && recorded < Date.parse(opened))) await closeStep(files, mux);

@@ -1,7 +1,7 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
 import { setupPatchProblems } from "./answers.ts";
-import { mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
+import { allCommands, mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
 import { isDue, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
@@ -64,11 +64,12 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 
 		case "checked": {
-			const work = s.doing.map((d) => d.work).find((w) => w.do === "verify" && w.plan === e.plan);
-			if (!work || !finished(s, workKey(work))) return false;
+			const begun = s.doing.find(({ work }) => work.do === "verify" && work.plan === e.plan);
+			if (!begun || !finished(s, workKey(begun.work))) return false;
+			const { work, changes = 0 } = begun;
 			const { results, prompts } = e;
 			const checked = (stage: CheckRun["stage"], steps: Step[]): CheckRun => ({
-				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null,
+				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null, changes,
 				...(e.commit !== undefined && { commit: e.commit }), ...(e.not_done !== undefined && { not_done: e.not_done }),
 			});
 			if ("stage" in work) {
@@ -98,6 +99,8 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "launch_failed": {
 			const step = stepOf(s, e.step)?.step;
 			if (!step || !finished(s, e.step)) return false;
+			// Nobody needs the session of a check that is a command now: the checks run again in its place, and that is no failure.
+			if (step.kind === "check" && allCommands(s.setup!).some((c) => c.name === step.check)) return true;
 			step.launch_failures++;
 			if (didNotOpen(step))
 				takeReport(s, e.step, {
@@ -264,7 +267,8 @@ function finished(s: RunState, key: string): boolean {
 
 function intend(s: RunState, work: Work, session_id: string | null, at: Time): boolean {
 	if (isDoing(s, workKey(work))) return false;
-	s.doing.push({ work, since: at });
+	// The host reads the setup when it does the work, so what a change brings before that can be in the checks: `outdatedIn` looks at what ran.
+	s.doing.push({ work, since: at, ...(work.do === "verify" && { changes: s.setup_changes.length }) });
 	if (work.do === "start_plan") Object.assign(planOf(s, work.plan), { status: "running", lane: work.lane });
 	if (work.do === "launch") openStep(s, work, session_id ?? "", at);
 	if (isTail(work) && "plan" in work && typeof work.plan === "number") s.integrating = work.plan;

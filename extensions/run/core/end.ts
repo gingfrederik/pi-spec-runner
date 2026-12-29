@@ -2,7 +2,7 @@
  * The round at the end of a run: the audit, then the checks that the repo wants at the end, then one
  * gap plan for what both found. One after the other, because they share the integration worktree.
  */
-import { commandsAt, promptDue, promptsAt, replacedIn, verdict } from "./checks.ts";
+import { askedAt, outdatedIn, promptDue, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
 import { auditsDone, tipCounts } from "./outcome.ts";
 import { addPlan, nextName, openAuditStop } from "./plans.ts";
@@ -39,9 +39,20 @@ export function closeRound(s: RunState): void {
 	round.gap_plan = addPlan(s, "gap", { slug: `gaps-${round.g}`, scope: gapScope(round, red), paths: [] });
 }
 
-/** The setup has another command for one of its checks since the round was closed, and only the report was left to do. */
-function checksAgain(s: RunState, { closed, checks }: Audit): boolean {
-	return closed && checks !== null && auditsDone(s) && tipCounts(s) && replacedIn(s, checks).length > 0;
+/**
+ * The setup got or changed one of its checks since the round was closed (`outdatedIn`), or got the first check for the end, and
+ * only the report was left to do.
+ */
+function checksAgain(s: RunState, round: Audit): boolean {
+	const { closed, checks } = round;
+	if (!closed || !auditsDone(s) || !tipCounts(s)) return false;
+	return checks ? outdatedIn(s, checks).length > 0 : asksForChecks(s, round);
+}
+
+/** The setup has a check that this round has to run. */
+function asksForChecks({ setup }: RunState, { every_check }: Audit): boolean {
+	const { commands, prompts } = askedAt(setup!, "end", every_check);
+	return commands.length + prompts.length > 0;
 }
 
 /** The last step, while its session did not open and has to be opened again. A check's is given up when the checks ran again after it. */
@@ -94,14 +105,13 @@ export function sessionDue(name: string, round: number, place: { steps: Step[]; 
 
 /** What is left to do in a round. Null: nothing. */
 function roundWork(state: RunState, round: Audit): Work | null {
-	const { g, steps, gaps, incomplete, checks, every_check } = round;
-	if (checks && replacedIn(state, checks).length) return { do: "verify", plan: "end" };
+	const { g, steps, gaps, incomplete, checks } = round;
+	if (checks && outdatedIn(state, checks).length) return { do: "verify", plan: "end" };
 	const session = sessionDue(`end${g}`, g, round);
 	if (session) return session;
 	if (!gaps && !incomplete) return launchOutside(g, nextName(`audit${g}`, steps, "audit", g), "audit");
 	if (checks) return null;
-	const asked = commandsAt(state.setup!, "end", every_check).length + promptsAt(state.setup!, "end", every_check).length;
-	return asked ? { do: "verify", plan: "end" } : null;
+	return asksForChecks(state, round) ? { do: "verify", plan: "end" } : null;
 }
 
 /** red: the end checks that are, by name. */

@@ -1,6 +1,6 @@
 /** What the run does next. No side effects: the host does it, and `apply` records it. */
 import { deliveryWork, openDelivery } from "./after.ts";
-import { beginsRed, lastRun, mayCheckAgain, promptDue, redNow, replacedIn, verdict } from "./checks.ts";
+import { beginsRed, lastRun, mayCheckAgain, outdatedIn, promptDue, redNow, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan, working } from "./lanes.ts";
@@ -76,15 +76,15 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (!plan.worktree) return { do: "start_plan", plan: n, lane: plan.lane ?? 0 }; // it could not start, and that is done again
 	const run = lastRun(plan);
 	if (!run) return verify("start");
-	/** The setup has another command for one of the checks now: they all run again, and no session opens for this run. */
-	const replaced = replacedIn(state, run).length > 0;
-	const launchCheck = (name: string | null) => (replaced ? verify("merge") : launch("check", steps.filter((s) => s.kind === "check").length + 1, name));
+	/** The setup got or changed one of the checks since they ran (`outdatedIn`): they all run again, and no session opens for this run. */
+	const outdated = outdatedIn(state, run).length > 0;
+	const launchCheck = (name: string | null) => (outdated ? verify("merge") : launch("check", steps.filter((s) => s.kind === "check").length + 1, name));
 	/** The same step under its next name. */
 	const redo = (step: Step) => (step.kind === "check" ? launchCheck(step.check) : launch(step.kind, step.round, null, step.problem));
 	const latest = steps.at(-1);
 	// The checks ran again after a check's session that did not end well, or did not open. That run says what is left to do.
 	const settled = latest?.kind === "check" && run.after === latest.name;
-	if (latest?.kind === "check" && !latest.report && replaced) return verify("merge");
+	if (latest?.kind === "check" && !latest.report && outdated) return verify("merge");
 	if (latest && !settled && !latest.report) return { ...launch(latest.kind, latest.round, latest.check, latest.problem), step: latest.name }; // its session did not open
 	const problem = lastProblem(state, n);
 	if (problem?.resolution?.do === "repair" && !steps.some((s) => s.problem === problem.id)) return launch("repair", null, null, problem.id);
@@ -97,14 +97,14 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	// What is red here has no open problem, or the plan would be held. It was answered with `again`, or the setup changed: the checks run again.
 	if (steps.every((s) => s.kind === "repair")) {
 		// The plan has not begun: whatever a repair did, nothing is built.
-		if (replaced || (latest && run.after !== latest.name)) return verify("start");
+		if (outdated || (latest && run.after !== latest.name)) return verify("start");
 		if (checks.undecided.length) return null;
 		return checks.green || beginsRed(state, plan) ? launch("plan") : verify("start");
 	}
 	const last = steps.findLast((s) => s.kind !== "check")!; // a check changes nothing
 	const since = steps.slice(steps.findIndex((s) => s.name === run.after) + 1);
 	if (since.every((s) => s.kind === "check")) {
-		if (replaced) return verify("merge");
+		if (outdated) return verify("merge");
 		if (checks.undecided.length) return null;
 		// A red command is asked about before the prompt checks. They would not make it green.
 		if (redNow(state, run, steps).length) return verify("merge");

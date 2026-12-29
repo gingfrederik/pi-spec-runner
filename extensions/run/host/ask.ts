@@ -8,10 +8,10 @@ import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import { allowed, MAX_TRIES, openProblems, problemOf, toReopen, triedFor, tries, whereOf } from "../core/problems.ts";
-import type { Decision } from "../core/protocol.ts";
+import type { Decision, SetupPatch } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import { isEmptyPatch } from "../core/setup.ts";
-import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
+import { baselineProblem, isEmptyPatch, whatChanges } from "../core/setup.ts";
+import { allowsParallel, deliveryTarget, type Check, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -225,7 +225,7 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 		"",
 		"Say what happens now. This problem takes as `do`:",
 		...takes.map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
-		...(takes.includes("again") ? ["", setupText(takes)] : []),
+		...(takes.includes("again") ? ["", setupText(takes), ...redChecks(run, problem)] : []),
 		"",
 		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${triedFor(problem)}.${left}`,
 	].join("\n");
@@ -237,9 +237,26 @@ function setupText(takes: Resolve[]): string {
 	return (
 		`With ${answers}, \`setup\` changes the setup first, and the failed work is done again with it. Give only what changes: ` +
 		"`install_command`, `env`, `checks`, `max_lanes` or `pi_flags`. A check that you name replaces the one of its name or is added, so " +
-		"give all its fields. None is removed. The variables that `env` does not name stay. A check that was stopped at its limit gets a " +
+		"give all its fields: one that you leave out gets its default, not what the check has now. `run_status` shows every check as " +
+		"the setup has it. None is removed. The variables that `env` does not name stay. A check that was stopped at its limit gets a " +
 		"longer `timeout_min` this way."
 	);
+}
+
+/** The checks that are red in this problem, as the setup has them now. Every check when the baseline brought no result at all. */
+function redChecks(run: RunState, { kind, plan }: Problem): string[] {
+	const { checks } = run.setup!;
+	if (kind === "baseline" && !run.baseline) return checksNow(checks, "The");
+	const checked = kind === "checks" ? lastRun(planOf(run, plan!)) : null;
+	const red = checked ? failingThen(run, checked) : kind === "baseline" ? run.baseline!.results.filter((r) => !r.ok) : [];
+	return checksNow(checks.filter(({ name }) => red.some((r) => r.check === name)), "The red");
+}
+
+/** Each check in the shape that `setup` takes, so that one field can change and the others stay. which: "The", or "The red". */
+function checksNow(checks: Check[], which: string): string[] {
+	if (!checks.length) return [];
+	const named = checks.length > 1 ? `${which} checks as the setup has them now` : `${which} check as the setup has it now`;
+	return [`${named}. To change one with \`setup\`, give it like this, with what you change:`, fenced(checks.map((c) => JSON.stringify(c)).join("\n"))];
 }
 
 /** The end of the log of each red command. The other kinds have what their command said in `what` already. */
@@ -435,15 +452,18 @@ export function orderedText(run: RunState, order: Order): string {
 	const end = "Tell the owner so, and end your turn.";
 	const only = (rest: string) => `One message is one order. If the owner asked for more, say that it ${rest}.`;
 	switch (order.do) {
-		case "rule":
+		case "rule": {
+			// Before the first plan a problem that ended in `halt` was about the baseline, and that one runs again.
+			const baseline = changesSetup(run, order.setup) && !run.plans.length;
 			return [
 				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
-				...(isEmptyPatch(order.setup) ? [] : ["The setup is changed as you gave it."]),
-				...(toReopen(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
+				...setupLines(run, order.setup),
+				...(toReopen(run).length && !baseline ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
 				...(openProblems(run).length ? ["You are asked now about each problem that is still open."] : []),
 				only("waits for the next report"),
 				end,
 			].join("\n");
+		}
 		case "feedback":
 			return `Recorded: the feedback becomes a plan of this run, and a new report comes into this tab.\n${only("waits for the next report")}\n${end}`;
 		case "integrate": {
@@ -459,6 +479,22 @@ export function orderedText(run: RunState, order: Order): string {
 			].join("\n");
 		}
 	}
+}
+
+const changesSetup = (run: RunState, setup?: SetupPatch) => run.setup !== null && !isEmptyPatch(whatChanges(run.setup, setup));
+
+/** What became of the `setup` that came with the owner's word. `run`: as it was before. */
+function setupLines(run: RunState, setup?: SetupPatch): string[] {
+	if (isEmptyPatch(setup)) return [];
+	if (!changesSetup(run, setup)) return ["The setup stays as it is: what you gave is what it has."];
+	return ["The setup is changed as you gave it.", ...(run.plans.length ? [] : ["The baseline runs again with it."])];
+}
+
+/** The answer to a note that was recorded. `run`: as it was before the note. */
+export function notedText(run: RunState, setup?: SetupPatch): string {
+	const ended = changesSetup(run, setup) ? baselineProblem(run) : undefined;
+	const gone = ended ? [`Problem \`${ended.id}\` has ended with that: it was about the baseline before. Do not answer it.`] : [];
+	return ["Recorded.", ...setupLines(run, setup), ...gone].join("\n");
 }
 
 /** What came of the last order to merge, in one line for the owner. */
@@ -496,6 +532,7 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 		`Run \`${run.slug}\`.`,
 		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
 		...(running.length ? ["Running steps:", ...running] : []),
+		...checksNow(run.setup?.checks ?? [], "The"),
 		...(open.length ? ["Open problems:", ...open] : []),
 		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
 		...(decision?.errored

@@ -157,18 +157,36 @@ function problemLine(run: RunState, { id, plan, kind, what, reopens, resolution 
 	return `- ${id}${again}, ${where}, \`${kind}\`: ${cut(what)} — ${ended}`;
 }
 
-/** What one change of the setup gave, and why. Of the variables only the names: a value can be a secret. */
-function setupLine({ at, problem, why, patch }: SetupChange, say: Say): string {
+/** What one change of the setup changed, and why. Of the variables only the names: a value can be a secret. */
+function setupLine({ at, problem, why, patch, was }: SetupChange, say: Say): string {
 	const { install_command, checks = [], env = {}, max_lanes, pi_flags } = patch;
 	const names = Object.keys(env).map((name) => `\`${name}\``);
 	const parts = [
 		...(install_command === undefined ? [] : [`\`install_command\`: ${install_command === null ? say("none") : inlineCode(install_command)}`]),
-		...checks.map(newCheck).map((c) => `${say("Check")} \`${c.name}\`: ${inlineCode(isPrompt(c) ? c.prompt : c.command)}`),
+		...checks.map(newCheck).map((check) => checkPart(check, was.find((c) => c.name === check.name), say)),
 		...(names.length ? [`\`env\`: ${names.join(", ")}`] : []),
 		...(max_lanes === undefined ? [] : [`\`max_lanes\`: ${max_lanes ?? say("none")}`]),
 		...(pi_flags === undefined ? [] : [`\`pi_flags\`: ${pi_flags.length ? inlineCode(pi_flags.join(" ")) : say("none")}`]),
 	];
 	return `- ${utc(at)}${problem === null ? "" : `, ${problem}`}: ${parts.join("; ")} — ${say("Reason")}: ${oneLine(why)}`;
+}
+
+/**
+ * What a change of the setup gave a check. Its command or prompt when that is new; of the rest what differs from the check
+ * before, as `timeout_min` 60 → 240, and of a check that the change added what is not the default.
+ */
+function checkPart(check: Check, before: Check | undefined, say: Say): string {
+	const textOf = (c: Check) => (isPrompt(c) ? c.prompt : c.command);
+	const old: Record<string, unknown> = { ...newCheck({ name: check.name, source: check.source, command: "" }), ...before };
+	const now: Record<string, unknown> = check;
+	const shown = (value: unknown) =>
+		Array.isArray(value) ? (value.length ? inlineCode(value.join(" ")) : say("none")) : typeof value === "string" ? inlineCode(value) : String(value);
+	const fields = ["source", "at", "paths", "fresh", "timeout_min"].filter((f) => f in now && JSON.stringify(now[f]) !== JSON.stringify(old[f]));
+	const parts = [
+		...(before && isPrompt(before) === isPrompt(check) && textOf(before) === textOf(check) ? [] : [inlineCode(textOf(check))]),
+		...fields.map((f) => `\`${f}\` ${before && f in before ? `${shown(old[f])} → ` : ""}${shown(now[f])}`),
+	];
+	return `${say("Check")} \`${check.name}\`: ${parts.join(", ")}`;
 }
 
 const resultWord = ({ ok, timed_out }: CheckResult) => (timed_out ? "timed out" : ok ? "green" : "red");

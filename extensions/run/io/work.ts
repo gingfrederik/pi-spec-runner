@@ -4,7 +4,7 @@ import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
 import { branchExists } from "../../worktree/git.ts";
 import { openDelivery } from "../core/after.ts";
-import { allCommands, commandsAt, isPrompt, promptsAt } from "../core/checks.ts";
+import { allCommands, askedAt, isPrompt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
 import type { At, Launch, RunEvent, Work } from "../core/protocol.ts";
 import { type CommandCheck, deliveryTarget, type PromptCheck, type RunState, type Setup } from "../core/state.ts";
@@ -147,9 +147,9 @@ function missingSkill({ checks }: Setup, skills: string[] | undefined): string |
 }
 
 /**
- * The checks that a `verify` is for. At the start of a plan no prompt check: it has no step yet that a session could follow.
- * Before the merge into the target branch every command; the prompt checks looked at this content already, unless that branch
- * moved or differs from `base_commit`, or someone committed to the integration branch after the last plan's merge.
+ * The checks that a `verify` is for (`askedAt`). Before the merge into the target branch the prompt checks looked at this
+ * content already, unless that branch moved or differs from `base_commit`, or someone committed to the integration branch
+ * after the last plan's merge.
  */
 function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { commands: CommandCheck[]; prompts: PromptCheck[] } {
 	const setup = setupOf(run);
@@ -159,14 +159,11 @@ function checksOf(run: RunState, work: Extract<Work, { do: "verify" }>): { comma
 			openDelivery(run)?.moved ||
 			tipOf(run.main_checkout, run.slug) !== run.head ||
 			(branchExists(run.main_checkout, target) && tipOf(run.main_checkout, target) !== run.base_commit);
-		return { commands: allCommands(setup), prompts: is_new ? promptsAt(setup, "plan") : [] };
+		const { commands, prompts } = askedAt(setup, "main");
+		return { commands, prompts: is_new ? prompts : [] };
 	}
-	if (work.plan === "end") {
-		const every = run.audits.at(-1)?.every_check;
-		return { commands: commandsAt(setup, "end", every), prompts: promptsAt(setup, "end", every) };
-	}
-	const start = "stage" in work && work.stage === "start";
-	return { commands: commandsAt(setup, "plan"), prompts: start ? [] : promptsAt(setup, "plan") };
+	if (work.plan === "end") return askedAt(setup, "end", run.audits.at(-1)?.every_check);
+	return askedAt(setup, "stage" in work ? work.stage : "merge");
 }
 
 /** Where the checks of a `verify` run, and what their paths are compared with. */

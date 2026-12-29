@@ -98,6 +98,13 @@ test("the README says how the setup changes during a run, and nothing of an outa
 	const gone = ["only a new run helps", "waited out", "for up to 8 days", "(`env`)", "because a ruling on that does not change the command"];
 	for (const words of gone) assert.ok(!readme.includes(words), words);
 	for (const words of ["`setup`", "ends with an error", "`timeout_min`", "`auto-resume` has paused"]) assert.ok(readme.includes(words), words);
+	// What a change of a check means for the checks that ran before it, and for an open question about the baseline.
+	const said = [
+		"when a change adds a check, replaces a check's command or prompt, or brings a check to a place where it did not run",
+		"run again before it merges, the sessions of its prompt checks too",
+		"also when the orchestrator was asked about a red baseline and had not answered yet",
+	];
+	for (const words of said) assert.ok(readme.includes(words), words);
 });
 
 test("the toy's check fails once, then passes when the word is in `docs/usage.md`", async (t) => {

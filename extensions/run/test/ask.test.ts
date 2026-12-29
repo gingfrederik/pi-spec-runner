@@ -5,7 +5,7 @@ import { addProblem, resolve } from "../core/problems.ts";
 import type { Decision, PlanDraft, SetupPatch } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { RunState, StepReport } from "../core/state.ts";
-import { askText, mergeLine, orchestratorText, orderedText, statusText } from "../host/ask.ts";
+import { askText, mergeLine, notedText, orchestratorText, orderedText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 import { makeTmp, write } from "./repo.ts";
@@ -301,6 +301,33 @@ test("the message of a problem says how to change the setup, and shows a command
 	const baseline = structuredClone(h.state);
 	addProblem(baseline, { plan: null, kind: "baseline", step: null, what: "npm ci fails" }, AT);
 	assert.ok(askText(baseline, dir, { kind: "problem", id: "P2" }, 0).includes("\nWith `again`, `setup` changes the setup first"));
+});
+
+test("the message of a problem shows each red check as the setup has it, so that a change of one field leaves the others", () => {
+	const load = { name: "load", source: "AGENTS.md", at: ["end"], paths: ["api/"], command: "npm run load", fresh: false, timeout_min: 60 };
+	const test = { name: "test", source: "AGENTS.md", at: ["plan"], paths: [], command: "test", fresh: false, timeout_min: 60 };
+	const how = "To change one with `setup`, give it like this, with what you change:";
+	const shown = (...checks: object[]) => `\`\`\`\n${checks.map((c) => JSON.stringify(c)).join("\n")}\n\`\`\`\n`;
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], baselineRed: ["load"] });
+	h.holdProblems();
+	h.go();
+	h.send({ type: "decided", decision: { kind: "problem", id: "P1" }, answer: { kind: "problem", do: "again", why: "w", setup: { checks: [load] } } });
+	h.go();
+	const ask = (s: RunState, id: string) => askText(s, dir, { kind: "problem", id }, 0);
+	const red = ask(h.state, "P2");
+	assert.ok(red.includes(`\nThe red check as the setup has it now. ${how}\n${shown(load)}`), red);
+	assert.ok(red.includes("give all its fields: one that you leave out gets its default, not what the check has now. `run_status` shows every check"), red);
+
+	// The install failed, or a skill is not there: no check has a result, and any of them can be what has to change.
+	const failed = structuredClone(h.state);
+	failed.baseline = null;
+	assert.ok(ask(failed, "P2").includes(`\nThe checks as the setup has them now. ${how}\n${shown(test, load)}`), ask(failed, "P2"));
+
+	const merge = redAtMerge();
+	assert.ok(ask(merge.state, "P1").includes(`\nThe red check as the setup has it now. ${how}\n${shown(test)}`), ask(merge.state, "P1"));
+	const step = structuredClone(merge.state);
+	addProblem(step, { plan: 1, kind: "step", step: "p1-review1", what: "p1-review1 failed" }, AT);
+	assert.doesNotMatch(ask(step, "P2"), /To change one with/); // no check is red there
 });
 
 test("checks that could not be done have one log, and it is shown once", () => {
@@ -847,8 +874,35 @@ test("the answer to a ruling says that the setup is changed, when it is", () => 
 	const h = new Host({ plans: twoPlans() });
 	h.finish({ "p1-plan": { status: "failed", summary: "no token" } });
 	const text = (setup?: SetupPatch) => orderedText(h.state, { do: "rule", ruling: "x", setup });
-	assert.ok(text({ env: { TOKEN: "1" } }).includes("\nThe setup is changed as you gave it.\n"), text({ env: { TOKEN: "1" } }));
+	assert.ok(text({ env: { TOKEN: "1" } }).includes("\nThe setup is changed as you gave it.\nYou are asked again"), text({ env: { TOKEN: "1" } }));
 	for (const nothing of [undefined, {}, { env: {} }]) assert.doesNotMatch(text(nothing), /setup/);
+	const same = text({ install_command: "npm ci", pi_flags: [] });
+	assert.ok(same.includes("\nThe setup stays as it is: what you gave is what it has.\nYou are asked again"), same);
+});
+
+test("the answer to a ruling or a note that changes the setup before the first plan says that the baseline runs again", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.holdProblems();
+	h.go();
+	const env = { env: { TOKEN: "1" } };
+	assert.equal(
+		notedText(h.state, env),
+		"Recorded.\nThe setup is changed as you gave it.\nThe baseline runs again with it.\n" +
+			"Problem `P1` has ended with that: it was about the baseline before. Do not answer it.",
+	);
+	assert.equal(notedText(h.state, { pi_flags: [] }), "Recorded.\nThe setup stays as it is: what you gave is what it has.");
+	for (const nothing of [undefined, {}, { env: {} }]) assert.equal(notedText(h.state, nothing), "Recorded.");
+
+	h.resolve("halt");
+	assert.ok(h.state.ended);
+	const ruled = orderedText(h.state, { do: "rule", ruling: "x", setup: env });
+	assert.ok(ruled.includes("\nThe setup is changed as you gave it.\nThe baseline runs again with it.\nOne message is one order."), ruled);
+	assert.ok(orderedText(h.state, { do: "rule", ruling: "x" }).includes("\nYou are asked again about each problem that ended in `halt` or `drop`.\n"));
+
+	// Once there are plans, the baseline stays, and so does a problem.
+	const later = new Host({ plans: [draft("a")] });
+	later.go();
+	assert.equal(notedText(later.state, env), "Recorded.\nThe setup is changed as you gave it.");
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {
@@ -866,6 +920,20 @@ test("the status of a new run has no plans yet", () => {
 	const text = statusText(h.state, h.now(), dir);
 	assertFilled(text);
 	assert.match(text, /No plans yet\./);
+	assert.doesNotMatch(text, /To change one with/);
+});
+
+test("the status shows each check as the setup has it, in the shape that `setup` takes", () => {
+	const h = new Host({ plans: [draft("a")], endChecks: ["load"], prompts: ["look"] });
+	h.go();
+	const checks = [
+		{ name: "test", source: "AGENTS.md", at: ["plan"], paths: [], command: "test", fresh: false, timeout_min: 60 },
+		{ name: "load", source: "AGENTS.md", at: ["end"], paths: [], command: "load", fresh: false, timeout_min: 60 },
+		{ name: "look", source: "AGENTS.md", at: ["plan"], paths: [], prompt: "/skill:look" },
+	];
+	const text = statusText(h.state, h.now(), dir);
+	const shown = `\nThe checks as the setup has them now. To change one with \`setup\`, give it like this, with what you change:\n\`\`\`\n${checks.map((c) => JSON.stringify(c)).join("\n")}\n\`\`\``;
+	assert.ok(text.includes(shown), text);
 });
 
 test("the orchestrator's instructions name the run, the spec and the language, without references and notes", () => {

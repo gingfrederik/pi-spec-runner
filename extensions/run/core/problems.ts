@@ -37,11 +37,16 @@ export function addProblem(s: RunState, { plan, kind, step, what }: Pick<Problem
 	return problem;
 }
 
-/** How often `again` and `repair` were taken for this plan and kind since the start, or since the last ruling. */
+/**
+ * How often `again` and `repair` were taken for this plan and kind since the start, or since the last ruling. A problem of the
+ * baseline that the owner's change of the setup ended is none: nobody answered it.
+ */
 export function tries(s: RunState, p: Pick<Problem, "plan" | "kind">): number {
 	const since = s.resumed.findLast((r) => r.by === "ruling")?.at ?? s.started;
-	return s.problems.filter(({ plan, kind, resolution }) =>
-		plan === p.plan && kind === p.kind && (resolution?.do === "again" || resolution?.do === "repair") && resolution.at >= since).length;
+	const unanswered = s.setup_changes.map((change) => change.ended);
+	return s.problems.filter(({ id, plan, kind, resolution }) =>
+		plan === p.plan && kind === p.kind && (resolution?.do === "again" || resolution?.do === "repair") && resolution.at >= since &&
+		!unanswered.includes(id)).length;
 }
 
 export function allowed(s: RunState, p: Problem): Resolve[] {

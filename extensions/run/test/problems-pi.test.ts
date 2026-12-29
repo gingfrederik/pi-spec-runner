@@ -15,8 +15,8 @@ const AT = "2026-01-01T00:00:00Z";
 const HANG: Say = { hang: "until aborted" };
 const resolve = (answer: Record<string, unknown>): Say => [["run_resolve", answer]];
 const finish: Say = [["run_finish", { opening: "Done.", key_choices: [] }]];
-/** The `setup` of an answer or a ruling: the check gets a command that is green. */
-const usable = { checks: [{ name: "health", source: "AGENTS.md", command: "true" }] };
+/** The `setup` of an answer or a ruling: the check gets a command that is green, and keeps its limit, which is not the default. */
+const usable = { checks: [{ name: "health", source: "AGENTS.md", command: "true", timeout_min: 1 }] };
 /** What the sessions of the steps say, a script of their own. What they were asked is next to it. */
 const stepsAnswers = (dir: RunDir) => path.join(dir.root, "steps-answers.json");
 /** What the audit's session says: it writes its file outside the worktree, and reports no gap. */
@@ -63,7 +63,7 @@ function atMerge(run: RunState, dir: RunDir, command: string, steps_say: Say[]):
 	run.plans = [{
 		...plan, ...opened, status: "running", lane: 0, plan_path, executor: "executing-plans",
 		steps: [ended("plan", null, { plan_path }), ended("execute", null, { commits: [head] }), ended("review", 1, { findings: [], head })],
-		check_runs: [{ stage: "start", results: [], prompts: [], compared: [], after: null }],
+		check_runs: [{ stage: "start", results: [], prompts: [], compared: [], changes: 0, after: null }],
 	}];
 }
 
