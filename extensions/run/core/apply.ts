@@ -1,6 +1,6 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
-import { blockWhenRed, isPrompt, mayCheckAgain, redLines } from "./checks.ts";
+import { isPrompt, mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
@@ -85,7 +85,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if ("stage" in work) {
 				const plan = planOf(s, work.plan);
 				plan.check_runs.push(checked(work.stage, plan.steps));
-				blockWhenRed(s, plan);
+				problemWhenRed(s, plan, e.at);
 			}
 			if (work.plan === "end") {
 				const round = s.audits.at(-1)!;
@@ -291,13 +291,13 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 }
 
 /** Adds the step's record, or renews it when the step is launched again. */
-function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch, session_id: string, at: Time): void {
+function openStep(s: RunState, { step: name, kind, plan, round, check, problem }: Launch, session_id: string, at: Time): void {
 	if (kind === "audit") lookAtTip(s, auditOf(s, round ?? 1));
 	const old = stepOf(s, name)?.step;
 	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null, ruling: null };
 	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
 	const { steps } = plan === null ? (openDelivery(s) ?? auditOf(s, round ?? 1)) : planOf(s, plan);
-	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh });
+	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh, ...(problem && { problem }) });
 }
 
 /** Changes `audit`: its next step looks at what is there now. */

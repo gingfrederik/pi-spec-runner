@@ -22,7 +22,7 @@ test(`a host that stops after ${EVENTS}, is followed by one that ends the run th
 	const [{ essence: wanted, events }, { essence: before_orders }] = await Promise.all([runInThread("one_lane"), runInThread("one_lane", { then: [] })]);
 	assert.equal(wanted.outcome.result, "complete");
 	assert.deepEqual(wanted.opened, [
-		"p1-plan", "p1-execute", "p1-review1", "p1-fix1", "p1-review2", "p1-check1", "p1-redfix", "p1-check2",
+		"p1-plan", "p1-execute", "p1-review1", "p1-fix1", "p1-review2", "p1-check1", "p1-repair", "p1-check2",
 		"p2-plan", "p2-execute", "p2-review1", "audit1", "end1-check1",
 		"p3-plan", "p3-execute", "p3-review1", "audit2", "end2-check1", // plan 3 closes the gap
 		"p4-plan", "p4-execute", "p4-review1", "audit3", "end3-check1", // plan 4 is the feedback

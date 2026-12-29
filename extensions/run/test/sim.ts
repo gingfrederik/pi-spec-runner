@@ -109,7 +109,7 @@ export class Sim implements Multiplexer {
 				case "execute":
 					return { commits: [commit(cwd, { [`${name}.txt`]: `${time}\n` }, name)] };
 				case "fix":
-				case "redfix": {
+				case "repair": {
 					const hash = commit(cwd, { [`${name}.txt`]: `${time}\n` }, name);
 					return { commits: [hash], answers: openFindings(plan!).map(({ id }) => ({ id, result: "fixed", detail: hash })) };
 				}

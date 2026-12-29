@@ -44,7 +44,9 @@ const atFix = () => {
 	h.report("p1-review1", blockers(1));
 	return h;
 };
-const atRedfix = () => {
+/** What the test host says to a problem of red checks. */
+const REPAIR = "/skill:systematic-debugging Make every listed check pass.\n\nWhat happened (problem `P1`):\n";
+const atRepair = () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.red["p1 merge"] = ["test"];
 	h.report("p1-review1");
@@ -55,7 +57,7 @@ test("every kind of step is launched with a filled contract and prompt, in its w
 	const atAudit = () => after(["p1-plan", "p1-execute", "p1-review1"]);
 	const cases: [string, () => Host][] = [
 		["p1-plan", started], ["p1-execute", () => after(["p1-plan"])], ["p1-sync", atSync],
-		["p1-review1", () => after(["p1-plan", "p1-execute"])], ["p1-fix1", atFix], ["p1-redfix", atRedfix], ["audit1", atAudit],
+		["p1-review1", () => after(["p1-plan", "p1-execute"])], ["p1-fix1", atFix], ["p1-repair", atRepair], ["audit1", atAudit],
 	];
 	for (const [step, at] of cases) {
 		const h = at();
@@ -292,7 +294,7 @@ test("a round with nothing new and nothing to confirm says so", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.red["p1 merge"] = ["test"];
 	h.report("p1-review1", { head: "abc1234" });
-	h.report("p1-redfix", blockers(1));
+	h.report("p1-repair", blockers(1));
 	assert.equal(
 		launchOf(h, "p1-review2", { head: "abc1234" }).prompt,
 		[
@@ -307,7 +309,7 @@ test("commits that no report names are new: git tells it, not the steps", () => 
 	const h = after(["p1-plan", "p1-execute"]);
 	h.red["p1 merge"] = ["test"];
 	h.report("p1-review1", { head: "abc1234" });
-	h.report("p1-redfix", blockers(1)); // and its repair is not under `commits`
+	h.report("p1-repair", blockers(1)); // and its repair is not under `commits`
 	const { prompt, contract } = launchOf(h, "p1-review2", { head: "def5678" });
 	assert.equal(prompt, "/skill:code-review high abc1234..HEAD\nKnown, not to be reported again:\n- F1 (blocking) — f0 — not answered");
 	assert.ok(contract.includes("Look for new problems only in `git diff abc1234..HEAD`."), contract);
@@ -362,21 +364,34 @@ test("a reopened finding says why", () => {
 	);
 });
 
-test("a redfix is told of findings only when one is open", () => {
+test("a repair is told of findings only when one is open", () => {
 	const h = after(["p1-plan", "p1-execute"]);
 	h.red["p1 merge"] = ["test"];
 	h.report("p1-review1", blockers(0, 1));
 	h.report("p1-fix1", blockers(0, 1));
-	const { role, prompt } = textOf(h, "p1-redfix");
-	assert.ok(role.includes(`\`${findingsFile(dir, "p1-redfix")}\` lists the open findings.`), role);
+	const { role, prompt } = textOf(h, "p1-repair");
+	assert.ok(role.includes(`\`${findingsFile(dir, "p1-repair")}\` lists the open findings.`), role);
 	assert.ok(role.includes("Answer every finding under `answers` by its `id`"), role);
 	assert.ok(role.includes(ON_FILE), role);
-	assert.match(prompt, /^\/skill:systematic-debugging Verification fails: test\n/);
-	const plain = textOf(atRedfix(), "p1-redfix");
+	assert.ok(prompt.startsWith(REPAIR), prompt);
+	const plain = textOf(atRepair(), "p1-repair");
 	assert.doesNotMatch(plain.role + plain.prompt, /finding|answers/);
 });
 
-test("the fixer of a red check gets each failing command with its log, fenced", (t) => {
+test("a repair is told what the orchestrator asks for, what happened, and what is red", () => {
+	const h = started();
+	h.holdProblems();
+	after(["p1-plan", "p1-execute"], h);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("repair", { instructions: "Mend the parser." });
+	const { role, prompt } = textOf(h, "p1-repair");
+	assert.match(role, /^Repairer for plan `1`\./);
+	assert.match(role, /without weakening tests/);
+	assert.match(prompt, /^\/skill:systematic-debugging Mend the parser\.\n\nWhat happened \(problem `P1`\):\nred before its merge: test\n[\s\S]*Verification fails: test/);
+});
+
+test("the repairer of a red check gets each failing command with its log, fenced", (t) => {
 	const tmp = makeTmp(t);
 	const lines = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`);
 	write(tmp, { "test.log": `${lines.join("\n")}\n\`\`\`\nafter\n`, "lint.log": "lint says no\n", "types.log": "fine\n" });
@@ -386,18 +401,21 @@ test("the fixer of a red check gets each failing command with its log, fenced", 
 	h.results = (key): CheckResult[] =>
 		green(key).map((r) => ({ ...r, ok: key !== "p1 merge" || r.check === "types", log: path.join(tmp, `${r.check}.log`) }));
 	h.report("p1-review1");
-	const { prompt } = launchOf(h, "p1-redfix");
+	const { prompt } = launchOf(h, "p1-repair");
 	const tail = [...lines.slice(22), "```", "after"].join("\n"); // the last 80
 	assert.equal(
 		prompt,
 		[
-			`/skill:systematic-debugging Verification fails: test\nLog: ${path.join(tmp, "test.log")}\n\`\`\`\`\n${tail}\n\`\`\`\``,
+			`${REPAIR}red before its merge: test, lint`,
+			`- \`test\`: \`test\`, log \`${path.join(tmp, "test.log")}\``,
+			`- \`lint\`: \`lint\`, log \`${path.join(tmp, "lint.log")}\``,
+			`Verification fails: test\nLog: ${path.join(tmp, "test.log")}\n\`\`\`\`\n${tail}\n\`\`\`\``,
 			`Verification fails: lint\nLog: ${path.join(tmp, "lint.log")}\n\`\`\`\nlint says no\n\`\`\``,
 		].join("\n"),
 	);
 });
 
-test("a redfix for a prompt check that could not be done gets the check's name and the log", (t) => {
+test("a repair for a prompt check that could not be done gets the check's name and the log", (t) => {
 	const log = path.join(makeTmp(t), "error.log");
 	write(path.dirname(log), { "error.log": "the checks could not be done: no lane\n" });
 	const h = new Host({ plans: [draft("a")], checks: [], prompts: ["look"] });
@@ -409,8 +427,8 @@ test("a redfix for a prompt check that could not be done gets the check's name a
 	};
 	after(["p1-plan", "p1-execute", "p1-review1"], started(h));
 	assert.equal(
-		launchOf(h, "p1-redfix").prompt,
-		`/skill:systematic-debugging Verification fails: look\nLog: ${log}\n\`\`\`\nthe checks could not be done: no lane\n\`\`\``,
+		launchOf(h, "p1-repair").prompt,
+		`${REPAIR}red before its merge: look\n- \`look\`, log \`${log}\`\nVerification fails: look\nLog: ${log}\n\`\`\`\nthe checks could not be done: no lane\n\`\`\``,
 	);
 });
 
@@ -465,22 +483,20 @@ test("a check's prompt reaches Pi as the repo wrote it, and its skill is expande
 	assert.equal(sent("@docs/check.md says how"), " @docs/check.md says how");
 });
 
-test("a redfix gets red commands and the findings of red checks", () => {
+test("a repair of a red prompt check gets what the check found", () => {
 	const h = started(new Host({ plans: [draft("a")], prompts: ["look"] }));
-	h.red["p1 merge"] = ["test"];
 	after(["p1-plan", "p1-execute", "p1-review1"], h);
 	h.report("p1-check1", blockers(1));
-	const { role } = textOf(h, "p1-redfix");
-	const file = findingsFile(dir, "p1-redfix");
+	const { role } = textOf(h, "p1-repair");
+	const file = findingsFile(dir, "p1-repair");
 	assert.equal(
-		launchOf(h, "p1-redfix").prompt,
-		`/skill:systematic-debugging Verification fails: test\nLog: p1 merge.log\n\`\`\`\n\n\`\`\`\nVerification fails: look\nWhat it found: ${file}`,
+		launchOf(h, "p1-repair").prompt,
+		`${REPAIR}red before its merge: look\n- \`look\`: its session \`p1-check1\` found what must not merge\nVerification fails: look\nWhat it found: ${file}`,
 	);
-	assert.ok(role.startsWith("Fixer for plan `1` after a red verification. Make every listed check pass without weakening tests."), role);
 	assert.ok(role.includes("`run_checks` cannot run a check that is a prompt: the run does it again after you."), role);
 	assert.ok(role.includes(`\`${file}\` lists the open findings.`), role);
-	const plain = textOf(atRedfix(), "p1-redfix").role;
-	assert.ok(plain.endsWith("Make every listed check pass without weakening tests."), plain);
+	const plain = textOf(atRepair(), "p1-repair").role;
+	assert.ok(plain.endsWith("without weakening tests."), plain);
 });
 
 test("the auditor is told to leave out the blocked and skipped plans, when there are some", () => {

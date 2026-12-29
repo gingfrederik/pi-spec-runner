@@ -198,7 +198,7 @@ export function lastReview(plan: Plan): Step | null {
 
 /** The steps that changed what the executor had built: its own summary knows nothing of them. */
 export function changedBy(plan: Plan): Step[] {
-	return plan.steps.filter((s) => ["sync", "fix", "redfix"].includes(s.kind) && s.report?.status === "done");
+	return plan.steps.filter((s) => ["sync", "fix", "repair"].includes(s.kind) && s.report?.status === "done");
 }
 
 /** Two works with the same key are the same work. A plan never has two of one kind at a time. */
@@ -217,7 +217,7 @@ export function isTail(work: Work): boolean {
 	return work.do === "merge" || ("stage" in work && work.stage === "merge");
 }
 
-/** The same for a step of a plan. */
+/** The same for a step of a plan. A repair is none: a plan can need one before its first step, and in between it holds the place already. */
 export function inTail({ kind }: { kind: StepKind }): boolean {
-	return kind !== "plan" && kind !== "execute";
+	return kind !== "plan" && kind !== "execute" && kind !== "repair";
 }

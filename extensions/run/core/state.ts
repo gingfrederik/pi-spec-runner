@@ -1,7 +1,7 @@
 /**
  * The state of a run: `run.json`, version 2. Plain JSON, changed only by `apply`.
  *
- * Each plan has one ledger of findings. Any of its steps can file one, a fix or a redfix answers it,
+ * Each plan has one ledger of findings. Any of its steps can file one, a fix or a repair answers it,
  * and a later review rechecks the answer. A check that passes confirms the findings of its own earlier sessions.
  *
  * A check is a command, or a prompt that a step session of its own answers. Results refer to a check
@@ -72,7 +72,7 @@ export function allowsParallel(state: RunState): boolean {
 	return maxLanes(state.setup) !== 1;
 }
 
-export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "check" | "audit";
+export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "repair" | "check" | "audit";
 export type Filed = { text: string; category: string; blocking: boolean };
 export type StepReport = {
 	step: string;
@@ -87,7 +87,7 @@ export type StepReport = {
 	recommended_executor?: Executor; // plan
 	recommended_executor_reason?: string; // plan
 	findings?: Filed[]; // every kind but an audit; a review and a check say [] when they found nothing
-	answers?: ({ id: string } & FindingAnswer)[]; // fix, redfix; id: Finding.id
+	answers?: ({ id: string } & FindingAnswer)[]; // fix, repair; id: Finding.id
 	rechecked?: { id: string; holds: boolean; why: string }[]; // a review from round 2 on
 	head?: string; // a review: the commit it reviewed. Code adds it
 	not_checked?: string[]; // check

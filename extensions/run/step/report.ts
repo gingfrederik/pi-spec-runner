@@ -120,7 +120,7 @@ function ofKind(draft: Draft, kind: StepKind): Draft {
 	if (kind === "audit") delete own.findings;
 	if (kind !== "audit") delete own.audit_file;
 	if (kind !== "plan") delete own.plan_path;
-	if (kind !== "fix" && kind !== "redfix") delete own.answers;
+	if (kind !== "fix" && kind !== "repair") delete own.answers;
 	if (kind !== "check") {
 		delete own.evidence;
 		delete own.not_checked;
@@ -231,7 +231,7 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 			need(!report.gaps?.some(namesNothing), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
 			return problems;
 		case "fix":
-		case "redfix":
+		case "repair":
 			return aboutAnswers(report.answers ?? [], at);
 		default:
 			return problems;

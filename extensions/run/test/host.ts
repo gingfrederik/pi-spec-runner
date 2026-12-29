@@ -63,7 +63,7 @@ export function finishAll(state: RunState): Answer {
 /** What the run did about a problem before the orchestrator was asked: most outcomes stay as they were. */
 export function asBefore(state: RunState, id: string): Answer {
 	const { kind, plan, what } = problemOf(state, id)!;
-	const answer = (what: Resolve, instructions?: string): Answer => ({ kind: "problem", do: what, why: "as before", ...(instructions && { instructions }) });
+	const answer = (what: Resolve, instructions?: string): Answer => ({ kind: "problem", do: what, why: "the usual answer", ...(instructions && { instructions }) });
 	if (kind === "baseline") return answer(state.baseline ? "accept" : "halt");
 	const repaired = state.plans.some((p) => p.n === plan && p.steps.some((s) => s.kind === "repair"));
 	if (kind === "checks" && what.startsWith("red before its merge") && !repaired) return answer("repair", "Make every listed check pass.");
@@ -273,12 +273,12 @@ export class Host {
 		return this.go();
 	}
 
-	/** A fix or a redfix fixes what is open, and a review accepts what was answered. */
+	/** A fix or a repair fixes what is open, and a review accepts what was answered. */
 	private aboutLedger(step: string): Partial<StepReport> {
 		const found = stepOf(this.state, step);
 		if (!found?.plan) return {};
 		const { kind } = found.step;
-		if (kind === "fix" || kind === "redfix")
+		if (kind === "fix" || kind === "repair")
 			return { answers: openFindings(found.plan).map(({ id }) => ({ id, result: "fixed", detail: "abc" })) };
 		return kind === "review" ? { rechecked: toRecheck(found.plan).map(({ id }) => ({ id, holds: true, why: "" })) } : {};
 	}

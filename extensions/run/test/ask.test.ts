@@ -222,22 +222,22 @@ test("a red check before the merge into the main branch is compared by its two l
 const AT = "2026-01-02T00:00:00Z";
 
 /** The checks before the merge of plan 1 were red. */
-function redAtMerge(): RunState {
+function redAtMerge(): Host {
 	const h = new Host({ plans: twoPlans() });
+	h.holdProblems();
 	h.go();
 	h.report("p1-plan");
 	h.report("p1-execute");
-	h.red["p1 merge"] = ["test"];
+	h.alwaysRed["p1 merge"] = ["test"];
 	h.report("p1-review1");
-	return structuredClone(h.state);
+	return h;
 }
 
 test("a problem is asked with what happened, what was done before, the answers it takes and the count", () => {
-	const s = redAtMerge();
+	const h = redAtMerge();
+	h.resolve("again", { why: "the machine\nwas busy" });
+	const s = h.state;
 	const what = "red before its merge: test\n- `test`: `test`, log `p1 merge.log`";
-	const red = { plan: 1, kind: "checks", step: null, what } as const;
-	resolve(s, addProblem(s, red, AT).id, { do: "again", why: "the machine\nwas busy" }, AT);
-	addProblem(s, red, AT);
 	const decision: Decision = { kind: "problem", id: "P2" };
 	const text = askText(s, dir, decision, 0);
 	assertFilled(text);
@@ -257,10 +257,9 @@ test("a problem's message has the last 40 lines of a red command's log, and the 
 	const root = makeTmp(t);
 	const log = path.join(root, "test.log");
 	write(root, { "test.log": Array.from({ length: 50 }, (_, i) => `line ${i + 1}\n`).join("") });
-	const s = redAtMerge();
+	const s = structuredClone(redAtMerge().state);
 	s.plans[0].check_runs.at(-1)!.results[0].log = log;
 	s.notes = ["The owner ruled: the price may rise"];
-	addProblem(s, { plan: 1, kind: "checks", step: null, what: "red before its merge: test" }, AT);
 	const text = askText(s, dir, { kind: "problem", id: "P1" }, 0);
 	assertFilled(text);
 	assert.ok(text.includes(`\`${log}\`:\n\`\`\`\nline 11\n`) && text.includes("\nline 50\n```"), text);
@@ -281,7 +280,8 @@ test("a red baseline is asked with its log, and can be accepted", () => {
 });
 
 test("a step's problem is asked with its report, and after 3 tries only the other answers are left", () => {
-	const s = redAtMerge();
+	const s = structuredClone(redAtMerge().state);
+	s.problems = [];
 	const failed = { plan: 1, kind: "step", step: "p1-execute", what: "p1-execute failed: no disk" } as const;
 	for (let i = 0; i < 3; i++) resolve(s, addProblem(s, failed, AT).id, { do: "again", why: "w" }, AT);
 	addProblem(s, failed, AT);

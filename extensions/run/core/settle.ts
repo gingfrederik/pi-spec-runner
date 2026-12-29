@@ -1,5 +1,5 @@
 /** What the model's answer to a decision means. */
-import { blockWhenRed, newCheck, runAt } from "./checks.ts";
+import { newCheck, problemWhenRed, runAt } from "./checks.ts";
 import { oneLine, utc } from "./markdown.ts";
 import { ownerItems } from "./outcome.ts";
 import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
@@ -51,7 +51,7 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 		case "compare": {
 			const { new_reason, why } = answer as AnswerTo<"compare">;
 			runAt(s, decision.plan)?.compared.push({ check: decision.check, new_reason, why });
-			if (typeof decision.plan === "number") blockWhenRed(s, planOf(s, decision.plan));
+			if (typeof decision.plan === "number") problemWhenRed(s, planOf(s, decision.plan), at);
 			return;
 		}
 		case "problem":

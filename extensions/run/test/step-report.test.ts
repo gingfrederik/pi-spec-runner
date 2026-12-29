@@ -27,7 +27,7 @@ test("a done report holds what the engine takes from its kind", (t) => {
 	refuses(aDraft(), at(repo, "audit"), /audit_file/, /gaps/);
 	refuses(aDraft({ findings: [] }), at(repo, "review"));
 	refuses(aDraft({ audit_file: file, gaps: [] }), at(repo, "audit"));
-	for (const kind of ["execute", "sync", "redfix", "fix"] as const) refuses(aDraft(), at(repo, kind));
+	for (const kind of ["execute", "sync", "repair", "fix"] as const) refuses(aDraft(), at(repo, kind));
 	refuses(aDraft({ status: "blocked", summary: " " }), at(repo, "review"), /summary/);
 });
 test("an audit that found nothing sends no gap", (t) => {
@@ -349,15 +349,15 @@ test("a fix answers every open finding", (t) => {
 	refuses(fix(["F1", "rejected", "holds not"], ["F1", "fixed", own], ["F2", "deferred", "x"]), place, /F1.*twice/);
 	refuses(aDraft({ status: "blocked" }), place);
 });
-test("a redfix answers the open findings, and needs no answers without them", (t) => {
+test("a repair answers the open findings, and needs no answers without them", (t) => {
 	const repo = makeRepo(t);
 	const own = git(repo, "rev-parse", "--short", "HEAD");
-	const place = at(repo, "redfix", { open: [finding("F1", true)] });
+	const place = at(repo, "repair", { open: [finding("F1", true)] });
 	refuses(aDraft(), place, /F1 without an answer/);
 	refuses(aDraft({ answers: [{ id: "F1", result: "fixed", detail: own }] }), place);
 	refuses(aDraft({ status: "blocked" }), place);
-	refuses(aDraft(), at(repo, "redfix"));
-	refuses(aDraft({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] }), at(repo, "redfix"), /F1 is not an open finding/);
+	refuses(aDraft(), at(repo, "repair"));
+	refuses(aDraft({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] }), at(repo, "repair"), /F1 is not an open finding/);
 });
 test("a recheck answers every finding it was given", (t) => {
 	const repo = makeRepo(t);

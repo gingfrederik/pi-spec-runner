@@ -1,6 +1,6 @@
 /** What a step's report means. */
 import { badSync, refuse } from "./after.ts";
-import { blockWhenRed, lastRun } from "./checks.ts";
+import { lastRun, problemWhenRed } from "./checks.ts";
 import { block, stepOf, stopOf, stopRun } from "./plans.ts";
 import type { Audit, CheckRun, Delivery, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
 
@@ -26,9 +26,9 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 			return takeRechecks(plan, name, report.rechecked ?? []);
 		case "check":
 			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
-			return takeCheck(s, plan, step, report.findings, report.not_checked);
+			return takeCheck(s, plan, step, report.findings, report.not_checked, at);
 		case "fix":
-		case "redfix":
+		case "repair":
 			return takeAnswers(plan, name, report.answers ?? []);
 	}
 }
@@ -65,13 +65,13 @@ function addResult(run: CheckRun, { name, check }: Step, findings: Filed[], not_
 }
 
 /** Changes `s`: takes the result of a prompt check. Green, it settles what its earlier runs had against the plan. */
-function takeCheck(s: RunState, plan: Plan, step: Step, findings: Filed[], not_checked: string[] | undefined): void {
+function takeCheck(s: RunState, plan: Plan, step: Step, findings: Filed[], not_checked: string[] | undefined, at: Time): void {
 	const { name, check } = step;
 	const ok = addResult(lastRun(plan)!, step, findings, not_checked);
 	const runs = plan.steps.filter((x) => x.check === check).map((x) => x.name);
 	const settled = ok ? plan.findings.filter((f) => f.blocking && runs.includes(f.by)) : [];
 	for (const finding of settled) finding.rechecked = { by: name, holds: true, why: "the check passes now" };
-	blockWhenRed(s, plan);
+	problemWhenRed(s, plan, at);
 }
 
 /** Changes `place`. Without a result the check's session did not finish, and `promptDue` repeats it once. Its findings stay in its report. */

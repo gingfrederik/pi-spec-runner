@@ -1,14 +1,17 @@
 /** Problems in whole runs: a real repo with a real check, and only the sessions and the model are fakes. */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import { apply } from "../core/apply.ts";
+import { planOf, stepOf } from "../core/plans.ts";
 import { openProblems } from "../core/problems.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
-import type { RunState } from "../core/state.ts";
+import type { Problem, RunState } from "../core/state.ts";
+import { writeJson } from "../io/dir.ts";
 import { draft } from "./host.ts";
-import { aRun } from "./repo.ts";
-import { aCheck, simulate, type SimModel, type Simulated } from "./sim.ts";
+import { aRun, commit, makeTmp, write } from "./repo.ts";
+import { aCheck, type Sim, simulate, type SimModel, type Simulated } from "./sim.ts";
 
 type ProblemAnswer = Extract<Answer, { kind: "problem" }>;
 
@@ -90,4 +93,67 @@ test("a problem that nobody answers halts the run, and nothing is thrown away", 
 	assert.deepEqual(events.filter((e) => e.type === "fell_back").map((e) => e.decision), [{ kind: "problem", id: "P1" }]);
 	assert.deepEqual([resolutions(run), run.halt!.why], [["halt"], "problem"]);
 	assert.match(run.problems![0].what, /^the install command failed/);
+});
+
+/** The case is a problem of plan 1, in a run that has a plan `b` beside it. Dropped, only plan 1 ends. */
+function rowTest(name: string, x: Partial<Simulated>, { kind, what }: { kind: Problem["kind"]; what: RegExp }): void {
+	test(`${name}: a problem that holds only its plan`, async (t) => {
+		const { run, events } = await simulate(t, {
+			plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2, answer: resolved({ do: "drop" }), ...x,
+		});
+		const [problem] = run.problems!;
+		assert.deepEqual([problem.kind, problem.plan], [kind, 1]);
+		assert.match(problem.what, what);
+		assert.deepEqual(run.plans.map((p) => p.status), ["blocked", "merged"]);
+		heldOnly(events, 1);
+	});
+}
+
+const worktreeOf = (sim: Sim, step: string) => stepOf(sim.run, step)!.plan!.worktree!;
+/** What the steps leave in their worktree, by the step's name. Their commit takes it along. */
+const leaving = (files: Record<string, Record<string, string>>): Sim["play"] => (step, _, sim) => {
+	if (files[step]) write(worktreeOf(sim, step), files[step]);
+	return {};
+};
+/** Its commit is there, and a file beside it that is in no commit. A fake session commits everything, so this writes the report itself. */
+const leavesAFile: Sim["play"] = (step, _, sim) => {
+	if (step !== "p1-execute") return {};
+	const hash = commit(worktreeOf(sim, step), { [`${step}.txt`]: "" }, step);
+	write(worktreeOf(sim, step), { "left.txt": "" });
+	writeJson(sim.dir.step(step).report, {
+		step, status: "done", summary: "", commits: [hash], decisions: [], manual_checks: [], notes: "",
+	});
+	return "gone";
+};
+
+rowTest(
+	"red before the first step of a split plan",
+	{ checks: [aCheck({ command: 'case "$PWD" in *demo-1-a) exit 1;; esac', fresh: true })] },
+	{ kind: "checks", what: /^red before its first step: health\n/ },
+);
+rowTest("red before the merge", { play: leaving({ "p1-execute": { "health.txt": "bad\n" } }) }, { kind: "checks", what: /^red before its merge: health\n/ });
+rowTest("checks that could not be done", { play: leavesAFile }, { kind: "checks", what: /^red before its merge: health; the checks could not be done: / });
+
+test("a check that is red once before the merge: done again, the plan merges", async (t) => {
+	const flag = path.join(makeTmp(t), "flag");
+	const { run } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: `if [ -f p1-execute.txt ] && [ ! -f '${flag}' ]; then touch '${flag}'; exit 1; fi` })],
+		answer: resolved({ do: "again" }),
+	});
+	assert.deepEqual([resolutions(run), planOf(run, 1).status], [["again"], "merged"]);
+	assert.deepEqual(planOf(run, 1).steps.map((s) => s.name), ["p1-plan", "p1-execute", "p1-review1"]);
+});
+
+test("the host stops while the repair's session opens: the next host goes on, with one repair and one question", async (t) => {
+	const { run, sim, dir } = await simulate(t, {
+		plans: [draft("a")],
+		play: leaving({ "p1-execute": { "health.txt": "bad\n" }, "p1-repair": { "health.txt": "good\n" } }),
+		answer: resolved({ do: "repair", instructions: "Write good." }),
+		stop_in: "p1-repair",
+	});
+	assert.deepEqual(planOf(run, 1).steps.map((s) => s.name), ["p1-plan", "p1-execute", "p1-review1", "p1-repair"]);
+	assert.deepEqual([planOf(run, 1).status, resolutions(run)], ["merged", ["repair"]]);
+	assert.equal(sim.opened.filter((step) => step === "p1-repair").length, 1);
+	assert.match(fs.readFileSync(dir.step("p1-repair").launch, "utf8"), /Write good\./);
 });

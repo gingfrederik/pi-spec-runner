@@ -239,14 +239,14 @@ test("a step in a real Pi with a scripted model", { skip, concurrency: 4 }, (t) 
 	for (const [kind, drafted] of [
 		["review", () => ({ findings: [{ text: "x", category: "correctness", blocking: true }], rechecked: [{ id: "F1", holds: true, why: "" }] })],
 		["fix", () => ({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] })],
-		["redfix", () => ({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] })],
+		["repair", () => ({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] })],
 		["audit", (s) => ({ audit_file: path.join(s.dir.step("audit1").root, "audit.md"), gaps: ["g"] })],
 		["plan", (s) => ({ plan_path: path.join(s.repo, "docs/p.md"), recommended_executor: "executing-plans", recommended_executor_reason: "small" })],
 		["check", () => ({ findings: [{ text: "x", category: "correctness", blocking: true }], not_checked: ["the phone: none here"] })],
-	] as ["review" | "fix" | "redfix" | "audit" | "plan" | "check", (s: ReturnType<typeof makeStep>) => Partial<Draft>][])
+	] as ["review" | "fix" | "repair" | "audit" | "plan" | "check", (s: ReturnType<typeof makeStep>) => Partial<Draft>][])
 		it(`each kind can send what the engine takes: ${kind}`, async (t) => {
 			const fixed: Finding = { ...F1, answer: { result: "fixed", detail: "x", by: "p1-fix1" } };
-			const s = makeStep(t, kind, { findings: kind === "fix" || kind === "redfix" ? [F1] : kind === "review" ? [fixed] : [] });
+			const s = makeStep(t, kind, { findings: kind === "fix" || kind === "repair" ? [F1] : kind === "review" ? [fixed] : [] });
 			if (kind === "audit") write(s.dir.step("audit1").root, { "audit.md": "x" });
 			if (kind === "plan") write(s.repo, { "docs/p.md": "x" });
 			const x = drafted(s);

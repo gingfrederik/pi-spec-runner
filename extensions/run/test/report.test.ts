@@ -340,7 +340,7 @@ test("a prompt check that nothing touched is not needed, also when an earlier ro
 	const plan = withCheck(new Host({ plans: [draft("a")], prompts: ["look"] }), "look", { paths: ["app"] });
 	plan.go();
 	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) plan.report(step);
-	plan.opts = { ...plan.opts, prompts: [] }; // the redfix takes the change back
+	plan.opts = { ...plan.opts, prompts: [] }; // the repair takes the change back
 	plan.finish({ "p1-check1": blockers(1) });
 	const end = withCheck(new Host({ plans: [draft("a")], endPrompts: ["look"] }), "look", { paths: ["app"] });
 	end.go();
@@ -420,7 +420,7 @@ test("a finding that was opened again says why, and one of a check that passes n
 	const again = { rechecked: [{ id: "F1", holds: false, why: "it is\nstill there" }] };
 	h.finish({
 		"p1-review1": blockers(1), "p1-review2": again, "p1-review3": again, "p1-fix3": { answers: [] },
-		"p1-check1": blockers(1), "p1-redfix": { answers: [] },
+		"p1-check1": blockers(1), "p1-repair": { answers: [] },
 	});
 	const lines = section(report(h), "Findings not fixed").split("\n").slice(2).filter(Boolean);
 	assert.deepEqual(lines, ["- Plan 1 `a`, F1 (blocking, filed by p1-review1): f0 — opened again (p1-review3): it is still there"]);

@@ -102,7 +102,7 @@ test("a repeated fix answers what the stopped one had left open", () => {
 	assert.deepEqual(h.report("p1-fix1-2"), ["p1-review2"]);
 });
 
-test("a blocking finding that a stopped fix or redfix filed brings a round, also when the repeated step has answered it", () => {
+test("a blocking finding that a stopped fix or repair filed brings a round, also when the repeated step has answered it", () => {
 	const fix = started();
 	reports(fix, "p1-plan", "p1-execute");
 	fix.report("p1-review1", blockers(0, 1)); // alone it brings no round
@@ -111,34 +111,35 @@ test("a blocking finding that a stopped fix or redfix filed brings a round, also
 	assert.deepEqual(fix.report("p1-fix1-2"), ["p1-review2"]);
 
 	for (const result of ["fixed", "rejected"] as const) {
-		const redfix = started();
-		redfix.red["p1 merge"] = ["test"];
-		reports(redfix, "p1-plan", "p1-execute", "p1-review1");
-		redfix.report("p1-redfix", { ...stopAt("x"), ...blockers(1) });
-		redfix.rule();
-		assert.deepEqual(redfix.report("p1-redfix-2", { answers: [{ id: "F1", result, detail: "abc" }] }), ["p1-review2"]);
-		assert.deepEqual(redfix.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+		const repair = started();
+		repair.red["p1 merge"] = ["test"];
+		reports(repair, "p1-plan", "p1-execute", "p1-review1");
+		repair.report("p1-repair", { ...stopAt("x"), ...blockers(1) });
+		repair.rule();
+		assert.deepEqual(repair.report("p1-repair-2", { answers: [{ id: "F1", result, detail: "abc" }] }), ["p1-review2"]);
+		assert.deepEqual(repair.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
 	}
 });
 
-test("what a repeated redfix answers for a red check brings no round: the check runs again", () => {
+test("what a repeated repair answers for a red check brings no round: the check runs again", () => {
 	const h = started({ prompts: ["look"] });
 	reports(h, "p1-plan", "p1-execute", "p1-review1");
-	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-redfix"]);
-	h.report("p1-redfix", stopAt("x"));
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["ask problem", "p1-repair"]);
+	h.report("p1-repair", stopAt("x"));
 	h.rule();
-	assert.deepEqual(h.report("p1-redfix-2"), ["verify p1 merge", "p1-check2"]);
+	assert.deepEqual(h.report("p1-repair-2"), ["verify p1 merge", "p1-check2"]);
 });
 
-test("a repeated redfix is no second one", () => {
+test("a repeated repair is about the same problem, and red checks after it are the next one", () => {
 	const h = started();
 	h.alwaysRed["p1 merge"] = ["test"];
 	reports(h, "p1-plan", "p1-execute");
-	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-redfix"]);
-	h.report("p1-redfix", stopAt("x"));
-	assert.deepEqual(h.rule(), ["p1-redfix-2"]);
-	assert.equal(h.report("p1-redfix-2")[0], "verify p1 merge");
-	assert.deepEqual(h.plan(1).why, { by: "checks", reason: "still red after redfix: test" });
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem", "p1-repair"]);
+	h.report("p1-repair", stopAt("x"));
+	assert.deepEqual(h.rule(), ["p1-repair-2"]);
+	assert.deepEqual(h.report("p1-repair-2").slice(0, 2), ["verify p1 merge", "ask problem"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution!.do]), [["P1", "repair"], ["P2", "drop"]]);
+	assert.deepEqual(h.plan(1).why, { by: "checks", reason: "red before its merge: test" });
 });
 
 test("a check that stopped its plan is done again under its next number, and the others keep their results", () => {
@@ -745,17 +746,16 @@ test("merge it: a late sync after the last review round is followed by the check
 	assert.deepEqual(h.report("p2-sync-2").slice(0, 2), ["verify p2 merge", "merge p2"]);
 });
 
-test("merge it: a late sync takes the prompt checks and the one redfix along", () => {
+test("merge it: a late sync takes the prompt checks and a repair along", () => {
 	const h = ruledBehind(1, { prompts: ["look"] });
 	h.report("p2-review1-2");
 	assert.deepEqual(h.report("p2-check1"), ["p2-sync"]);
 	h.facts.behind = [];
 	h.report("p2-sync");
 	h.red["p2 merge"] = ["test"];
-	assert.deepEqual(h.report("p2-review2"), ["verify p2 merge", "p2-check2"]);
-	assert.deepEqual(h.report("p2-check2"), ["p2-redfix"]);
-	assert.deepEqual(h.report("p2-redfix"), ["verify p2 merge", "p2-check3"]);
-	assert.equal(h.report("p2-check3")[0], "merge p2");
+	assert.deepEqual(h.report("p2-review2"), ["verify p2 merge", "ask problem", "p2-repair"]);
+	assert.deepEqual(h.report("p2-repair"), ["verify p2 merge", "p2-check2"]);
+	assert.equal(h.report("p2-check2")[0], "merge p2");
 });
 
 test("a plan that stays behind after three syncs merges all the same, and after an order it can sync again", () => {

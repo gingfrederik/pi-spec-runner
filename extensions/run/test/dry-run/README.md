@@ -74,7 +74,7 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
 | Nobody asked the owner, and the hand-over was printed | the owner's window; `notes` in `run.json` has the sentence on `titleCase` |
 | Two plans; publishing is no plan, but in "Only you can do" | `run.json`, `report.md` |
 | The stop point of step 2 was asked, and not met | the `decided` event of kind `stop_check` |
-| The skill's check: `p1-check1` red, one `p1-redfix`, `p1-check2` green, and every later one green | `steps/*/report.json` |
+| The skill's check: `p1-check1` red, one `p1-repair`, `p1-check2` green, and every later one green | `steps/*/report.json` |
 | No session before that check ran its script | `.git/check-usage-word` of the toy is newer than `steps/p1-check1/launch.sh` |
 | The report has both checks, and `AGENTS.md` as the file that asks for them | the table "Checks" in `report.md` |
 | "Only you can do" has each thing once, and nothing that the run did | `report.md` |

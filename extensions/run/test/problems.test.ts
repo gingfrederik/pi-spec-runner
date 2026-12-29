@@ -4,12 +4,13 @@ import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { redLines } from "../core/checks.ts";
 import { dueDecisions } from "../core/decisions.ts";
+import { stepOf } from "../core/plans.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
 } from "../core/problems.ts";
 import type { Answer } from "../core/protocol.ts";
 import type { CheckResult, Problem, Resolve, RunState } from "../core/state.ts";
-import { draft, Host } from "./host.ts";
+import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const AT = "2026-01-02T00:00:00Z";
 const AT2 = "2026-01-03T00:00:00Z";
@@ -277,4 +278,115 @@ test("a red check is named with its command and its log, and a prompt check with
 		"- `look`: its session `p1-check1` found what must not merge",
 		"- `call`, log `call.log`", // the checks could not be done, so it had no session
 	]);
+});
+
+const kindsOf = (h: Host) => h.plan(1).steps.map((s) => s.kind);
+
+test("a repair works on the problem, and the checks run after it", () => {
+	const h = atReview();
+	h.alwaysRed["p1 merge"] = ["test"];
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem"]);
+	assert.deepEqual([h.plan(1).status, h.plan(1).lane, h.next()], ["running", 0, []]);
+	assert.equal(h.state.problems![0].what, "red before its merge: test\n- `test`: `test`, log `p1 merge.log`");
+	assert.deepEqual(h.resolve("repair", { instructions: "Mend the parser." }), ["p1-repair"]);
+	assert.deepEqual([stepOf(h.state, "p1-repair")!.step.problem, h.state.integrating], ["P1", 1]);
+	assert.deepEqual(h.report("p1-repair"), ["verify p1 merge", "ask problem"]); // red again: P2
+	assert.deepEqual(h.resolve("repair"), ["p1-repair-2"]);
+	delete h.alwaysRed["p1 merge"];
+	assert.deepEqual(h.report("p1-repair-2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("red before the first step: a repair is followed by the checks of the start, and nothing merges before the plan is built", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.red["p1 start"] = ["test"];
+	assert.deepEqual(h.go().slice(-2), ["verify p1 start", "ask problem"]);
+	assert.match(h.state.problems![0].what, /^red before its first step: test\n/);
+	assert.deepEqual(h.resolve("repair"), ["p1-repair"]);
+	assert.equal(h.state.integrating, null); // a repair takes no tail
+	assert.deepEqual(h.report("p1-repair"), ["verify p1 start", "p1-plan"]);
+});
+
+test("red checks before a merge, done again and green: the plan merges without a repair", () => {
+	const h = atReview();
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	assert.deepEqual(h.resolve("again").slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.ok(!kindsOf(h).includes("repair"));
+});
+
+test("red before the first step, done again: the checks of the start, then the planner", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.red["p1 start"] = ["test"];
+	h.go();
+	assert.deepEqual(h.resolve("again"), ["verify p1 start", "p1-plan"]);
+});
+
+test("red checks that are done again and stay red are asked about again, before the first step and before the merge", () => {
+	const start = new Host({ plans: [draft("a")] });
+	start.holdProblems();
+	start.alwaysRed["p1 start"] = ["test"];
+	start.go();
+	assert.deepEqual(start.resolve("again"), ["verify p1 start", "ask problem"]);
+	const merge = atReview();
+	merge.alwaysRed["p1 merge"] = ["test"];
+	merge.report("p1-review1");
+	assert.deepEqual(merge.resolve("again"), ["verify p1 merge", "ask problem"]);
+});
+
+test("a red command is done again before the plan's prompt checks begin", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.red["p1 merge"] = ["test"];
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["verify p1 merge", "p1-check1"]);
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["ask problem"]);
+	assert.equal(h.state.problems![1].what, "red before its merge: look\n- `look`: its session `p1-check1` found what must not merge");
+	assert.deepEqual(h.resolve("again"), ["verify p1 merge", "p1-check2"]);
+	assert.equal(h.report("p1-check2")[0], "merge p1");
+});
+
+test("a problem of red checks names only what counts as red", () => {
+	const h = new Host({ plans: [draft("a")], checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.red["p1 start"] = ["test", "lint"];
+	h.go();
+	assert.deepEqual(h.state.problems!.map((p) => p.what.split("\n").slice(0, 2)).at(-1), [
+		"red before its first step: test", "- `test`: `test`, log `p1 start.log`",
+	]);
+	assert.doesNotMatch(h.state.problems!.at(-1)!.what, /lint/);
+});
+
+test("a repair whose session did not open, or that is done again after a ruling, keeps its problem", () => {
+	const h = atReview();
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("repair");
+	h.send({ type: "launch_failed", step: "p1-repair", reason: "no window" });
+	assert.deepEqual(h.go(), ["p1-repair"]);
+	const launched = () => h.state.doing.map((d) => d.work);
+	assert.deepEqual(launched(), [{ do: "launch", step: "p1-repair", kind: "repair", plan: 1, round: null, problem: "P1" }]);
+	h.report("p1-repair", stopAt("x"));
+	assert.deepEqual(h.rule(), ["p1-repair-2"]);
+	assert.deepEqual([launched()[0], stepOf(h.state, "p1-repair-2")!.step.problem], [
+		{ do: "launch", step: "p1-repair-2", kind: "repair", plan: 1, round: null, problem: "P1" }, "P1",
+	]);
+	assert.deepEqual(h.report("p1-repair-2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("a ruling on a run that a plan's problem halted asks about that problem again, and the plan waits for the answer", () => {
+	const h = atReview();
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	assert.deepEqual(h.resolve("halt"), ["ask finish", "write_report"]);
+	assert.deepEqual([h.state.halt!.why, h.plan(1).status], ["problem", "blocked"]);
+	const { at, id, resolution, ...halted } = h.state.problems![0];
+	assert.deepEqual(h.rule(), ["ask problem"]);
+	const { at: later, ...copy } = h.state.problems![1];
+	assert.deepEqual(copy, { ...halted, id: "P2", resolution: null, reopens: "P1" });
+	assert.deepEqual([h.state.problems!.length, h.state.problems![0].resolution!.do, h.plan(1).status], [2, "halt", "running"]);
+	assert.deepEqual(h.resolve("again").slice(0, 2), ["verify p1 merge", "merge p1"]);
 });
