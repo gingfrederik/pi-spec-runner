@@ -240,11 +240,12 @@ test("a ruling on a stop without words, or at another stop point, leaves the pla
 	}
 });
 
-test("a plan that waits for a blocked one stays skipped after a ruling", () => {
+test("a plan that waits for a dropped one is skipped again when that one is dropped again after a ruling", () => {
 	const h = started({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c"), draft("d")] });
 	h.report("p1-plan", lost);
 	h.report("p3-plan", stopAt("x"));
 	h.rule();
+	assert.deepEqual(h.state.problems!.map((p) => [p.plan, p.resolution!.do, p.reopens]), [[1, "drop", undefined], [1, "drop", "P1"]]);
 	assert.deepEqual(statuses(h), ["blocked", "skipped", "running", "pending"]);
 	assert.deepEqual(h.plan(2).why, { by: "dependency", reason: "plan 1 is blocked" });
 });
@@ -293,7 +294,8 @@ test("a run that could not start tries again after a ruling", () => {
 	h.startFails[1] = LEFT;
 	h.go();
 	h.holdProblems();
-	assert.deepEqual(h.rule("the registry is back"), ["baseline", "ask split", "start p1 lane 0", "ask problem"]);
+	assert.deepEqual(h.rule("the registry is back"), ["ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["baseline", "ask split", "start p1 lane 0", "ask problem"]);
 	assert.deepEqual(h.state.notes, ["The owner ruled on the halt: the registry is back"]);
 	assert.deepEqual(h.resolve("halt"), over);
 	assert.deepEqual(statuses(h), ["blocked", "skipped", "skipped"]);
@@ -320,14 +322,6 @@ test("after a ruling every plan whose branch had commits is asked about, not onl
 	assert.deepEqual(h.rule("I moved the branches"), ["ask problem"]);
 	const did = [...h.resolve("again"), ...h.resolve("again")];
 	assert.deepEqual(did.filter((x) => x.startsWith("start")).sort(), ["start p1 lane 0", "start p2 lane 1"]);
-});
-
-test("in a run from before, a ruling starts every plan again whose branch had commits", () => {
-	const h = neitherStarts();
-	const { problems: _, ...before } = structuredClone(h.state);
-	for (const plan of before.plans) plan.why = { by: "start", reason: LEFT.reason, leftover: true };
-	h.state = { ...before, halt: { ...before.halt!, why: "leftover_branch", evidence: LEFT.reason } };
-	assert.deepEqual(h.rule("I moved the branches").filter((did) => did.startsWith("start")), ["start p1 lane 0", "start p2 lane 1"]);
 });
 
 test("after a ruling on a stop the plan whose branch had commits is asked about too, and starts again", () => {
@@ -838,6 +832,11 @@ const runs = {
 		h.report("p1-plan", stopAt("x"));
 		return h.state;
 	})(),
+	dropped: (() => {
+		const h = started();
+		h.finish({ "p1-plan": lost });
+		return h.state;
+	})(),
 	haltedMerged: haltedAfterOne().state,
 	haltedDelivered: (() => {
 		const h = haltedAfterOne();
@@ -870,6 +869,9 @@ const orders: [string, RunState, Order, RegExp | null][] = [
 	["feedback on a running run", runs.running, feedback, /^The run has not ended yet\.$/],
 	["a merge of a running run", runs.running, { do: "integrate" }, /^The run has not ended yet\.$/],
 	["a ruling without a halt", runs.complete, rule, /did not halt/],
+	["a ruling on a plan that was dropped", runs.dropped, rule, null],
+	["an empty ruling on a plan that was dropped", runs.dropped, { do: "rule", ruling: "" }, /ruling is empty/],
+	["feedback after a plan was dropped", runs.dropped, { ...feedback, paths: [] }, null],
 	["a ruling on a halt", runs.halted, rule, null],
 	["an empty ruling", runs.halted, { do: "rule", ruling: " \n" }, /ruling is empty/],
 	["feedback on a halted run", runs.halted, feedback, /^Record the owner's ruling first\.$/],

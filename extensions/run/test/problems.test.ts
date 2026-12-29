@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { orderProblems } from "../core/after.ts";
 import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { redLines } from "../core/checks.ts";
 import { dueDecisions } from "../core/decisions.ts";
+import { working } from "../core/lanes.ts";
 import { stepOf } from "../core/plans.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
@@ -636,4 +638,144 @@ test("a repair for a check's session is followed by the checks", () => {
 	assert.deepEqual(h.resolve("repair"), ["p1-repair"]);
 	assert.deepEqual(h.report("p1-repair"), ["verify p1 merge", "p1-check2"]);
 	assert.equal(h.report("p1-check2")[0], "merge p1");
+});
+
+test("a ruling after a drop: the plan runs again, its dependent is pending, and the orchestrator is asked again", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] });
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute", { status: "failed", summary: "no token" }); // the usual answer drops it
+	h.finish();
+	assert.deepEqual([h.state.halt, orderProblems(h.state, { do: "rule", ruling: "Try again." })], [null, []]);
+	h.holdProblems();
+	assert.deepEqual(h.rule("Try again."), ["ask problem"]);
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["running", "pending"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution?.do ?? null, p.reopens ?? null]), [["P1", "drop", null], ["P2", null, "P1"]]);
+	assert.equal(h.state.notes.at(-1), "The owner ruled on what was dropped: Try again.");
+	assert.deepEqual(h.resolve("again"), ["p1-execute-2"]);
+	h.finish();
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["merged", "merged"]);
+});
+
+test("a ruling after a halt for a problem: asked again, and the limit counts anew", () => {
+	const h = atReview();
+	h.alwaysRed["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	for (let i = 0; i < 3; i++) h.resolve("again");
+	assert.equal(tries(h.state, h.state.problems!.at(-1)!), 3);
+	h.resolve("halt");
+	h.finish();
+	assert.deepEqual([h.state.halt!.why, h.plan(1).status], ["problem", "blocked"]);
+	h.rule();
+	const copy = h.state.problems!.at(-1)!;
+	assert.deepEqual([h.state.halt, h.plan(1).status, copy.resolution, copy.reopens], [null, "running", null, "P4"]);
+	assert.equal(tries(h.state, copy), 0);
+});
+
+for (const how of ["cannot run", "is red"])
+	test(`a ruling after a halt for a baseline that ${how}: asked again, before the split`, () => {
+		const h = new Host({ plans: [draft("a")], baselineRed: how === "is red" ? ["test"] : [] });
+		if (how === "cannot run") h.baselineFails = ["npm ci failed"];
+		h.holdProblems();
+		h.go();
+		h.resolve("halt");
+		assert.ok(h.state.ended);
+		assert.deepEqual(h.rule(), ["ask problem"]);
+		assert.deepEqual(h.state.problems!.map((p) => [p.plan, p.kind, p.resolution?.do ?? null, p.reopens ?? null]), [
+			[null, "baseline", "halt", null], [null, "baseline", null, "P1"],
+		]);
+		assert.deepEqual([h.state.halt, h.next()], [null, []]);
+		h.opts.baselineRed = [];
+		assert.deepEqual(h.resolve("again").slice(0, 3), ["baseline", "ask split", "start p1 lane 0"]);
+	});
+
+test("a problem that is open when another lane halts the run is asked after the ruling, as it is", () => {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.report("p2-plan", stopAt("x"));
+	assert.deepEqual([h.state.halt!.plan, dueDecisions(h.state).filter((d) => d.kind === "problem")], [2, []]);
+	h.finish();
+	const before = h.state.problems;
+	assert.ok(h.rule().includes("ask problem"));
+	assert.deepEqual([h.state.problems, before!.length], [before, 1]);
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["running", "running"]);
+	assert.deepEqual(h.resolve("again"), ["p1-plan-2"]);
+});
+
+test("a run that did not halt and dropped nothing takes no ruling", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	assert.deepEqual(orderProblems(h.state, { do: "rule", ruling: "Try again." }), [
+		"The run did not halt and no plan was dropped, so there is nothing to rule on: take it as feedback.",
+	]);
+});
+
+test("one ruling reopens two dropped plans of one lane: they work one after the other", () => {
+	const h = new Host({ plans: [draft("a"), draft("b")], lanes: 1 });
+	h.finish({ "p1-execute": noBrowser, "p2-execute": noBrowser });
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["blocked", "blocked"]);
+	h.holdProblems();
+	h.rule();
+	assert.deepEqual(h.state.plans.map((p) => [p.status, p.lane]), [["running", 0], ["running", 0]]);
+	assert.deepEqual(working(h.state).map((p) => p.n), [1]);
+	assert.deepEqual(h.resolve("again"), ["ask problem", "p1-execute-2"]);
+	assert.deepEqual(h.resolve("again"), []);
+	assert.deepEqual(h.running(), ["p1-execute-2"]);
+	h.report("p1-execute-2");
+	const did = h.report("p1-review1");
+	assert.deepEqual(did.slice(0, 3), ["verify p1 merge", "merge p1", "p2-execute-2"]);
+	assert.deepEqual(working(h.state).map((p) => p.n), [2]);
+});
+
+test("one ruling reopens a plan that was dropped at its merge behind one that is not built yet: the first one merges first", () => {
+	const h = new Host({ plans: [draft("a"), draft("b")], lanes: 1 });
+	h.mergeFails[2] = "conflict";
+	h.finish({ "p1-execute": noBrowser });
+	h.mergeFails = {};
+	h.holdProblems();
+	h.rule();
+	assert.deepEqual(h.resolve("again"), ["ask problem", "p1-execute-2"]);
+	h.resolve("again");
+	assert.deepEqual(h.report("p1-execute-2"), ["p1-review1"]); // plan 2 holds no place that plan 1 needs
+	assert.deepEqual(h.report("p1-review1").slice(0, 3), ["verify p1 merge", "merge p1", "merge p2"]);
+});
+
+/**
+ * All three plans were dropped, plan 3 at this step, and one ruling opened them again. Plan 2 fits beside neither of the
+ * others, so 1 and 3 may work, and plan 2 may as soon as they do not.
+ */
+function allReopened(step: string): Host {
+	const plans = [draft("a", { paths: ["c"] }), draft("b", { paths: ["c/x", "a/x"] }), draft("c", { paths: ["a"] })];
+	const h = new Host({ plans, lanes: 2 });
+	h.finish({ "p1-plan": noBrowser, "p2-plan": noBrowser, [step]: noBrowser });
+	h.holdProblems();
+	h.rule();
+	assert.deepEqual(h.state.problems!.slice(3).map((p) => p.plan), [1, 3, 2]); // asked in this order
+	assert.deepEqual(working(h.state).map((p) => p.n), [1, 3]);
+	return h;
+}
+
+test("a plan between its review and its merge keeps its turn when one with a lower number could work instead", () => {
+	const h = allReopened("p3-review1");
+	assert.equal(h.state.integrating, 3);
+	assert.deepEqual(h.resolve("drop"), ["ask problem"]); // plan 1, and nothing is under way for plan 3 now
+	assert.deepEqual(h.resolve("again"), ["ask problem", "p3-review1-2"]);
+	assert.deepEqual(h.resolve("again"), []);
+	assert.deepEqual(h.report("p3-review1-2").slice(0, 3), ["verify p3 merge", "merge p3", "p2-plan-2"]);
+	h.finish();
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["blocked", "merged", "merged"]);
+});
+
+test("no plan begins beside a step under way that it does not fit, also when its number is lower", () => {
+	const h = allReopened("p3-execute");
+	for (let i = 0; i < 3; i++) h.resolve("again");
+	assert.deepEqual([h.running(), h.state.integrating], [["p1-plan-2", "p3-execute-2"], null]);
+	h.report("p1-plan-2", noBrowser);
+	assert.deepEqual(h.resolve("drop"), []);
+	assert.deepEqual(h.running(), ["p3-execute-2"]);
+	assert.deepEqual(h.report("p3-execute-2"), ["p2-plan-2"]); // between two steps the lower number goes first again
+	h.finish();
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["blocked", "merged", "merged"]);
 });

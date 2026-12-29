@@ -584,7 +584,7 @@ function addTools(pi: ExtensionAPI, getActive: () => AttachedRun | null): void {
 	pi.registerTool({
 		name: "run_rule",
 		label: "Go on after a ruling",
-		description: "After the report: pass on what the owner decided about the stop that halted the run. The run goes on.",
+		description: "After the report: pass on what the owner decided about what halted the run, or about a plan that was dropped. The run goes on.",
 		parameters: Type.Object({
 			ruling: Type.String({ description: "The owner's decision, so that someone who did not read the message understands it." }),
 			choices,

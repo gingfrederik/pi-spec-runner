@@ -247,3 +247,27 @@ for (const { name, step, play, what } of undone)
 	rowTest(name, { play: (played) => (played === step ? play : {}) }, {
 		kind: "step", what, also: ({ run }) => assert.equal(run.problems![0].step, step),
 	});
+
+/** `p1-execute` fails the first time. */
+const failsOnce: Sim["play"] = (step) => (step === "p1-execute" ? { status: "failed", summary: "no token" } : {});
+const summed = (run: RunState) => run.problems!.map((p) => [p.id, p.resolution?.do, p.reopens]);
+
+test("a ruling after a halt: the step is done again, and the run completes", async (t) => {
+	const { run, shown } = await simulate(t, {
+		plans: [draft("a")], play: failsOnce, answer: resolved({ do: "halt" }, { do: "again" }),
+		then: [{ do: "rule", ruling: "The token is there now." }],
+	});
+	assert.match(shown[0], /^# demo: halted\n/);
+	assert.deepEqual([run.halt, planOf(run, 1).status], [null, "merged"]);
+	assert.deepEqual(summed(run), [["P1", "halt", undefined], ["P2", "again", "P1"]]);
+});
+
+test("a ruling after a drop: the dropped plan and what was skipped for it are built", async (t) => {
+	const { run, events } = await simulate(t, {
+		plans: [draft("a"), draft("b", { depends_on: [1] })], play: failsOnce, answer: resolved({ do: "drop" }, { do: "again" }),
+		then: [{ do: "rule", ruling: "The token is there now." }],
+	});
+	assert.deepEqual([run.halt, run.plans.map((p) => p.status)], [null, ["merged", "merged"]]);
+	assert.deepEqual(summed(run), [["P1", "drop", undefined], ["P2", "again", "P1"]]);
+	heldOnly(events, 1);
+});

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { nextPlan } from "../core/lanes.ts";
+import { nextPlan, working } from "../core/lanes.ts";
 import { allowsParallel, maxLanes, newRun, type Plan, type RunState } from "../core/state.ts";
 
 const info = {
@@ -52,6 +52,32 @@ for (const [name, want, change] of cases)
 		change(Object.fromEntries(s.plans.map((p) => [p.n, p])), s);
 		const got = nextPlan(s);
 		assert.equal(got ? `${got.plan} ${got.lane}` : "", want);
+	});
+
+const beside: [string, number[], (p: Plans, s: RunState) => void][] = [
+	["nothing runs", [], (p) => { for (const x of Object.values(p)) x.status = "pending"; }],
+	["each has its lane and its paths", [2, 3, 5], () => {}],
+	["two of one lane", [2, 5], (p) => { p[3].lane = 0; }],
+	["the lane of one that waits itself is free", [2, 5], (p) => { p[3].lane = 0; p[3].paths = ["docs"]; }],
+	["paths that overlap", [2, 5], (p) => { p[3].paths = ["src/a/x"]; }],
+	["a later one without paths", [2, 5], (p) => { p[3].paths = []; }],
+	["the first one without paths", [2], (p) => { p[2].paths = []; }],
+	["a later one with a stop point", [2, 5], (p) => { p[3].stop_point = "stop"; }],
+	["the first one with a stop point", [2], (p) => { p[2].stop_point = "stop"; }],
+	["the list is not in their order", [2, 3, 5], (p) => { [p[2].n, p[5].n] = [5, 2]; }],
+	["one that something is under way for goes before a lower number", [3, 5], (p, s) => {
+		p[2].paths = ["src/b/x"];
+		s.doing = [{ work: { do: "launch", step: "p3-execute", kind: "execute", plan: 3, round: null }, since: info.started }];
+	}],
+	["one that holds the steps up to its merge goes before a lower number", [3, 5], (p, s) => { p[2].lane = 1; s.integrating = 3; }],
+];
+for (const [name, want, change] of beside)
+	test(`plans that may work side by side: ${name}`, () => {
+		const s = newRun(info);
+		s.plans = [plan(1, "merged", [], ["src/a"]), plan(2, "running", [1], ["src/a"]), plan(3, "running", [1], ["src/b"]), plan(5, "running", [1], ["docs"])];
+		[0, 1, 2].forEach((lane, i) => (s.plans[i + 1].lane = lane));
+		change(Object.fromEntries(s.plans.map((p) => [p.n, p])), s);
+		assert.deepEqual(working(s).map((p) => p.n), want);
 	});
 
 test("maxLanes and allowsParallel compute lane limits", () => {

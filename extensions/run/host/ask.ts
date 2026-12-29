@@ -7,7 +7,7 @@ import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
-import { allowed, MAX_TRIES, problemOf, tries, whereOf } from "../core/problems.ts";
+import { allowed, MAX_TRIES, problemOf, toReopen, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
 import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
@@ -410,9 +410,7 @@ export function orderedText(run: RunState, order: Order): string {
 		case "rule":
 			return [
 				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
-				...(run.halt?.why === "baseline"
-					? ["The baseline is done again, with the same setup. When the setup is wrong, for example its install command, only a new run helps."]
-					: []),
+				...(toReopen(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
 				only("waits for the next report"),
 				end,
 			].join("\n");

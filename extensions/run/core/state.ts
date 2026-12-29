@@ -12,9 +12,10 @@
  *
  * After the report the owner can order that the run goes on. A ruling on what halted it stays with the
  * step that stopped, which is done again under a new name, and reopens the plans that the halt had
- * ended. Feedback becomes a plan of its own. An order to merge becomes a delivery, with steps and checks
- * of its own: it changes no plan and no audit. Only what a session that merged the main branch left when it
- * did not end well is an open item, until another one ends well. After a delivery that merged, nothing more can
+ * ended. It also opens each problem again that ended in `halt` or `drop`, with its plan. Feedback
+ * becomes a plan of its own. An order to merge becomes a delivery, with steps and checks of its own: it
+ * changes no plan and no audit. Only what a session that merged the main branch left when it did not
+ * end well is an open item, until another one ends well. After a delivery that merged, nothing more can
  * be ordered: the integration worktree is gone. After a refused one, everything can.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
@@ -143,8 +144,7 @@ export type Plan = {
 	stop_point: string | null; // the spec's words for the stop point that ends this plan
 	carried_over: string[]; // left over from earlier plans
 	status: "pending" | "running" | "merged" | "blocked" | "skipped";
-	// blocked or skipped. leftover: only in a run from before. It did not start, because its branch has commits of an earlier attempt
-	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string; leftover?: true } | null;
+	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string } | null; // blocked or skipped
 	lane: number | null;
 	branch: string | null;
 	worktree: string | null;
@@ -212,7 +212,7 @@ export type Problem = {
 	reopens?: string; // the id of the problem that ended in `halt` or `drop`, and that a ruling opened again as this one
 };
 export type Halt = {
-	why: "stop_point" | "setup" | "split" | "problem" | "baseline" | "leftover_branch";
+	why: "stop_point" | "setup" | "split" | "problem";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it
 	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;

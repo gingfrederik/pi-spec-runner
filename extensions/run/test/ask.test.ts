@@ -698,17 +698,24 @@ test("the answer to an order to merge names each plan that is left out, and says
 	assert.ok(orderedText(skipped.state, { do: "integrate" }).includes("- plan 2 `b`: skipped, no branch\n"));
 });
 
-test("the answer to a ruling on a run from before that a red baseline halted says that the setup stays as it is", () => {
-	const h = new Host({ plans: twoPlans() });
-	h.baselineFails = ["npm ci fails"];
-	h.finish();
-	const before = { ...h.state, halt: { ...h.state.halt!, why: "baseline" as const } };
-	const ruling = { do: "rule", ruling: "try again" } as const;
-	assert.match(orderedText(before, ruling), /with the same setup\. When the setup is wrong, .*only a new run helps/);
+test("the answer to a ruling says that the problems are asked about again, and nothing of a new run", () => {
+	const again = "You are asked again about each problem that ended in `halt` or `drop`.";
+	const ruling = { do: "rule", ruling: "x" } as const;
+	const halted = new Host({ plans: twoPlans() });
+	halted.baselineFails = ["npm ci fails"];
+	halted.finish();
+	const dropped = new Host({ plans: twoPlans() });
+	dropped.finish({ "p1-plan": { status: "failed", summary: "no token" } });
+	assert.deepEqual([halted.state.halt!.why, dropped.state.halt], ["problem", null]);
+	for (const { state } of [halted, dropped]) {
+		const text = orderedText(state, ruling);
+		assert.ok(text.includes(again), text);
+		assert.ok(!text.includes("only a new run helps"), text);
+	}
 	const stopped = new Host({ plans: twoPlans() });
 	stopped.finish({ "p1-plan": stopAt(WORDS) });
-	assert.doesNotMatch(orderedText(stopped.state, ruling), /setup/);
-	assert.doesNotMatch(orderedText(before, { do: "feedback", scope: "x", paths: [] }), /setup/);
+	assert.ok(!orderedText(stopped.state, ruling).includes(again));
+	assert.ok(!orderedText(dropped.state, { do: "feedback", scope: "x", paths: [] }).includes(again));
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {

@@ -1,6 +1,6 @@
 /**
- * What the owner orders after the report. The same run goes on, by a ruling on what halted it or by
- * feedback, and ends in a new report. From here on `decide` finds the next work as always.
+ * What the owner orders after the report. The same run goes on, by a ruling on what halted it or was
+ * dropped, or by feedback, and ends in a new report. From here on `decide` finds the next work as always.
  *
  * Or the run is merged into the main branch: a delivery. It syncs, checks what came out of that, and
  * merges, or it is refused with a reason. Nothing is repaired here: the owner reads why, and can give
@@ -9,8 +9,9 @@
 import { pathProblems } from "./answers.ts";
 import { promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
-import { addPlan, haltAt, inTail, lastEndStep, skipDependents, stopOf } from "./plans.ts";
-import { addProblem, lastProblem } from "./problems.ts";
+import { working } from "./lanes.ts";
+import { addPlan, haltAt, inTail, lastEndStep, planOf, skipDependents, stopOf } from "./plans.ts";
+import { reopen, toReopen } from "./problems.ts";
 import type { Work } from "./protocol.ts";
 import { allowsParallel, deliveryTarget, type Delivery, type Plan, type RunState, type Step, type Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
@@ -29,7 +30,9 @@ export function orderProblems(state: RunState, order: Order): string[] {
 	switch (order.do) {
 		case "rule":
 			return [
-				...(state.halt ? [] : ["The run did not halt, so there is nothing to rule on: take it as feedback."]),
+				...(state.halt || toReopen(state).length
+					? []
+					: ["The run did not halt and no plan was dropped, so there is nothing to rule on: take it as feedback."]),
 				...(order.ruling.trim() ? [] : ["The ruling is empty: write what the owner decided."]),
 			];
 		case "feedback":
@@ -53,17 +56,21 @@ export function orderProblems(state: RunState, order: Order): string[] {
 	}
 }
 
-/** Changes `s`: the owner ruled on what halted the run. What the halt had ended goes on, and what stopped or failed is done again. */
+/**
+ * Changes `s`: the owner ruled on what halted the run, or was dropped. What the halt had ended goes on, what stopped is done
+ * again, and the orchestrator is asked again about each problem that ended in `halt` or `drop`.
+ */
 export function rule(s: RunState, ruling: string, at: Time): void {
-	const halt = s.halt!;
+	const { halt } = s;
 	resume(s, "ruling", ruling, at);
 	anew(s);
 	s.halt = null;
-	s.notes.push(`The owner ruled on ${halt.words ? `the stop point “${halt.words}”` : "the halt"}: ${ruling}`);
+	const what = !halt ? "what was dropped" : halt.words ? `the stop point “${halt.words}”` : "the halt";
+	s.notes.push(`The owner ruled on ${what}: ${ruling}`);
 	for (const plan of s.plans.filter((p) => p.why?.by === "stop")) {
 		const step = plan.steps.at(-1)!;
 		const { words = null } = step.report?.stop ?? {};
-		if (plan.n === halt.plan || (words !== null && words === halt.words)) {
+		if (plan.n === halt?.plan || (words !== null && words === halt?.words)) {
 			step.ruling = ruling;
 			// The stop point that ends the plan has its ruling now: nobody has to look at it after the merge.
 			if (words !== null && plan.stop_point !== null && sameStopPoint(words, plan.stop_point)) plan.stop_met = true;
@@ -71,20 +78,17 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 			// In the other lane, at another stop point: the owner has not ruled on that one.
 			haltAt(s, { why: "stop_point", plan: plan.n, words, evidence: plan.why!.reason, at });
 	}
-	if (halt.why === "stop_point" && halt.plan === null) lastEndStep(s).ruling = ruling;
+	if (halt?.why === "stop_point" && halt.plan === null) lastEndStep(s).ruling = ruling;
 
 	for (const plan of s.plans) {
-		if (plan.status === "skipped" || plan.why?.leftover) Object.assign(plan, { status: "pending", why: null });
-		else if (goesOn(plan)) {
-			Object.assign(plan, { status: "running", why: null });
-			// What the orchestrator halted for is asked again. Task 8 replaces these lines with `reopen(s, at)`.
-			const ended = lastProblem(s, plan.n);
-			if (ended?.resolution?.do === "halt") addProblem(s, ended, at).reopens = ended.id;
-		}
+		if (plan.status === "skipped") Object.assign(plan, { status: "pending", why: null });
+		else if (goesOn(plan)) Object.assign(plan, { status: "running", why: null });
 	}
+	for (const { plan } of reopen(s, at)) if (plan !== null) Object.assign(planOf(s, plan), { status: "running", why: null });
 	for (const plan of s.plans.filter((p) => p.status === "blocked" && p.why?.by !== "stop")) skipDependents(s, plan);
 	// It must merge before another plan moves the integration branch. A refused delivery can have moved that already: then it syncs again.
-	s.integrating = s.plans.find((p) => p.status === "running" && p.steps.some(inTail))?.n ?? null;
+	// One that waits for its turn to work holds no place: a plan before it could need that.
+	s.integrating = working(s).find((p) => p.steps.some(inTail))?.n ?? null;
 }
 
 /** Only the halt had blocked it, or the stop that has its ruling now. */

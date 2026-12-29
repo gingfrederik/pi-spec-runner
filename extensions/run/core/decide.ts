@@ -3,7 +3,7 @@ import { deliveryWork, openDelivery } from "./after.ts";
 import { beginsRed, lastRun, mayCheckAgain, promptDue, redNow, verdict } from "./checks.ts";
 import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
-import { nextPlan } from "./lanes.ts";
+import { nextPlan, working } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
 import { isDoing, isFinishedReview, isTail, lastReview, nextName, openFindings } from "./plans.ts";
 import { aboutStep, isHeld, lastProblem, problemOf } from "./problems.ts";
@@ -42,7 +42,7 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	const underWay = (kind: "start_plan" | "merge") => [...state.doing.map((d) => d.work), ...works].some((w) => w.do === kind);
 	const gitBusy = () => underWay("start_plan") || underWay("merge");
 	let holder = state.integrating;
-	for (const plan of state.plans.filter((p) => p.status === "running").sort((a, b) => a.n - b.n)) {
+	for (const plan of working(state)) {
 		const busy = state.doing.some(({ work }) => "plan" in work && work.plan === plan.n);
 		const work = busy ? null : planWork(state, plan, facts);
 		if (!work || (isTail(work) && holder !== null && holder !== plan.n)) continue;

@@ -22,6 +22,11 @@ function overlap(a: string, b: string): boolean {
 	return x === y || whole(x) || whole(y) || x.startsWith(`${y}/`) || y.startsWith(`${x}/`);
 }
 
+/** Neither must run alone, both have paths, and they write nowhere the same. */
+function fitTogether(a: Plan, b: Plan): boolean {
+	return [a, b].every((p) => !isExclusive(p) && p.paths.length > 0) && !a.paths.some((x) => b.paths.some((y) => overlap(x, y)));
+}
+
 export function nextPlan(state: RunState): { plan: number; lane: number } | null {
 	const running = state.plans.filter((p) => p.status === "running");
 	const taken = new Set(running.map((p) => p.lane ?? 0));
@@ -35,11 +40,26 @@ export function nextPlan(state: RunState): { plan: number; lane: number } | null
 		.filter((p) => p.status === "pending" && p.depends_on.every((n) => merged.has(n)))
 		.sort((a, b) => a.n - b.n);
 	if (!running.length) return candidates.length ? { plan: candidates[0].n, lane: 0 } : null;
-	if (running.some((p) => isExclusive(p) || !p.paths.length)) return null;
-
-	const used = running.flatMap((p) => p.paths);
-	const free = candidates.find(
-		(p) => !isExclusive(p) && p.paths.length && !p.paths.some((path) => used.some((other) => overlap(path, other))),
-	);
+	const free = candidates.find((p) => running.every((other) => fitTogether(p, other)));
 	return free ? { plan: free.n, lane } : null;
+}
+
+/**
+ * The running plans that may work now, lowest number first. A ruling can open plans again that ran one after the other, so
+ * they do not all fit beside each other.
+ *
+ * 1. First come the plans that something is under way for, and the one that holds the steps up to its merge.
+ * 2. Then the others. Both lowest number first.
+ * 3. The first one works, and each later one that may run beside those taken so far, by the rules of `nextPlan`: its lane is
+ *    free, none of them needs to run alone or lacks paths, and it writes nowhere they write.
+ *
+ * Without 1, a plan with a lower number that could work now would begin beside such a plan, or wait forever for its merge.
+ */
+export function working({ plans, doing, integrating }: RunState): Plan[] {
+	const goesFirst = ({ n }: Plan) => n === integrating || doing.some(({ work }) => "plan" in work && work.plan === n);
+	const running = plans.filter((p) => p.status === "running").sort((a, b) => a.n - b.n);
+	const taken: Plan[] = [];
+	for (const plan of [...running.filter(goesFirst), ...running.filter((p) => !goesFirst(p))])
+		if (taken.every((p) => (p.lane ?? 0) !== (plan.lane ?? 0) && fitTogether(p, plan))) taken.push(plan);
+	return taken.sort((a, b) => a.n - b.n);
 }
