@@ -798,6 +798,17 @@ test("the orchestrator's instructions list the notes and point to the owner's co
 	assert.ok(alone.endsWith(`**Owner's notes.** None.\n\n${conversation}\n`), alone);
 });
 
+test("the orchestrator's instructions say what to do when something does not work", () => {
+	const text = orchestratorText(new Host({ plans: [draft("a")] }).state, dir);
+	for (const part of [
+		"You make the judgements it asks for. When something does not work, code tells you, and you decide what happens.",
+		"**When something does not work.** The decision `problem` says what happened. Read the log. Find out whether the command, the setup, the step or the code is wrong, and answer with `run_resolve`. You may run commands to find out.",
+		"You do not edit product code: `repair` opens a step that does. You do not repair the machine: for a full disk, a service that is down or a tool that is not installed, answer `halt` and say what the owner has to do.",
+		"(`setup`, `split`, `answer`, `problem`, `compare`, `stop_check`, `revise`, `finish`)",
+		"A ruling on what halted the run, or on a plan that was dropped: `run_rule`.",
+	]) assert.ok(text.includes(part), part);
+});
+
 test("the orchestrator's instructions distinguish autonomous decisions from direct owner requests", () => {
 	const text = orchestratorText(new Host({ plans: [draft("a")] }).state, dir);
 	assert.doesNotMatch(text, /\*\*Boundaries\.\*\* Read only\./);

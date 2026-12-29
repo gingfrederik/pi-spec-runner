@@ -119,7 +119,7 @@ use `/resume` (or run `/skill:spec-runner <spec>`) to re-attach.
 
 | You type | What follows | Tool |
 |---|---|---|
-| your ruling on what stopped the run: "Keep the old name and go on" | the stopped plan goes on in its worktree, then the plans after it; if it was merged already, only those | `run_rule` |
+| your ruling on what stopped the run, or on a plan that the orchestrator dropped: "Keep the old name and go on" | the stopped or dropped plan goes on in its worktree, then the plans after it; if it was merged already, only those | `run_rule` |
 | what should be different: "slugify should turn ß into ss" | a new plan of the same run, with the same reviews and checks | `run_feedback` |
 | "merge it" (or "merge it into release/v2") | merges into the run's base branch by default, or into an optional `target_branch` | `run_integrate` |
 | "what's the status?" | shows plans, running steps, and any open decision | `run_status` |
@@ -137,9 +137,8 @@ A ruling and feedback end in a new report.
 - Only a message that you type in this session can start `run_rule`, `run_feedback`, or `run_integrate`.
 - One message is one order. A second wish is not kept: type it again after the next report.
 - When the run halted, your ruling comes first, and feedback after it.
-- A plan that is blocked because something failed does not start again, and the plans that waited for it stay
-  skipped. Ask for the work of all of them in one feedback. Only a plan whose branch had commits of an earlier
-  attempt starts again after a ruling.
+- A ruling opens every dropped plan again, with what was skipped for it. The orchestrator is asked again about
+  each, and can drop one again.
 
 **"Merge it"** takes in what is new on the target branch (the run's base branch by default, or the
 `target_branch` you named), runs checks again and merges. It does not fetch or push.
@@ -172,7 +171,7 @@ another one that looks at it again. Until one ends well, every report lists this
 - A plan's worktree is removed when the plan merges, with the ignored files in it. So commit what you change there,
   for example before a ruling. Other files that are not committed make the plan's checks red, because the checks
   would see them and the merge would not bring them. The session that repairs this commits them, or moves out what
-  it made itself. When the plan has had its one repair already, it does not merge, and they stay. In a repo without
+  it made itself. When the orchestrator drops the plan instead, it does not merge, and they stay. In a repo without
   a check for its plans it merges without them. Its worktree then stays with them, and the report names both.
 - While a command of the run works in one of its worktrees (the install command, a check, a merge), do not leave changes
   there that are not committed: when the command ends, the run undoes all of them, because it cannot tell yours from the
@@ -215,16 +214,17 @@ At the end, `npm run test:slow` has to pass.
   at the end begin again. The checks for plans run there too then, because no plan's checks saw that commit. This
   happens two times at most until your next ruling or feedback. After that the report lists as open that there is no
   audit of the final commit.
-- A plan with red checks after its work gets one repair for all of them together. When one is red after that, the
-  plan does not merge. What is red at the end becomes a new plan, together with what the audit finds missing, two
-  times at most.
+- Red checks of a plan after its work are a problem for the orchestrator, see
+  [When something stops](#when-something-stops). The plan merges only when each check is green, or red for the
+  reason it had before the run. What is red at the end becomes a new plan, together with what the audit finds
+  missing, two times at most.
 - A plan does not begin when a check is red before its first step. These begin all the same, and repair the check
   too: feedback, the new plan for what the end found, and every plan after a "merge it" that was refused.
 - A command that was red before the run counts only when it now fails for a new reason.
 - Pi has to find the skill. Commit it in `.pi/skills/` on your base branch and trust the project in Pi, or
-  install it for yourself. A missing skill ends the run at its start, and so does a command that cannot run at
-  all. A skill that is in `.pi/skills/` but not committed passes the start, and then the check's session does not
-  have it.
+  install it for yourself. A missing skill, a command that cannot run at all, an install that fails and a check
+  that is red before the run go to the orchestrator as a problem. A skill that is in `.pi/skills/` but not
+  committed passes the start, and then the check's session does not have it.
 
 **Reviews.** A plan gets at most three review rounds. The first one reads the whole change. The second and third
 check the repairs and what is new. Not only a review: any step of a plan can report a problem that holds the
@@ -242,14 +242,22 @@ configure `lane_env` (lane 0 may also have variables). Lane-cap rules:
 
 ## When something stops
 
-- When a stop point of the spec is met, or the run cannot start, the run ends with the report "halted", and
-  waits for your ruling. See [After the report](#after-the-report).
-- It halts too when a plan's branch has commits of an earlier attempt. Before your ruling, remove its
-  worktree if it has one, and remove the branch, or rename it to keep the commits.
+- When something does not work (the install, a check before the first plan, or a plan's start, check, step or
+  merge), the orchestrator decides with `run_resolve` what happens: do it again, have a step repair it, accept
+  checks that are red before the run, drop the plan, or halt the run. Doing it again and a repair are taken 3 times
+  together for one plan and kind of failure. The orchestrator never repairs your machine: it halts and says what
+  you have to do.
+- The run halts when a stop point of the spec is met, when the orchestrator answers a problem with `halt` or gives
+  no answer to it, and when it gives no setup or no split. It ends with the report "halted", and waits for your
+  ruling. See [After the report](#after-the-report).
+- A plan's branch with commits of an earlier attempt is such a problem: the run never discards the commits, and
+  does not halt by itself. For the plan to start, remove its worktree if it has one, and remove the branch, or
+  rename it to keep the commits. When the run has halted or dropped the plan for this, do that before your ruling.
 - A step's session that dies, or in which nothing happens for a long time, is opened again, twice at
-  most; then the step counts as failed. Sleep intervals are subtracted rather than resetting elapsed
-  awake time; `ask_run` and `run_checks` emit heartbeats while waiting; truly silent or hung tools
-  time out after 30 minutes. An outage or a usage limit of the model is waited out, for up to 8 days.
+  most; then the step counts as failed, and a failed step of a plan is such a problem. Sleep intervals are
+  subtracted rather than resetting elapsed awake time; `ask_run` and `run_checks` emit heartbeats while waiting;
+  truly silent or hung tools time out after 30 minutes. An outage or a usage limit of the model is waited out,
+  for up to 8 days.
 - After a reboot, or when Pi, tmux, or Rex exits, the run waits on disk. Resuming the session with
   `/resume` (or Rex's normal interactive Pi session resume) automatically re-attaches the run via its
   session role entry; otherwise run `/skill:spec-runner <spec>` again to attach it in the current
