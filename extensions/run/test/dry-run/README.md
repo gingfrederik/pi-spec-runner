@@ -79,7 +79,7 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
 | The report has both checks, and `AGENTS.md` as the file that asks for them | the table "Checks" in `report.md` |
 | "Only you can do" has each thing once, and nothing that the run did | `report.md` |
 | The model answers with the right tool the first time | `call_refused`, `turn_ended` and `fell_back` in `events.jsonl` |
-| No turn of the model for a report that is `done` | the orchestrator's session file has one message of ours for each decision |
+| No turn of the model for a report that is `done` and opens no problem | the orchestrator's session file has one message of ours for each decision |
 | Plans merged with `--no-ff`, their worktrees and branches gone, `main` unmoved | `git log --graph`, `git worktree list`, `git rev-parse main` |
 | The report is true, also its opening, which the model writes | `report.md`, read next to `run.json` |
 | Only the orchestrator's window is left | `tmux -L "$S" list-windows -a`, `rex window ls -s "$S"` |

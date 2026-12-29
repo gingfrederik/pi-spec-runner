@@ -103,7 +103,8 @@ and shell/terminal state such as `PWD`, `OLDPWD`, `SHLVL`, `TERM*`, `SHELL`). Pr
 **Writing to the orchestrator.** You can type into this session during a run. It answers, and records
 what you decide with `run_note`, which can also change plans that have not started or add, update, or
 remove `setup.env` entries mid-run (`env`) for subsequent checks and step sessions. A running step
-does not see it, and while the run goes on, no message gets it past a stop point or a red check.
+does not see it, and while the run goes on, no message gets it past a stop point or a red check of a plan. Checks
+that are red before the run the orchestrator can accept.
 
 **Multiple runs in one session.** Once a run has ended, you can keep working in the same session or
 call `/skill:spec-runner <other-spec>` to detach the ended run and start another one cleanly.
@@ -122,7 +123,7 @@ use `/resume` (or run `/skill:spec-runner <spec>`) to re-attach.
 | your ruling on what stopped the run, or on a plan that the orchestrator dropped: "Keep the old name and go on" | the stopped or dropped plan goes on in its worktree, then the plans after it; if it was merged already, only those | `run_rule` |
 | what should be different: "slugify should turn ß into ss" | a new plan of the same run, with the same reviews and checks | `run_feedback` |
 | "merge it" (or "merge it into release/v2") | merges into the run's base branch by default, or into an optional `target_branch` | `run_integrate` |
-| "what's the status?" | shows plans, running steps, and any open decision | `run_status` |
+| "what's the status?" | shows plans, running steps, open problems, and any open decision | `run_status` |
 | a question | an answer, and nothing else | |
 | a direct request (rebase, inspect/run app or simulator, small edit, push, deploy, worktree cleanup) | performed directly using normal tools | |
 
@@ -186,9 +187,9 @@ another one that looks at it again. Until one ends well, every report lists this
 - What you have not committed in your main checkout stays as it is.
 
 **When a new run is needed.** After a finished merge. And when a run could not start because a command is wrong or
-a skill is missing, because a ruling on that only tries the same again. Commit the repair on your base branch: a run
-starts from its commits. For every new run give the spec a new file name. Another date or `-design` at the end is
-not enough.
+a skill is missing, because a ruling on that does not change the command, and brings no skill. Commit the repair on
+your base branch: a run starts from its commits. For every new run give the spec a new file name. Another date or
+`-design` at the end is not enough.
 
 ## What the repo decides
 
@@ -227,7 +228,7 @@ At the end, `npm run test:slow` has to pass.
   committed passes the start, and then the check's session does not have it.
 
 **Reviews.** A plan gets at most three review rounds. The first one reads the whole change. The second and third
-check the repairs and what is new. Not only a review: any step of a plan can report a problem that holds the
+check the repairs and what is new. Not only a review: any step of a plan can report a finding that holds the
 merge until a repair has answered it. What is still open after the third round merges all the same, and the
 report lists it under "Open items". What must never merge has to be a check.
 
@@ -244,9 +245,10 @@ configure `lane_env` (lane 0 may also have variables). Lane-cap rules:
 
 - When something does not work (the install, a check before the first plan, or a plan's start, check, step or
   merge), the orchestrator decides with `run_resolve` what happens: do it again, have a step repair it, accept
-  checks that are red before the run, drop the plan, or halt the run. Doing it again and a repair are taken 3 times
-  together for one plan and kind of failure. The orchestrator never repairs your machine: it halts and says what
-  you have to do.
+  checks that are red before the run, drop the plan, or halt the run. Not every answer fits every problem: before
+  the first plan there is nothing to drop, and a step can repair only a plan that has started. Doing it again and a
+  repair are taken 3 times together for one plan and kind of failure. The orchestrator never repairs your machine:
+  it halts and says what you have to do.
 - The run halts when a stop point of the spec is met, when the orchestrator answers a problem with `halt` or gives
   no answer to it, and when it gives no setup or no split. It ends with the report "halted", and waits for your
   ruling. See [After the report](#after-the-report).
