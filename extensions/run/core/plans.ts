@@ -196,12 +196,9 @@ export function lastReview(plan: Plan): Step | null {
 	return plan.steps.findLast((s) => s.kind === "review" && s.report?.status === "done") ?? null;
 }
 
-/** A step that repairs what went wrong. A run from before calls it `redfix`. */
-export const isRepair = ({ kind }: { kind: StepKind }) => kind === "repair" || kind === "redfix";
-
 /** The steps that changed what the executor had built: its own summary knows nothing of them. */
 export function changedBy(plan: Plan): Step[] {
-	return plan.steps.filter((s) => (isRepair(s) || ["sync", "fix"].includes(s.kind)) && s.report?.status === "done");
+	return plan.steps.filter((s) => ["sync", "fix", "repair"].includes(s.kind) && s.report?.status === "done");
 }
 
 /** Two works with the same key are the same work. A plan never has two of one kind at a time. */

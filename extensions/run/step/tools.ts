@@ -181,7 +181,6 @@ const OF_KIND: Partial<Record<StepKind, TProperties>> = {
 	},
 	fix: { answers: ANSWERS },
 	repair: { answers: ANSWERS },
-	redfix: { answers: ANSWERS },
 	check: {
 		not_checked: Type.Optional(Type.Array(Type.String(), { description: "What the check asks for and you could not check, each with the reason." })),
 		evidence: Type.Optional(Type.Array(Type.String(), { description: "Files that show what you saw." })),

@@ -1,7 +1,7 @@
 /** What a step's report means. */
 import { badSync, refuse } from "./after.ts";
 import { lastRun, problemWhenRed } from "./checks.ts";
-import { block, isRepair, stepOf, stopOf, stopRun } from "./plans.ts";
+import { block, stepOf, stopOf, stopRun } from "./plans.ts";
 import type { Audit, CheckRun, Delivery, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
@@ -18,7 +18,6 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	if (audit) return step.kind === "check" ? takeCheckOutside(audit, step, report) : takeAudit(audit, report);
 	if (!plan) return;
 	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
-	if (step.kind === "fix" || isRepair(step)) return takeAnswers(plan, name, report.answers ?? []);
 	switch (step.kind) {
 		case "plan":
 			return takePlan(s, plan, name, report);
@@ -28,6 +27,9 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 		case "check":
 			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
 			return takeCheck(s, plan, step, report.findings, report.not_checked, at);
+		case "fix":
+		case "repair":
+			return takeAnswers(plan, name, report.answers ?? []);
 	}
 }
 

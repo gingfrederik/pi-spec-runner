@@ -13,7 +13,7 @@ import type { StepProcess } from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
 import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
-import { atRedfix, blockers, draft, Host } from "./host.ts";
+import { blockers, draft } from "./host.ts";
 import { aDraft, commit, git, makeTmp, type T, until, write } from "./repo.ts";
 import { atEnd, isOpen, Sim, simRun } from "./sim.ts";
 
@@ -98,16 +98,6 @@ test("a fix gets the findings in a file, and a sync is told what merged", async 
 	const launch = fs.readFileSync(s.dir.step("p2-sync").launch, "utf8");
 	assert.match(launch, /these plans merged:\n- plan 1 `a`: did p1-execute/);
 	assert.match(launch, /export SIM='yes'\n[\s\S]*'--sim'/);
-});
-
-test("a redfix of a run from before that is opened again gets the findings in a file", (t) => {
-	const before = new Host({ plans: [draft("a")] });
-	before.go();
-	atRedfix(before);
-	const s = setUp(t, { setup: before.state.setup, plans: before.state.plans });
-	const { prompt } = s.host["launchOf"]({ do: "launch", step: "p1-redfix", kind: "redfix", plan: 1, round: null });
-	assert.match(prompt, /Verification fails: test/);
-	assert.match(fs.readFileSync(path.join(s.dir.step("p1-redfix").root, "findings.md"), "utf8"), /## F2\n[\s\S]*filed by: p1-fix1\n/);
 });
 
 test("a question reaches the state, and its answer reaches the file with its other fields", async (t) => {

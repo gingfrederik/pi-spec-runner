@@ -72,8 +72,7 @@ export function allowsParallel(state: RunState): boolean {
 	return maxLanes(state.setup) !== 1;
 }
 
-export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "repair" | "check" | "audit"
-	| "redfix"; // of a run from before: read as a repair without a problem; no new step gets it
+export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "repair" | "check" | "audit";
 export type Filed = { text: string; category: string; blocking: boolean };
 export type StepReport = {
 	step: string;
