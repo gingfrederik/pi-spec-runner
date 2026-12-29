@@ -109,6 +109,7 @@ export type Step = {
 	reopened: number; // the reopenings that count
 	report: StepReport | null;
 	ruling: string | null; // the owner's, on what this step stopped for
+	problem?: string; // kind repair: the problem it works on
 };
 export type FindingAnswer = {
 	result: "fixed" | "rejected" | "deferred";
@@ -197,8 +198,21 @@ export type Question = {
 	delivered: boolean; // the step can read the answer
 };
 export type Choice = { choice: string; reason: string; alternatives: string[] };
+export type Resolve = "again" | "repair" | "accept" | "drop" | "halt";
+/** note: with `again` for a step. instructions: with `repair`. */
+export type Resolution = { do: Resolve; why: string; at: Time; note?: string; instructions?: string };
+export type Problem = {
+	id: string; // P1, P2, …
+	at: Time;
+	plan: number | null; // null: before the first plan
+	kind: "baseline" | "start" | "checks" | "merge" | "step";
+	step: string | null; // kind step: the step it is about
+	what: string;
+	resolution: Resolution | null; // null: open
+	reopens?: string; // the id of the problem that ended in `halt` or `drop`, and that a ruling opened again as this one
+};
 export type Halt = {
-	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
+	why: "stop_point" | "setup" | "split" | "problem" | "baseline" | "leftover_branch";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it
 	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;
@@ -245,6 +259,7 @@ export type RunState = RunInfo & {
 	questions: Question[];
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
+	problems?: Problem[]; // missing in a `run.json` from before: nothing is open
 	halt: Halt | null;
 	// The model's share of the report. text: its first lines, null when it wrote none. owner_tasks: what is left to the owner, in
 	// short; without it the report has what the steps wrote. key_choices: curated choices for the report; without it all choices show
@@ -271,6 +286,7 @@ export function newRun(info: RunInfo): RunState {
 		questions: [],
 		choices: [],
 		warnings: [],
+		problems: [],
 		halt: null,
 		opening: null,
 		ended: null,

@@ -13,7 +13,7 @@ export type Facts = {
 	owner_present: boolean; // the owner is typing or talking to the orchestrator
 };
 
-export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null; check?: string };
+export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null; check?: string; problem?: string };
 /** Work with an effect. The host records it with `intended`, does it, and sends the result. */
 export type Work =
 	| { do: "baseline" }
