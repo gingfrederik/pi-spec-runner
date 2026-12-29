@@ -544,7 +544,7 @@ test("a plan that the host before had begun is tried again at most five times", 
 	};
 	s.host.start();
 	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
-	assert.deepEqual([tries, s.host.state.plans[0].status], [6, "blocked"]);
+	assert.deepEqual([tries, s.host.state.problems!.map((p) => [p.kind, p.plan])], [6, [["start", 1]]]);
 });
 
 test("a plan that this host starts is not tried again", async (t) => {
@@ -552,7 +552,7 @@ test("a plan that this host starts is not tried again", async (t) => {
 	write(s.repo, { ".worktrees/demo-1-a/a.txt": "" });
 	s.host.start();
 	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
-	assert.equal(s.host.state.plans[0].status, "blocked");
+	assert.deepEqual(s.host.state.problems!.map((p) => [p.kind, p.plan]), [["start", 1]]);
 });
 
 /** The host before had begun to merge the run into the main branch. The run changed a.txt. */

@@ -38,20 +38,21 @@ function nextWorks(state: RunState, facts: Facts): Work[] {
 	}
 
 	// Starting and merging a plan both change the git directory that all worktrees share: one at a time.
-	const starting = state.doing.some(({ work }) => work.do === "start_plan");
 	const works: Work[] = [];
+	const underWay = (kind: "start_plan" | "merge") => [...state.doing.map((d) => d.work), ...works].some((w) => w.do === kind);
+	const gitBusy = () => underWay("start_plan") || underWay("merge");
 	let holder = state.integrating;
 	for (const plan of state.plans.filter((p) => p.status === "running").sort((a, b) => a.n - b.n)) {
 		const busy = state.doing.some(({ work }) => "plan" in work && work.plan === plan.n);
 		const work = busy ? null : planWork(state, plan, facts);
 		if (!work || (isTail(work) && holder !== null && holder !== plan.n)) continue;
 		if (isTail(work)) holder = plan.n;
-		if (work.do !== "merge" || !starting) works.push(work);
+		const waits = (work.do === "merge" && underWay("start_plan")) || (work.do === "start_plan" && gitBusy());
+		if (!waits) works.push(work);
 	}
-	const gitBusy = starting || [...state.doing.map((d) => d.work), ...works].some((w) => w.do === "merge");
 	// What the last merge showed can halt the run or change the plans.
 	const unsettled = dueDecisions(state).some((d) => d.kind === "stop_check" || d.kind === "revise");
-	const next = gitBusy || unsettled ? null : nextPlan(state);
+	const next = gitBusy() || unsettled ? null : nextPlan(state);
 	if (next) works.push({ do: "start_plan", ...next });
 	return works;
 }
@@ -70,6 +71,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		...(problem !== undefined && { problem }),
 	});
 	const verify = (stage: "start" | "merge"): Work => ({ do: "verify", plan: n, stage });
+	if (!plan.worktree) return { do: "start_plan", plan: n, lane: plan.lane ?? 0 }; // it could not start, and that is done again
 	const run = lastRun(plan);
 	if (!run) return verify("start");
 	const latest = steps.at(-1);

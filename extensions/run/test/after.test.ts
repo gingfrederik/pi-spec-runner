@@ -276,6 +276,8 @@ test("a ruling on an end check's stop repeats that session, and keeps the audit 
 	assert.deepEqual([h.report("end1-check4"), outcome(h.state).result, h.state.audits.length], [over, "complete", 1]);
 });
 
+const LEFT = { reason: "it has 3 commits", leftover: true };
+
 test("a run that could not start tries again after a ruling", () => {
 	const none = new Host({ plans: [draft("a")] });
 	none.answer = () => "none";
@@ -288,30 +290,47 @@ test("a run that could not start tries again after a ruling", () => {
 	h.send({ type: "decided", decision: { kind: "setup" }, answer: h.answerDefault({ kind: "setup" }) });
 	h.send({ type: "intended", work: { do: "baseline" }, session_id: null });
 	h.send({ type: "baseline_failed", reason: "npm ci failed" });
-	h.startFails[1] = { reason: "demo-1 has 3 commits", leftover: true };
+	h.startFails[1] = LEFT;
 	h.go();
-	assert.deepEqual(h.rule("the registry is back"), ["baseline", "ask split", "start p1 lane 0", ...over]);
+	h.holdProblems();
+	assert.deepEqual(h.rule("the registry is back"), ["baseline", "ask split", "start p1 lane 0", "ask problem"]);
 	assert.deepEqual(h.state.notes, ["The owner ruled on the halt: the registry is back"]);
+	assert.deepEqual(h.resolve("halt"), over);
 	assert.deepEqual(statuses(h), ["blocked", "skipped", "skipped"]);
 	h.startFails = {};
-	assert.deepEqual(h.rule("I moved the branch"), ["start p1 lane 0", "verify p1 start", "p1-plan"]);
+	assert.deepEqual(h.rule("I moved the branch"), ["ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["start p1 lane 0", "verify p1 start", "p1-plan"]);
 	assert.deepEqual(h.state.plans.map((p) => [p.status, p.why]), [["running", null], ["pending", null], ["pending", null]]);
 });
 
-const LEFT = { reason: "it has 3 commits", leftover: true };
-
-test("a ruling starts every plan again whose branch had commits, not only the one that halted the run", () => {
+/** Both plans could not start, and only the problem of plan 1 is answered: with `halt`. */
+const neitherStarts = () => {
 	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })] });
-	while (!h.next()[0].startsWith("start p")) h.perform(h.decide()[0]);
-	// Git is at work for both lanes at once.
-	for (const plan of [1, 2]) h.send({ type: "intended", work: { do: "start_plan", plan, lane: plan - 1 }, session_id: null });
-	for (const plan of [1, 2]) h.send({ type: "start_failed", plan, ...LEFT });
+	h.startFails = { 1: LEFT, 2: LEFT };
+	h.holdProblems();
 	h.go();
+	h.resolve("halt");
+	h.startFails = {};
+	return h;
+};
+
+test("after a ruling every plan whose branch had commits is asked about, not only the one that halted the run", () => {
+	const h = neitherStarts();
 	assert.deepEqual([statuses(h), h.state.halt!.plan], [["blocked", "blocked"], 1]);
+	assert.deepEqual(h.rule("I moved the branches"), ["ask problem"]);
+	const did = [...h.resolve("again"), ...h.resolve("again")];
+	assert.deepEqual(did.filter((x) => x.startsWith("start")).sort(), ["start p1 lane 0", "start p2 lane 1"]);
+});
+
+test("in a run from before, a ruling starts every plan again whose branch had commits", () => {
+	const h = neitherStarts();
+	const { problems: _, ...before } = structuredClone(h.state);
+	for (const plan of before.plans) plan.why = { by: "start", reason: LEFT.reason, leftover: true };
+	h.state = { ...before, halt: { ...before.halt!, why: "leftover_branch", evidence: LEFT.reason } };
 	assert.deepEqual(h.rule("I moved the branches").filter((did) => did.startsWith("start")), ["start p1 lane 0", "start p2 lane 1"]);
 });
 
-test("a ruling on a stop also starts the plan again whose branch had commits, and what waited for it", () => {
+test("after a ruling on a stop the plan whose branch had commits is asked about too, and starts again", () => {
 	const plans = [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"], depends_on: [2] }), draft("d", { depends_on: [3] })];
 	const h = started({ lanes: 2, plans });
 	const perform = h.perform.bind(h);
@@ -325,13 +344,10 @@ test("a ruling on a stop also starts the plan again whose branch had commits, an
 	merge(h, 2);
 	assert.deepEqual([statuses(h), h.state.halt!.words], [["blocked", "merged", "blocked", "skipped"], "stop when slow"]);
 
-	h.startFails[3] = LEFT;
-	h.rule("slow is fine");
-	assert.deepEqual([h.state.halt?.why, h.state.halt?.plan, h.plan(1).status], ["leftover_branch", 3, "running"]); // now the owner hears of it
-	h.startFails = {};
-	h.report("p1-plan-2");
-	assert.ok(h.state.ended);
-	h.rule("I moved the branch");
+	h.holdProblems();
+	assert.deepEqual(h.rule("slow is fine"), ["ask problem", "p1-plan-2"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.kind, p.plan, p.what]), [["start", 3, LEFT.reason]]);
+	assert.equal(h.resolve("again")[0], "start p3 lane 1");
 	assert.deepEqual(statuses(h), ["running", "merged", "running", "pending"]);
 });
 

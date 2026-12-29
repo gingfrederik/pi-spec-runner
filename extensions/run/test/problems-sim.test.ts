@@ -10,7 +10,7 @@ import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { Problem, RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
 import { draft } from "./host.ts";
-import { aRun, commit, makeTmp, write } from "./repo.ts";
+import { aRun, commit, git, makeTmp, write } from "./repo.ts";
 import { aCheck, type Sim, simulate, type SimModel, type Simulated } from "./sim.ts";
 
 type ProblemAnswer = Extract<Answer, { kind: "problem" }>;
@@ -96,16 +96,20 @@ test("a problem that nobody answers halts the run, and nothing is thrown away", 
 });
 
 /** The case is a problem of plan 1, in a run that has a plan `b` beside it. Dropped, only plan 1 ends. */
-function rowTest(name: string, x: Partial<Simulated>, { kind, what }: { kind: Problem["kind"]; what: RegExp }): void {
+function rowTest(name: string, x: Partial<Simulated>, { kind, what, also }: {
+	kind: Problem["kind"]; what: RegExp; also?: (ended: Awaited<ReturnType<typeof simulate>>) => void;
+}): void {
 	test(`${name}: a problem that holds only its plan`, async (t) => {
-		const { run, events } = await simulate(t, {
+		const ended = await simulate(t, {
 			plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2, answer: resolved({ do: "drop" }), ...x,
 		});
+		const { run, events } = ended;
 		const [problem] = run.problems!;
 		assert.deepEqual([problem.kind, problem.plan], [kind, 1]);
 		assert.match(problem.what, what);
 		assert.deepEqual(run.plans.map((p) => p.status), ["blocked", "merged"]);
 		heldOnly(events, 1);
+		also?.(ended);
 	});
 }
 
@@ -133,6 +137,52 @@ rowTest(
 );
 rowTest("red before the merge", { play: leaving({ "p1-execute": { "health.txt": "bad\n" } }) }, { kind: "checks", what: /^red before its merge: health\n/ });
 rowTest("checks that could not be done", { play: leavesAFile }, { kind: "checks", what: /^red before its merge: health; the checks could not be done: / });
+
+rowTest(
+	"a plan whose install fails",
+	{ install: 'case "$PWD" in *demo-1-a) exit 1;; esac' },
+	{ kind: "start", what: /^the install command failed/ },
+);
+
+const dropped = resolved({ do: "drop" });
+/** A branch of plan 1 with one commit is there before the plans are. */
+const earlierAttempt: SimModel["answer"] = (d, state) => {
+	if (d.kind === "split") {
+		const own = git(state.main_checkout, "commit-tree", "-p", "demo", "-m", "earlier", "demo^{tree}");
+		git(state.main_checkout, "branch", "demo-1-a", own);
+	}
+	return dropped(d, state);
+};
+rowTest("a plan whose branch has commits of an earlier attempt", { answer: earlierAttempt }, {
+	kind: "start",
+	what: /commit of an earlier attempt/,
+	also: ({ run, repo }) => {
+		assert.equal(run.halt, null);
+		assert.equal(git(repo, "log", "-1", "--format=%s", "demo-1-a"), "earlier");
+	},
+});
+
+/** The merge of plan 1 cannot be done, because the integration worktree is on another branch, until a problem is answered. */
+function onAnotherBranch(...answers: Parameters<typeof resolved>): Partial<Simulated> {
+	const answer = resolved(...answers);
+	return {
+		play: (step, _, sim) => {
+			if (step === "p1-review1") git(sim.run.integration_worktree, "switch", "-q", "-c", "elsewhere");
+			return {};
+		},
+		answer: (d, state) => {
+			if (d.kind === "problem") git(state.integration_worktree, "switch", "-q", "demo");
+			return answer(d, state);
+		},
+	};
+}
+rowTest("a merge that fails", onAnotherBranch({ do: "drop" }), { kind: "merge", what: /is on .*, not on demo/ });
+
+test("a merge that fails and is done again merges", async (t) => {
+	const { run } = await simulate(t, { plans: [draft("a")], ...onAnotherBranch({ do: "again" }) });
+	assert.deepEqual([resolutions(run), run.problems![0].kind, planOf(run, 1).status], [["again"], "merge", "merged"]);
+	assert.deepEqual(planOf(run, 1).steps.map((s) => s.name), ["p1-plan", "p1-execute", "p1-review1"]);
+});
 
 test("a check that is red once before the merge: done again, the plan merges", async (t) => {
 	const flag = path.join(makeTmp(t), "flag");

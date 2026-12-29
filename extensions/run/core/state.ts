@@ -144,7 +144,7 @@ export type Plan = {
 	stop_point: string | null; // the spec's words for the stop point that ends this plan
 	carried_over: string[]; // left over from earlier plans
 	status: "pending" | "running" | "merged" | "blocked" | "skipped";
-	// blocked or skipped. leftover: it did not start, because its branch has commits of an earlier attempt
+	// blocked or skipped. leftover: only in a run from before. It did not start, because its branch has commits of an earlier attempt
 	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string; leftover?: true } | null;
 	lane: number | null;
 	branch: string | null;

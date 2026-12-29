@@ -116,8 +116,10 @@ test("a halt before any plan says why it came", () => {
 test("a halt for a branch left over says why it came", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.startFails[1] = { reason: "the branch demo-1 has commits", leftover: true };
-	h.finish();
-	assertHalt(h, ["The run stopped: the branch demo-1 has commits"]);
+	h.holdProblems();
+	h.go();
+	h.resolve("halt", { why: "remove the branch demo-1" });
+	assertHalt(h, ["The run stopped: remove the branch demo-1"]);
 });
 
 test("an open check that never ran reads differently from a red one", () => {

@@ -576,9 +576,10 @@ test("a halt without words shows its evidence", () => {
 test("a halt that is no stop point says why it came", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.startFails[1] = { reason: "the branch demo-1 has commits", leftover: true };
-	const asked = recording(h);
+	const halt = { kind: "problem", do: "halt", why: "remove the branch demo-1" } as const;
+	const asked = recording(h, (d) => (d.kind === "problem" ? halt : h.answerDefault(d)));
 	h.finish();
-	textFor(asked, "finish", ["The run halted (`leftover_branch`)", "the branch demo-1 has commits"]);
+	textFor(asked, "finish", ["The run halted (`problem`)", "remove the branch demo-1"]);
 });
 
 const minutesAfter = (time: string, minutes: number) => new Date(Date.parse(time) + minutes * 60_000).toISOString();

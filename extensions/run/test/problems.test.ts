@@ -430,3 +430,103 @@ test("a redfix of a run from before that did not open is opened again, and done 
 	assert.deepEqual(h.state.doing.map((d) => d.work), [{ do: "launch", step: "p1-repair", kind: "repair", plan: 1, round: null }]);
 	assert.deepEqual(h.report("p1-repair"), ["p1-review2"]); // it answered a blocking finding that the redfix had filed
 });
+
+test("a plan that cannot start is a problem: it keeps its lane, and the other lane goes on", () => {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
+	h.startFails[1] = { reason: "install failed", leftover: false };
+	h.holdProblems();
+	const did = h.go();
+	assert.deepEqual([h.plan(1).status, h.plan(1).lane, h.plan(1).worktree], ["running", 0, null]);
+	assert.ok(did.includes("start p2 lane 1") && h.running().includes("p2-plan"), did.join(", "));
+	delete h.startFails[1];
+	assert.deepEqual(h.resolve("again").slice(0, 3), ["start p1 lane 0", "verify p1 start", "p1-plan"]);
+});
+
+test("a branch with commits of an earlier attempt is a problem of the start, and no halt", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] });
+	h.startFails[1] = { reason: "demo-1 has 3 commits", leftover: true };
+	h.holdProblems();
+	h.go();
+	const { at, ...problem } = h.state.problems![0];
+	assert.deepEqual(problem, { id: "P1", plan: 1, kind: "start", step: null, what: "demo-1 has 3 commits", resolution: null });
+	assert.equal(h.state.halt, null);
+	h.resolve("drop");
+	assert.deepEqual(h.state.plans.map((p) => [p.status, p.why]), [
+		["blocked", { by: "start", reason: "demo-1 has 3 commits" }],
+		["skipped", { by: "dependency", reason: "plan 1 is blocked" }],
+	]);
+	assert.equal(h.state.halt, null);
+});
+
+test("a merge that fails is a problem: again merges, and a repair is followed by the checks", () => {
+	const failing = () => {
+		const h = atReview();
+		h.mergeFails[1] = "conflict";
+		assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "merge p1", "ask problem"]);
+		const { kind, plan, step, what } = h.state.problems![0];
+		assert.deepEqual({ kind, plan, step, what }, { kind: "merge", plan: 1, step: null, what: "conflict" });
+		assert.deepEqual([h.state.integrating, h.plan(1).status, h.next()], [1, "running", []]);
+		delete h.mergeFails[1];
+		return h;
+	};
+	const again = failing();
+	assert.equal(again.resolve("again")[0], "merge p1");
+	assert.equal(again.plan(1).status, "merged");
+	const repair = failing();
+	assert.deepEqual(repair.resolve("repair"), ["p1-repair"]);
+	assert.deepEqual(repair.report("p1-repair").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+/** Plan 1 has a problem of its start, plan 2 plans in the other lane, and plan 3 waits for plan 2. The failure is gone. */
+function besideAStart(): Host {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"], depends_on: [2] })], lanes: 3 });
+	h.startFails[1] = { reason: "install failed", leftover: false };
+	h.holdProblems();
+	h.go();
+	delete h.startFails[1];
+	return h;
+}
+
+test("a start that is done again waits while another plan merges", () => {
+	const h = besideAStart();
+	h.send({ type: "intended", work: { do: "merge", plan: 2 }, session_id: null });
+	assert.deepEqual(h.resolve("again"), []);
+	assert.ok(!h.next().includes("start p1 lane 0"));
+	h.send({ type: "merged", plan: 2, commit: "m2", leaked_plan_files: [], stayed: null });
+	h.perform(h.decide()[0]); // the revision
+	assert.deepEqual(h.next(), ["start p1 lane 0"]); // plan 3 could start too, but not beside it
+	h.perform(h.decide()[0]);
+	assert.deepEqual(h.next(), ["verify p1 start", "start p3 lane 1"]);
+});
+
+test("no merge begins beside a start that is done again", () => {
+	const h = besideAStart();
+	h.report("p2-plan");
+	h.report("p2-execute");
+	const go = h.go.bind(h);
+	h.go = () => []; // the test does each work itself
+	h.report("p2-review1");
+	h.perform(h.decide()[0]); // the checks
+	assert.deepEqual(h.next(), ["merge p2"]);
+	h.resolve("again");
+	assert.deepEqual(h.next(), ["start p1 lane 0"]);
+	h.send({ type: "intended", work: { do: "start_plan", plan: 1, lane: 0 }, session_id: null });
+	assert.deepEqual(h.next(), []);
+	h.send({ type: "plan_started", plan: 1, branch: "demo-1", worktree: "/r/.worktrees/demo-1" });
+	assert.deepEqual(go().slice(0, 3), ["verify p1 start", "p1-plan", "merge p2"]);
+});
+
+test("two starts that are done again go one after the other", () => {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
+	for (const plan of [1, 2]) h.startFails[plan] = { reason: "install failed", leftover: false };
+	h.holdProblems();
+	h.go();
+	const go = h.go.bind(h);
+	h.go = () => [];
+	h.resolve("again");
+	h.perform(h.decide()[0]); // the second problem is asked about
+	h.resolve("again");
+	h.startFails = {};
+	assert.deepEqual(h.next(), ["start p1 lane 0"]);
+	assert.deepEqual(go().filter((did) => did.startsWith("start")), ["start p1 lane 0", "start p2 lane 1"]);
+});

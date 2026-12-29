@@ -143,12 +143,13 @@ test("a red check is a problem, also when the plan got a commit since: the check
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem", "p1-repair"]);
 });
 
-test("a check that brings a commit each time does not run for ever: git refuses the merge, and that blocks the plan", () => {
+test("a check that brings a commit each time does not run for ever: git refuses the merge, and that is a problem", () => {
 	const h = toReview();
 	h.facts.stale = [1];
 	const work = h.work.bind(h);
 	h.work = (w) => (w.do === "merge" ? h.send({ type: "merge_failed", plan: w.plan, reason: "moved", stale: true }) : work(w));
 	assert.deepEqual(h.report("p1-review1").slice(0, 4), ["verify p1 merge", "verify p1 merge", "verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.kind, p.what]), [["merge", "moved"]]);
 	assert.deepEqual(h.plan(1).why, { by: "merge", reason: "moved" });
 });
 

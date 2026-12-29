@@ -44,23 +44,25 @@ test("a step that does not open is launched once more, then it is failed", () =>
 	assert.deepEqual([h.plan(1).steps.length, h.plan(1).steps[0].report?.status, h.plan(1).status], [1, "failed", "blocked"]);
 });
 
-test("a plan that cannot start, and one that cannot merge, are blocked", () => {
+test("a plan that cannot start, and one that cannot merge, are blocked once the orchestrator drops them", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.startFails[1] = { reason: "install failed", leftover: false };
 	h.mergeFails[2] = "conflict";
-	h.go();
-	for (const step of ["p2-plan", "p2-execute", "p2-review1"]) h.report(step);
+	assert.deepEqual(h.go().slice(-5), ["start p1 lane 0", "ask problem", "start p2 lane 0", "verify p2 start", "p2-plan"]);
+	h.report("p2-plan");
+	h.report("p2-execute");
+	assert.deepEqual(h.report("p2-review1").slice(0, 3), ["verify p2 merge", "merge p2", "ask problem"]);
 	assert.deepEqual(h.state.plans.map((p) => p.why), [{ by: "start", reason: "install failed" }, { by: "merge", reason: "conflict" }]);
 	assert.equal(h.state.integrating, null);
 });
 
-test("a branch left with commits from an earlier attempt halts the run", () => {
+test("a branch left with commits from an earlier attempt blocks its plan once it is dropped, and the run goes on", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.startFails[1] = { reason: "demo-1 has 3 commits", leftover: true };
 	h.go();
-	assert.equal(h.state.halt?.why, "leftover_branch");
-	assert.deepEqual(statuses(h), ["blocked", "skipped"]);
-	assert.deepEqual(h.plan(2).why, { by: "halt", reason: "run halted: demo-1 has 3 commits" });
+	assert.equal(h.state.halt, null);
+	assert.deepEqual(statuses(h), ["blocked", "running"]);
+	assert.deepEqual(h.plan(1).why, { by: "start", reason: "demo-1 has 3 commits" });
 });
 
 test("a baseline that cannot run halts the run before any plan, once the orchestrator says so", () => {

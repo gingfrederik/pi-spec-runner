@@ -5,7 +5,7 @@ import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
 import {
-	block, changePlans, didNotOpen, endPlansOfHalt, finalCommit, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey,
+	changePlans, didNotOpen, endPlansOfHalt, finalCommit, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey,
 } from "./plans.ts";
 import { addProblem } from "./problems.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
@@ -67,11 +67,7 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "start_failed":
 			if (!finished(s, `start_plan ${e.plan}`)) return false;
-			block(s, planOf(s, e.plan), "start", e.reason);
-			if (e.leftover) {
-				planOf(s, e.plan).why!.leftover = true; // the halt can be another one already
-				haltAt(s, { why: "leftover_branch", plan: e.plan, words: null, evidence: e.reason, at: e.at });
-			}
+			addProblem(s, { plan: e.plan, kind: "start", step: null, what: e.reason }, e.at); // it keeps its lane
 			return true;
 
 		case "checked": {
@@ -140,7 +136,7 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "merge_failed":
 			if (!finished(s, `merge ${e.plan}`)) return false;
 			if (e.stale && mayCheckAgain(planOf(s, e.plan))) return true; // the checks come first
-			block(s, planOf(s, e.plan), "merge", e.reason);
+			addProblem(s, { plan: e.plan, kind: "merge", step: null, what: e.reason }, e.at);
 			return true;
 
 		case "tip_moved":
