@@ -1,5 +1,5 @@
 /** What `decide` takes and returns, and what `apply` takes. Types only. */
-import type { CheckResult, Choice, Plan, Setup, StepKind, StepReport, Time } from "./state.ts";
+import type { CheckResult, Choice, Plan, Resolve, Setup, StepKind, StepReport, Time } from "./state.ts";
 
 /** What a check run belongs to: a plan, the end of the run, or the merge into the main branch. */
 export type At = number | "end" | "main";
@@ -13,7 +13,7 @@ export type Facts = {
 	owner_present: boolean; // the owner is typing or talking to the orchestrator
 };
 
-export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null; check?: string };
+export type Launch = { do: "launch"; step: string; kind: StepKind; plan: number | null; round: number | null; check?: string; problem?: string };
 /** Work with an effect. The host records it with `intended`, does it, and sends the result. */
 export type Work =
 	| { do: "baseline" }
@@ -33,6 +33,7 @@ export type Decision =
 	| { kind: "answer"; question: string } // question: its id
 	| { kind: "stop_check"; plan: number | null } // null: what the last step at the end of the run stopped for
 	| { kind: "compare"; plan: At; run: number; check: string } // run: the length of the plan's check_runs, the audit's g, or the delivery's d
+	| { kind: "problem"; id: string } // id: Problem.id
 	| { kind: "revise"; plan: number } // plan: the one that merged
 	| { kind: "finish" };
 export type Talk =
@@ -64,6 +65,7 @@ export type Answer =
 	| { kind: "answer"; text: string; choices: Choice[] }
 	| { kind: "compare"; new_reason: boolean; why: string }
 	| { kind: "stop_check"; met: boolean; evidence: string }
+	| { kind: "problem"; do: Resolve; why: string; note?: string; instructions?: string }
 	| {
 			kind: "finish";
 			opening: string;
@@ -101,7 +103,7 @@ export type RunEvent = { at: Time } & (
 	| { type: "report_written" }
 	| { type: "noted"; notes: string[]; changes: PlanChange[]; choices: Choice[]; env?: EnvPatch } // the owner said it during the run
 	| { type: "warned"; text: string } // the owner has to read it in the report
-	| { type: "ruled"; ruling: string; choices: Choice[] } // the owner, after the end, on what halted the run
+	| { type: "ruled"; ruling: string; choices: Choice[] } // the owner, after the end, on what halted the run or was dropped
 	| { type: "fed_back"; scope: string; paths: string[]; choices: Choice[] } // the owner, after the end
 	| { type: "ordered"; target?: string } // the owner, after the end: merge the run into the target (or main) branch
 	| { type: "synced"; moved: boolean }

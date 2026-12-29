@@ -17,7 +17,7 @@ import { bootId } from "../io/lease.ts";
 import type { Multiplexer, Mux } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
 import { ask } from "../step/wait.ts";
-import { draft, finishAll } from "./host.ts";
+import { asBefore, draft, finishAll } from "./host.ts";
 import { aRun, commit, git, makeRepo, makeTmp, SPEC, type T, until, write } from "./repo.ts";
 
 /** What a fake step does. A report's fields; "silent": it never reports; "gone": its pi ends without a report. */
@@ -109,7 +109,7 @@ export class Sim implements Multiplexer {
 				case "execute":
 					return { commits: [commit(cwd, { [`${name}.txt`]: `${time}\n` }, name)] };
 				case "fix":
-				case "redfix": {
+				case "repair": {
 					const hash = commit(cwd, { [`${name}.txt`]: `${time}\n` }, name);
 					return { commits: [hash], answers: openFindings(plan!).map(({ id }) => ({ id, result: "fixed", detail: hash })) };
 				}
@@ -224,6 +224,7 @@ function usualAnswer(d: Decision, state: RunState): Answer | "none" {
 		case "stop_check": return { kind: "stop_check", met: false, evidence: "it is not" };
 		case "compare": return { kind: "compare", new_reason: false, why: "the same" };
 		case "revise": return { kind: "revise", changes: [], choices: [] };
+		case "problem": return asBefore(state, d.id);
 		case "finish": return finishAll(state);
 	}
 }
@@ -264,6 +265,7 @@ export type Simulated = {
 	lanes?: number | null;
 	checks?: Check[];
 	install?: string;
+	skills?: string[]; // the names of the skills this Pi has; left out: nothing is known about them
 	play?: Sim["play"];
 	answer?: SimModel["answer"];
 	stop_after?: number;
@@ -278,7 +280,7 @@ type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimMod
  * `workKey`; when that ends without any waiting, after it is done and before its event is saved.
  */
 export async function simulate(t: T, x: Simulated): Promise<Ended> {
-	const { plans, lanes = 1, checks = [aCheck()], install = null, play, answer, stop_after, stop_in, then = [] } = x;
+	const { plans, lanes = 1, checks = [aCheck()], install = null, skills, play, answer, stop_after, stop_in, then = [] } = x;
 	const { repo, dir, run: start, agent_dir } = simRun(t, { setup: null, baseline: null, plans: [] });
 	const sim = new Sim(t, dir);
 	const model = new SimModel();
@@ -297,7 +299,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	sim.onOpen = (step) => void (step === stop_in && stop());
 	const drive = () => {
 		host = new RunHost({
-			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50,
+			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50, ...(skills && { skills: () => skills }),
 			show(text) {
 				shown.push(text);
 				if (stop_in === "write_report" && text.startsWith("# demo: ")) stop();

@@ -200,7 +200,8 @@ export async function runOrchestrator(
 	const answers = path.join(agent_dir, "answers.json");
 	fs.writeFileSync(answers, JSON.stringify(says));
 
-	const mux = muxOf(ownTmux(t));
+	const own = ownTmux(t);
+	const mux = muxOf(own);
 	const session_id = randomUUID();
 	const script = path.join(agent_dir, "run-pi.sh");
 	const pidFile = path.join(agent_dir, "pi.pid");
@@ -222,6 +223,8 @@ export async function runOrchestrator(
 		pidFile,
 	});
 	const close = () => closePi(handle, pidFile, mux);
+	// A step that the run has just opened writes into folders that go next.
+	atEnd(t, () => void spawnSync("tmux", [...own, "kill-server"]));
 	atEnd(t, close);
 
 	const reopen = async (extraEnv: Record<string, string> = {}) => {

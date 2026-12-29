@@ -3,6 +3,7 @@ import { openDelivery } from "./after.ts";
 import { lastRun, verdict } from "./checks.ts";
 import { runOver } from "./outcome.ts";
 import { isDoing, openAuditStop, revisionIsDue, stopIsOpen } from "./plans.ts";
+import { isHeld, openProblems } from "./problems.ts";
 import type { At, Decision, Facts, Talk } from "./protocol.ts";
 import type { CheckRun, RunState, Time } from "./state.ts";
 
@@ -17,7 +18,7 @@ export const QUIET_MIN = 30;
 /** A try that fails this long after the first one brings the fallback. Longer than the window of a weekly usage limit. */
 export const OUTAGE_DAYS = 8;
 
-/** Every open judgement, the most urgent first. A question goes first: its step stands still. */
+/** Every open judgement, the most urgent first. A question goes first: its step stands still. Then a problem: its plan does. */
 export function dueDecisions(state: RunState): Decision[] {
 	const due: Decision[] = [];
 	const compare = (plan: At, run: number, checks: CheckRun | null) => {
@@ -25,13 +26,14 @@ export function dueDecisions(state: RunState): Decision[] {
 	};
 	for (const { id, step, answer } of state.questions)
 		if (answer === null && isDoing(state, step)) due.push({ kind: "answer", question: id });
+	if (!state.halt) for (const { id } of openProblems(state)) due.push({ kind: "problem", id });
 	if (runOver(state) && !state.opening) due.push({ kind: "finish" });
 	const delivery = openDelivery(state);
 	if (delivery) compare("main", delivery.d, delivery.checks);
 	if (state.halt) return due;
 	if (!state.setup) due.push({ kind: "setup" });
-	if (state.baseline && !state.plans.length) due.push({ kind: "split" });
-	for (const plan of state.plans.filter(stopIsOpen)) due.push({ kind: "stop_check", plan: plan.n });
+	if (state.baseline && !state.plans.length && !isHeld(state, null)) due.push({ kind: "split" });
+	for (const plan of state.plans.filter((p) => stopIsOpen(state, p))) due.push({ kind: "stop_check", plan: plan.n });
 	if (openAuditStop(state)) due.push({ kind: "stop_check", plan: null });
 	for (const plan of state.plans.filter((p) => p.status === "running")) compare(plan.n, plan.check_runs.length, lastRun(plan));
 	const round = state.audits.at(-1);

@@ -106,17 +106,20 @@ test("a halt before any plan says why it came", () => {
 	setup.go();
 	assertHalt(setup, ["The run stopped: it is not known what the repo checks, so nothing can be verified"]);
 	const baseline = new Host({ plans: [draft("a")] });
-	const work = baseline.work.bind(baseline);
-	baseline.work = (w) => (w.do === "baseline" ? baseline.send({ type: "baseline_failed", reason: "npm ci exited 1" }) : work(w));
+	baseline.baselineFails = ["npm ci exited 1"];
+	baseline.holdProblems();
 	baseline.go();
-	assertHalt(baseline, ["The run stopped: npm ci exited 1"]);
+	baseline.resolve("halt", { why: "npm ci needs a token" });
+	assertHalt(baseline, ["The run stopped: npm ci needs a token"]);
 });
 
 test("a halt for a branch left over says why it came", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.startFails[1] = { reason: "the branch demo-1 has commits", leftover: true };
-	h.finish();
-	assertHalt(h, ["The run stopped: the branch demo-1 has commits"]);
+	h.holdProblems();
+	h.go();
+	h.resolve("halt", { why: "remove the branch demo-1" });
+	assertHalt(h, ["The run stopped: remove the branch demo-1"]);
 });
 
 test("an open check that never ran reads differently from a red one", () => {
@@ -339,7 +342,7 @@ test("a prompt check that nothing touched is not needed, also when an earlier ro
 	const plan = withCheck(new Host({ plans: [draft("a")], prompts: ["look"] }), "look", { paths: ["app"] });
 	plan.go();
 	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) plan.report(step);
-	plan.opts = { ...plan.opts, prompts: [] }; // the redfix takes the change back
+	plan.opts = { ...plan.opts, prompts: [] }; // the repair takes the change back
 	plan.finish({ "p1-check1": blockers(1) });
 	const end = withCheck(new Host({ plans: [draft("a")], endPrompts: ["look"] }), "look", { paths: ["app"] });
 	end.go();
@@ -414,12 +417,27 @@ test("a review that is done again after a ruling is the same round, with what th
 	assert.equal(rounds(none), "—");
 });
 
+test("a round's recheck counts from the review that says what it found, not from the one before it that did not", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.report("p1-review1", blockers(1));
+	h.report("p1-fix1");
+	h.report("p1-review2", { findings: undefined, rechecked: undefined });
+	h.resolve("again");
+	h.report("p1-review2-2", { rechecked: [{ id: "F1", holds: false, why: "it is still there" }] });
+	h.finish();
+	assert.equal(rounds(h), "1 (1 blocking), 1 (1 blocking, 1 opened again), 0 (0 blocking)");
+});
+
 test("a finding that was opened again says why, and one of a check that passes now is not listed", () => {
 	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
 	const again = { rechecked: [{ id: "F1", holds: false, why: "it is\nstill there" }] };
 	h.finish({
 		"p1-review1": blockers(1), "p1-review2": again, "p1-review3": again, "p1-fix3": { answers: [] },
-		"p1-check1": blockers(1), "p1-redfix": { answers: [] },
+		"p1-check1": blockers(1), "p1-repair": { answers: [] },
 	});
 	const lines = section(report(h), "Findings not fixed").split("\n").slice(2).filter(Boolean);
 	assert.deepEqual(lines, ["- Plan 1 `a`, F1 (blocking, filed by p1-review1): f0 — opened again (p1-review3): it is still there"]);
@@ -815,10 +833,58 @@ test("an opening without key_choices falls back to all recorded choices formatte
 	);
 });
 
+test("the report lists each problem: what happened, what was done each time, and how it ended", () => {
+	const h = new Host({ plans: [draft("a"), draft("b", { depends_on: [1] })] });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("again");
+	h.report("p2-plan", { status: "failed", summary: "no token" });
+	h.resolve("drop", { why: "there is\nno token" });
+	h.finish();
+	h.rule();
+	h.resolve("again");
+	h.finish();
+	const text = report(h);
+	const problems = text.split("## Problems\n\n")[1]?.split("\n\n## ")[0];
+	assert.ok(problems, `no section Problems in:\n${text}`);
+	assert.equal(problems.split("\n").filter((line) => line.startsWith("- ")).length, 3, problems);
+	assertHas(problems, "P1", "`checks`", "red before its merge: test", "`again`: w", "P2", "`drop`: there is no token", "P3", "opened again: P2");
+	assert.ok(text.indexOf("## Problems") < text.indexOf("## Checks"), text);
+});
+
+test("a run without problems has no such section", () => {
+	const h = new Host({ plans: [draft("a")] });
+	h.finish();
+	assert.doesNotMatch(report(h), /## Problems/);
+});
+
+test("a problem that is still open when another lane halts the run is listed as open", () => {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.report("p2-plan", stopAt("x"));
+	h.finish();
+	const lines = section(report(h), "Problems").trim().split("\n").slice(2);
+	assert.equal(lines.length, 1, lines.join("\n"));
+	assert.match(lines[0], /^- P1, Plan 1 `a`, `step`: .*no token.* — open$/);
+});
+
+test("a problem before the first plan says so in the report", () => {
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	h.finish();
+	assert.match(section(report(h), "Problems"), /^- P1, before the first plan, `baseline`: .* — `accept`: the usual answer$/m);
+});
+
 /** Runs whose reports have every section and every label between them, without a word of a label in what sessions and the repo wrote. */
 function everything(): RunState[] {
 	const plans = [draft("a", { paths: ["a"] }), draft("b"), draft("c", { depends_on: [2] })];
 	const h = new Host({ plans, checks: ["t", "u", "v"], prompts: ["k"], baselineRed: ["u"] });
+	h.answer = (d) => ({ ...h.answerDefault(d), ...(d.kind === "problem" && { why: "r6" }) });
 	const results = h.results.bind(h);
 	h.results = (key) => results(key).filter((x) => x.check !== "v");
 	h.alwaysRed["p1 merge"] = ["u"];
@@ -881,14 +947,21 @@ function everything(): RunState[] {
 	const noKey = new Host({ plans: [draft("a")] });
 	noKey.answer = (d) => (d.kind !== "finish" ? noKey.answerDefault(d) : { kind: "finish", opening: "o1", key_choices: [] });
 	noKey.finish({ "p1-execute": { decisions: ["d2"] } });
+	// A problem that nobody answered, and the one a ruling made of another.
+	const held = new Host({ plans: [draft("a")] });
+	held.finish({ "p1-plan": { status: "failed" } });
+	held.holdProblems();
+	held.rule("r8");
 	const states = [
 		running, halted, refused, h.state, e.state, merged, b.state, without("p2 merge"), endedPrompts({ checks: [] }).state, failed.state,
-		audit.state, { ...m.state, head: "m9" }, noKey.state,
+		audit.state, { ...m.state, head: "m9" }, noKey.state, held.state,
 	];
 	// Code's own reasons are in English.
 	const why = (reason: string, plan: RunState["plans"][number]) => (plan.why ? { ...plan.why, reason } : null);
+	const problems = (s: RunState) => s.problems?.map((p) => ({ ...p, what: "p9", resolution: p.resolution && { ...p.resolution, why: "r7" } }));
 	const plain = (s: RunState) => ({
 		...s, choices: s.choices.slice(0, 1), plans: s.plans.map((p) => ({ ...p, scope: "s2", why: why("r4", p) })), halt: s.halt && { ...s.halt, evidence: "v1" },
+		problems: problems(s),
 	});
 	return states.map(plain);
 }

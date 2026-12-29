@@ -1,12 +1,13 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
-import { blockWhenRed, isPrompt, mayCheckAgain } from "./checks.ts";
+import { isPrompt, mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
 import { isDue, retryAt, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
 import {
-	block, changePlans, didNotOpen, endPlansOfHalt, finalCommit, haltAt, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey,
+	changePlans, didNotOpen, endPlansOfHalt, finalCommit, isDoing, isTail, planOf, stepOf, unresolvedBlocking, workKey,
 } from "./plans.ts";
+import { addProblem } from "./problems.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
@@ -38,18 +39,25 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "intended":
 			return intend(s, e.work, e.session_id, e.at);
 
-		case "baseline_done":
+		case "baseline_done": {
 			if (!finished(s, "baseline")) return false;
 			s.baseline = { results: e.results, at: e.at };
-			for (const { check: name, limit_min } of e.results) {
+			for (const { check: name, timed_out, limit_min } of e.results) {
 				const check = s.setup?.checks.find((c) => c.name === name);
-				if (check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
+				// Green or red, it finished within the longer limit. One that ran out of that too keeps its own: `again` would multiply it each time.
+				if (!timed_out && check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
+			}
+			const red = e.results.filter((r) => !r.ok).map((r) => r.check);
+			if (red.length) {
+				const what = [`red in the baseline: ${red.join(", ")}`, ...redLines(s.setup!, e.results)].join("\n");
+				addProblem(s, { plan: null, kind: "baseline", step: null, what }, e.at);
 			}
 			return true;
+		}
 
 		case "baseline_failed":
 			if (!finished(s, "baseline")) return false;
-			haltAt(s, { why: "baseline", plan: null, words: null, evidence: e.reason, at: e.at });
+			addProblem(s, { plan: null, kind: "baseline", step: null, what: e.reason }, e.at);
 			return true;
 
 		case "plan_started":
@@ -59,11 +67,7 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "start_failed":
 			if (!finished(s, `start_plan ${e.plan}`)) return false;
-			block(s, planOf(s, e.plan), "start", e.reason);
-			if (e.leftover) {
-				planOf(s, e.plan).why!.leftover = true; // the halt can be another one already
-				haltAt(s, { why: "leftover_branch", plan: e.plan, words: null, evidence: e.reason, at: e.at });
-			}
+			addProblem(s, { plan: e.plan, kind: "start", step: null, what: e.reason }, e.at); // it keeps its lane
 			return true;
 
 		case "checked": {
@@ -77,7 +81,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if ("stage" in work) {
 				const plan = planOf(s, work.plan);
 				plan.check_runs.push(checked(work.stage, plan.steps));
-				blockWhenRed(s, plan);
+				problemWhenRed(s, plan, e.at);
 			}
 			if (work.plan === "end") {
 				const round = s.audits.at(-1)!;
@@ -132,7 +136,7 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "merge_failed":
 			if (!finished(s, `merge ${e.plan}`)) return false;
 			if (e.stale && mayCheckAgain(planOf(s, e.plan))) return true; // the checks come first
-			block(s, planOf(s, e.plan), "merge", e.reason);
+			addProblem(s, { plan: e.plan, kind: "merge", step: null, what: e.reason }, e.at);
 			return true;
 
 		case "tip_moved":
@@ -283,13 +287,13 @@ function intend(s: RunState, work: Work, session_id: string | null, at: Time): b
 }
 
 /** Adds the step's record, or renews it when the step is launched again. */
-function openStep(s: RunState, { step: name, kind, plan, round, check }: Launch, session_id: string, at: Time): void {
+function openStep(s: RunState, { step: name, kind, plan, round, check, problem }: Launch, session_id: string, at: Time): void {
 	if (kind === "audit") lookAtTip(s, auditOf(s, round ?? 1));
 	const old = stepOf(s, name)?.step;
 	const fresh = { started: at, ended: null, launch_failures: 0, reopened: 0, report: null, ruling: null };
 	if (old) return void Object.assign(old, old.ended ? fresh : {}, { session_id, opened: at, handle: null });
 	const { steps } = plan === null ? (openDelivery(s) ?? auditOf(s, round ?? 1)) : planOf(s, plan);
-	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh });
+	steps.push({ name, kind, round, check: check ?? null, session_id, handle: null, opened: at, ...fresh, ...(problem && { problem }) });
 }
 
 /** Changes `audit`: its next step looks at what is there now. */

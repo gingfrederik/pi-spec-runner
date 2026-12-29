@@ -4,8 +4,9 @@ import { apply } from "../core/apply.ts";
 import { decide } from "../core/decide.ts";
 import { choiceItems, ownerItems, tipCounts } from "../core/outcome.ts";
 import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
+import { problemOf } from "../core/problems.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, Work } from "../core/protocol.ts";
-import { type CheckResult, newRun, type Plan, type RunState, type StepReport } from "../core/state.ts";
+import { type CheckResult, newRun, type Plan, type Resolve, type RunState, type StepReport } from "../core/state.ts";
 
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 /** A check that is named for the plans and for the end is one check. */
@@ -59,6 +60,16 @@ export function finishAll(state: RunState): Answer {
 	};
 }
 
+/** What the run did about a problem before the orchestrator was asked: most outcomes stay as they were. */
+export function asBefore(state: RunState, id: string): Answer {
+	const { kind, plan, what } = problemOf(state, id)!;
+	const answer = (what: Resolve, instructions?: string): Answer => ({ kind: "problem", do: what, why: "the usual answer", ...(instructions && { instructions }) });
+	if (kind === "baseline") return answer(state.baseline ? "accept" : "halt");
+	const repaired = state.plans.some((p) => p.n === plan && p.steps.some((s) => s.kind === "repair"));
+	if (kind === "checks" && what.startsWith("red before its merge") && !repaired) return answer("repair", "Make every listed check pass.");
+	return answer("drop");
+}
+
 const decisionName = (d: Decision) => ("plan" in d && d.plan !== null ? `${d.kind} p${d.plan}` : d.kind);
 
 function nameOf(action: Action): string {
@@ -83,9 +94,12 @@ export class Host {
 	tip = "c0";
 	t = Date.parse("2026-01-01T00:00:00Z");
 	log: string[] = [];
-	answer: (d: Decision) => Answer | "none" = (d) => this.answerDefault(d);
+	/** "wait": the model works on it, and its turn stays open. */
+	answer: (d: Decision) => Answer | "none" | "wait" = (d) => this.answerDefault(d);
 	red: Record<string, string[]> = {};
 	alwaysRed: Record<string, string[]> = {};
+	/** The reasons of the next baselines in turn. None left: it is done. */
+	baselineFails: string[] = [];
 	startFails: Record<number, { reason: string; leftover: boolean }> = {};
 	mergeFails: Record<number, string> = {};
 	/** What git says to each sync with the main branch in turn. None left: the main branch did not move. */
@@ -130,6 +144,7 @@ export class Host {
 			case "answer": return { kind: "answer", text: "yes", choices: [] };
 			case "compare": return { kind: "compare", new_reason: false, why: "same" };
 			case "stop_check": return { kind: "stop_check", met: false, evidence: "fine" };
+			case "problem": return asBefore(this.state, d.id);
 			case "finish": return finishAll(this.state);
 		}
 	}
@@ -184,6 +199,7 @@ export class Host {
 				const { decision } = action;
 				this.send({ type: "asked_model", decision });
 				const answer = this.answer(decision);
+				if (answer === "wait") return;
 				if (answer === "none") this.send({ type: "turn_ended", decision, ending: "no_call" });
 				else this.send({ type: "decided", decision, answer });
 				return;
@@ -200,6 +216,8 @@ export class Host {
 	work(work: Work): void {
 		switch (work.do) {
 			case "baseline": {
+				const reason = this.baselineFails.shift();
+				if (reason !== undefined) return this.send({ type: "baseline_failed", reason });
 				const { checks, endChecks, baselineRed } = this.opts;
 				const results = [...new Set([...checks, ...endChecks])].map((check) => ({ check, ok: !baselineRed.includes(check), timed_out: false, log: "baseline.log", limit_min: null }));
 				return this.send({ type: "baseline_done", results });
@@ -255,14 +273,29 @@ export class Host {
 		return this.go();
 	}
 
-	/** A fix or a redfix fixes what is open, and a review accepts what was answered. */
+	/** A fix or a repair fixes what is open, and a review accepts what was answered. */
 	private aboutLedger(step: string): Partial<StepReport> {
 		const found = stepOf(this.state, step);
 		if (!found?.plan) return {};
 		const { kind } = found.step;
-		if (kind === "fix" || kind === "redfix")
+		if (kind === "fix" || kind === "repair")
 			return { answers: openFindings(found.plan).map(({ id }) => ({ id, result: "fixed", detail: "abc" })) };
 		return kind === "review" ? { rechecked: toRecheck(found.plan).map(({ id }) => ({ id, holds: true, why: "" })) } : {};
+	}
+
+	/** Every problem waits from now on, until `resolve` answers it. */
+	holdProblems(): void {
+		const { answer } = this;
+		this.answer = (d) => (d.kind === "problem" ? "wait" : answer(d));
+	}
+
+	/** Answers the problem that waits. */
+	resolve(answer: Resolve, x: { why?: string; note?: string; instructions?: string } = {}): string[] {
+		const decision = this.state.decision?.decision;
+		assert.ok(decision?.kind === "problem", `no problem waits: ${JSON.stringify(decision)}`);
+		const usual = { why: "w", ...(answer === "repair" && { instructions: "Mend it." }) };
+		this.send({ type: "decided", decision, answer: { kind: "problem", do: answer, ...usual, ...x } });
+		return this.go();
 	}
 
 	/** Someone commits to the integration branch. */

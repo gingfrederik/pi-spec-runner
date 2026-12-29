@@ -626,7 +626,7 @@ export class RunHost {
 	private launchOf(work: Launch): StepLaunch {
 		const run = this.state;
 		const plan = work.plan === null ? null : planOf(run, work.plan);
-		if (plan && (work.kind === "fix" || work.kind === "redfix") && openFindings(plan).length)
+		if (plan && (work.kind === "fix" || work.kind === "repair") && openFindings(plan).length)
 			writeAtomic(findingsFile(this.dir, work.step), findingsText(plan));
 		const session_file = readIntact<StepState>(this.dir.step(work.step).state)?.session_file;
 		const launch = stepLaunch(run, this.dir, work, {

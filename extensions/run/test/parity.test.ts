@@ -52,8 +52,8 @@ function readRuns(): Map<string, Entry[]> {
 
 const isAudit = ({ step }: Entry) => step.startsWith("audit");
 const planNumber = ({ step }: Entry) => Number(/^p(\d+)-/.exec(step)?.[1]);
-/** The step's name as if its plan had the number n. An execute step that was run again had a number. */
-const nameIn = (n: number, { step }: Entry) => step.replace(/^p\d+-/, `p${n}-`).replace(/execute\d+$/, "execute");
+/** The step's name as if its plan had the number n. An execute step that was run again had a number, and a repair was called redfix. */
+const nameIn = (n: number, { step }: Entry) => step.replace(/^p\d+-/, `p${n}-`).replace(/execute\d+$/, "execute").replace(/-redfix$/, "-repair");
 
 const blockingIn = ({ findings, blocking_count }: OldReport) =>
 	blocking_count ?? findings.filter((f) => /blocking\W{0,3}(true|yes)/i.test(f)).length;
@@ -61,7 +61,7 @@ const blockingIn = ({ findings, blocking_count }: OldReport) =>
 /** Why the old run left the rules at entry i of a plan. Read from the record alone. */
 function ownWay(entries: Entry[], i: number, began: string): string | null {
 	const name = nameIn(1, entries[i]);
-	if (!/^p1-(plan|execute|sync|redfix|(review|fix)[1-9]\d*)$/.test(name)) return OWN_STEP;
+	if (!/^p1-(plan|execute|sync|repair|(review|fix)[1-9]\d*)$/.test(name)) return OWN_STEP;
 	const round = Number(/review(\d+)$/.exec(name)?.[1] ?? 1);
 	const before = entries.slice(0, i).findLast((e) => e.report && nameIn(1, e) === `p1-review${round - 1}`)?.report;
 	if (round > 3 || (before && !blockingIn(before))) return OWN_REVIEW;
@@ -110,7 +110,7 @@ function replayPlan(run: string, entries: Entry[], all: Entry[]): void {
 		}
 		// What the record shows only by its effect.
 		h.facts.behind = name === "p1-execute" && next === "p1-sync" ? [1] : [];
-		if (next === "p1-redfix") h.red["p1 merge"] = ["test"];
+		if (next === "p1-repair") h.red["p1 merge"] = ["test"];
 		const { findings = [] } = entry.report ?? {};
 		const blocking = entry.report ? blockingIn(entry.report) : 0;
 		h.report(name, {

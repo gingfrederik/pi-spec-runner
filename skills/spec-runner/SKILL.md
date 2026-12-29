@@ -24,8 +24,9 @@ the owner nothing. Do not split, build or review anything yourself.
 2. Call `start_run` with them. When a run for this spec already exists and is not driven elsewhere,
    it attaches it to this session (or reports its current status if already attached here).
 3. Print what it returns so the owner sees what was passed on, then end your turn. Once your turn
-   ends, the engine sends the first decision (`setup`) right here in this session, runs step
-   sessions in tmux or Rex tabs, and posts the report here. After the report, the owner can type
+   ends, the engine sends the first decision (`setup`) right here in this session, asks here
+   again whenever something does not work (the decision `problem`), runs step sessions in tmux or
+   Rex tabs, and posts the report here. After the report, the owner can type
    follow-up orders (`run_rule`, `run_feedback`, `run_integrate` with optional `target_branch`) or
    direct requests here, or start another run.
 

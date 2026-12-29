@@ -1,13 +1,16 @@
 /** What the orchestrator's model is told: its instructions, the message of each decision, and the text of `run_status`. */
 import fs from "node:fs";
+import { tailOf } from "../../jobs/jobs.ts";
 import { lastSyncDelivery, type Order } from "../core/after.ts";
+import { allCommands, lastRun, verdict } from "../core/checks.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
-import { changedBy, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
+import { allowed, MAX_TRIES, openProblems, problemOf, toReopen, triedFor, tries, whereOf } from "../core/problems.ts";
 import type { Decision } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
+import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -15,6 +18,8 @@ import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
 type DecisionOf<K extends Decision["kind"]> = Extract<Decision, { kind: K }>;
 
 const ORCHESTRATOR = new URL("../text/orchestrator.md", import.meta.url);
+/** Of a red check's log, in the message of a problem. */
+const LOG_LINES = 40;
 
 const TOOLS: Record<Decision["kind"], string> = {
 	setup: "run_setup",
@@ -22,6 +27,7 @@ const TOOLS: Record<Decision["kind"], string> = {
 	answer: "run_answer",
 	stop_check: "run_stop_check",
 	compare: "run_compare",
+	problem: "run_resolve",
 	revise: "run_plans",
 	finish: "run_finish",
 };
@@ -55,6 +61,7 @@ function factsOf(run: RunState, dir: RunDir, decision: Decision): string {
 		case "answer": return answerFacts(run, dir, decision);
 		case "stop_check": return stopFacts(run, decision);
 		case "compare": return compareFacts(run, decision);
+		case "problem": return problemFacts(run, dir, decision);
 		case "revise": return reviseFacts(run, dir, decision);
 		case "finish": return finishFacts(run);
 	}
@@ -143,7 +150,7 @@ function answerFacts(run: RunState, dir: RunDir, { question }: DecisionOf<"answe
 
 function stopFacts(run: RunState, { plan: n }: DecisionOf<"stop_check">): string {
 	const plan = n === null ? null : planOf(run, n);
-	const stop = plan ? openStop(plan) : openAuditStop(run);
+	const stop = plan ? openStop(run, plan) : openAuditStop(run);
 	if (!stop) return mergedStopFacts(run, plan!);
 	const { step, words, evidence } = stop;
 	const about = plan ? `, of ${planName(plan)},` : "";
@@ -196,6 +203,76 @@ function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf
 		`- Log now: \`${logOf(now.results)}\``,
 		"Does it fail now for a reason it did not have in the baseline?",
 	].join("\n");
+}
+
+function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">): string {
+	const problem = problemOf(run, id)!;
+	const { kind, plan, step, what } = problem;
+	const earlier = run.problems!.filter((p) => p.plan === plan && p.id !== id && p.resolution);
+	const where = plan === null ? "before the first plan" : `of plan ${plan}`;
+	const taken = tries(run, problem);
+	const left = taken < MAX_TRIES ? "" : " So only the other answers are left.";
+	return [
+		`Problem \`${id}\`: ${whereOf(problem)}.`,
+		fenced(what),
+		...redLogs(run, problem),
+		...redFindings(run, dir, problem),
+		...(kind === "step" && !didNotOpen(stepOf(run, step!)!.step) ? [`The step's report: \`${dir.step(step!).report}\``] : []),
+		...(earlier.length ? ["", `Earlier problems ${where}, and what was done:`, ...earlier.map(earlierProblem)] : []),
+		...(run.notes.length ? ["", "The owner's notes:", bullets(run.notes)] : []),
+		"",
+		"Say what happens now. This problem takes as `do`:",
+		...allowed(run, problem).map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
+		"",
+		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${triedFor(problem)}.${left}`,
+	].join("\n");
+}
+
+/** The end of the log of each red command. The other kinds have what their command said in `what` already. */
+function redLogs(run: RunState, { kind, plan }: Problem): string[] {
+	const checked = kind === "checks" ? lastRun(planOf(run, plan!)) : null;
+	const failing = checked ? verdict(run, checked).failing : [];
+	const inBaseline = kind === "baseline" ? (run.baseline?.results ?? []).filter((r) => !r.ok) : [];
+	const red = checked ? checked.results.filter((r) => failing.includes(r.check)) : inBaseline;
+	const commands = run.setup ? allCommands(run.setup).map((c) => c.name) : [];
+	return red.filter((r) => commands.includes(r.check)).flatMap(({ check, log }) => {
+		const tail = tailOf(log, LOG_LINES);
+		if (!tail) return [`The log of \`${check}\`, \`${log}\`, is empty or could not be read.`];
+		return [`The end of the log of \`${check}\`, \`${log}\`:`, fenced(tail)];
+	});
+}
+
+/** What the session of each red prompt check filed against the plan, and its report. `what` has only its name. */
+function redFindings(run: RunState, dir: RunDir, { kind, plan: n }: Problem): string[] {
+	if (kind !== "checks") return [];
+	const plan = planOf(run, n!);
+	const checked = lastRun(plan);
+	const failing = checked ? verdict(run, checked).failing : [];
+	return (checked?.results ?? []).filter((r) => r.step && failing.includes(r.check)).flatMap(({ check, step }) => [
+		`What \`${step}\` found for \`${check}\`, with its report in \`${dir.step(step!).report}\`:`,
+		...plan.findings.filter((f) => f.by === step && f.blocking).map(findingLine),
+	]);
+}
+
+const earlierProblem = ({ id, kind, what, resolution }: Problem) =>
+	`- \`${id}\` (${kind}): ${cut(what)} — \`${resolution!.do}\`: ${oneLine(resolution!.why)}`;
+
+const FAILED_WORK = { baseline: "the install and the checks of the baseline", start: "the start", checks: "the checks", merge: "the merge" };
+
+/** What an answer to this problem brings about. */
+function meaning(answer: Resolve, { kind }: Problem): string {
+	switch (answer) {
+		case "again":
+			return kind === "step"
+				? "The step is done again under its next name, with `note` in its prompt."
+				: `The failed work is done again: ${FAILED_WORK[kind]}.`;
+		case "repair":
+			return "A step of its own works in the plan's worktree on `instructions`, and then the failed work is done again. That step does " +
+				"not see this session, so `instructions` must say all that it needs. It answers open findings as a fix does.";
+		case "accept": return "The repo is red before the run for reasons of its own. These results are the baseline.";
+		case "drop": return "The plan ends as `blocked`, and what depends on it is `skipped`.";
+		case "halt": return "The run halts. `why` tells the owner what is wrong and what to do.";
+	}
 }
 
 function reviseFacts(run: RunState, dir: RunDir, { plan: n }: DecisionOf<"revise">): string {
@@ -273,7 +350,7 @@ const executed = (plan: Plan) => plan.steps.find((s) => s.kind === "execute" && 
 
 /** The model hears of no plan's end, unless it had something to decide about it. */
 function endedPlan(plan: Plan): string {
-	const reviews = plan.steps.filter((s) => s.kind === "review" && s.report?.status === "done");
+	const reviews = plan.steps.filter(isFinishedReview);
 	const summary = (step?: Step) => cut(step?.report?.summary ?? "");
 	// The executor says that it left out the review: the run does it.
 	const built = plan.merged ? `, reviews: ${reviews.length} — ${summary(executed(plan))}` : "";
@@ -346,9 +423,8 @@ export function orderedText(run: RunState, order: Order): string {
 		case "rule":
 			return [
 				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
-				...(run.halt?.why === "baseline"
-					? ["The baseline is done again, with the same setup. When the setup is wrong, for example its install command, only a new run helps."]
-					: []),
+				...(toReopen(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
+				...(openProblems(run).length ? ["You are asked now about each problem that is still open."] : []),
 				only("waits for the next report"),
 				end,
 			].join("\n");
@@ -397,11 +473,13 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 	const running = run.doing.flatMap(({ work, since }) =>
 		work.do === "launch" ? [`- ${work.step}: ${Math.floor((Date.parse(now) - Date.parse(since)) / 60_000)} min`] : [],
 	);
+	const open = openProblems(run).map((problem) => `- ${problem.id}: ${whereOf(problem)}`);
 	const { decision, outage, halt, ended } = run;
 	return [
 		`Run \`${run.slug}\`.`,
 		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
 		...(running.length ? ["Running steps:", ...running] : []),
+		...(open.length ? ["Open problems:", ...open] : []),
 		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
 		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
 		...(halt ? [haltText(run)] : []),
@@ -419,6 +497,7 @@ function decisionName(run: RunState, decision: Decision): string {
 			const where = typeof decision.plan === "number" ? `of plan ${decision.plan}` : placeName(run, decision.plan, delivery);
 			return `compare (check \`${decision.check}\` ${where})`;
 		}
+		case "problem": return `problem (\`${decision.id}\`, ${whereOf(problemOf(run, decision.id)!)})`;
 		case "revise": return `revise (after plan ${decision.plan})`;
 		default: return decision.kind;
 	}

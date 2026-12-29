@@ -1,7 +1,7 @@
 /**
  * The state of a run: `run.json`, version 2. Plain JSON, changed only by `apply`.
  *
- * Each plan has one ledger of findings. Any of its steps can file one, a fix or a redfix answers it,
+ * Each plan has one ledger of findings. Any of its steps can file one, a fix or a repair answers it,
  * and a later review rechecks the answer. A check that passes confirms the findings of its own earlier sessions.
  *
  * A check is a command, or a prompt that a step session of its own answers. Results refer to a check
@@ -12,9 +12,10 @@
  *
  * After the report the owner can order that the run goes on. A ruling on what halted it stays with the
  * step that stopped, which is done again under a new name, and reopens the plans that the halt had
- * ended. Feedback becomes a plan of its own. An order to merge becomes a delivery, with steps and checks
- * of its own: it changes no plan and no audit. Only what a session that merged the main branch left when it
- * did not end well is an open item, until another one ends well. After a delivery that merged, nothing more can
+ * ended. It also opens each problem again that ended in `halt` or `drop`, with its plan. Feedback
+ * becomes a plan of its own. An order to merge becomes a delivery, with steps and checks of its own: it
+ * changes no plan and no audit. Only what a session that merged the main branch left when it did not
+ * end well is an open item, until another one ends well. After a delivery that merged, nothing more can
  * be ordered: the integration worktree is gone. After a refused one, everything can.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
@@ -72,7 +73,7 @@ export function allowsParallel(state: RunState): boolean {
 	return maxLanes(state.setup) !== 1;
 }
 
-export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "redfix" | "check" | "audit";
+export type StepKind = "plan" | "execute" | "sync" | "review" | "fix" | "repair" | "check" | "audit";
 export type Filed = { text: string; category: string; blocking: boolean };
 export type StepReport = {
 	step: string;
@@ -87,7 +88,7 @@ export type StepReport = {
 	recommended_executor?: Executor; // plan
 	recommended_executor_reason?: string; // plan
 	findings?: Filed[]; // every kind but an audit; a review and a check say [] when they found nothing
-	answers?: ({ id: string } & FindingAnswer)[]; // fix, redfix; id: Finding.id
+	answers?: ({ id: string } & FindingAnswer)[]; // fix, repair; id: Finding.id
 	rechecked?: { id: string; holds: boolean; why: string }[]; // a review from round 2 on
 	head?: string; // a review: the commit it reviewed. Code adds it
 	not_checked?: string[]; // check
@@ -109,6 +110,7 @@ export type Step = {
 	reopened: number; // the reopenings that count
 	report: StepReport | null;
 	ruling: string | null; // the owner's, on what this step stopped for
+	problem?: string; // kind repair: the problem it works on
 };
 export type FindingAnswer = {
 	result: "fixed" | "rejected" | "deferred";
@@ -142,8 +144,7 @@ export type Plan = {
 	stop_point: string | null; // the spec's words for the stop point that ends this plan
 	carried_over: string[]; // left over from earlier plans
 	status: "pending" | "running" | "merged" | "blocked" | "skipped";
-	// blocked or skipped. leftover: it did not start, because its branch has commits of an earlier attempt
-	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string; leftover?: true } | null;
+	why: { by: "step" | "checks" | "start" | "merge" | "stop" | "dependency" | "halt"; reason: string } | null; // blocked or skipped
 	lane: number | null;
 	branch: string | null;
 	worktree: string | null;
@@ -197,8 +198,21 @@ export type Question = {
 	delivered: boolean; // the step can read the answer
 };
 export type Choice = { choice: string; reason: string; alternatives: string[] };
+export type Resolve = "again" | "repair" | "accept" | "drop" | "halt";
+/** note: with `again` or `repair` for a step, for the step that is done again. instructions: with `repair`. */
+export type Resolution = { do: Resolve; why: string; at: Time; note?: string; instructions?: string };
+export type Problem = {
+	id: string; // P1, P2, …
+	at: Time;
+	plan: number | null; // null: before the first plan
+	kind: "baseline" | "start" | "checks" | "merge" | "step";
+	step: string | null; // kind step: the step it is about
+	what: string;
+	resolution: Resolution | null; // null: open
+	reopens?: string; // the id of the problem that ended in `halt` or `drop`, and that a ruling opened again as this one
+};
 export type Halt = {
-	why: "stop_point" | "setup" | "baseline" | "leftover_branch";
+	why: "stop_point" | "setup" | "split" | "problem";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it
 	words: string | null; // the stop point's; also null when a step stopped without naming it
 	evidence: string;
@@ -245,6 +259,7 @@ export type RunState = RunInfo & {
 	questions: Question[];
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
+	problems?: Problem[]; // missing in a `run.json` from before: nothing is open
 	halt: Halt | null;
 	// The model's share of the report. text: its first lines, null when it wrote none. owner_tasks: what is left to the owner, in
 	// short; without it the report has what the steps wrote. key_choices: curated choices for the report; without it all choices show
@@ -271,6 +286,7 @@ export function newRun(info: RunInfo): RunState {
 		questions: [],
 		choices: [],
 		warnings: [],
+		problems: [],
 		halt: null,
 		opening: null,
 		ended: null,

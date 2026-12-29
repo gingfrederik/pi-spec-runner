@@ -12,7 +12,7 @@ export type Outcome = { result: "complete" | "halted" | "complete with open item
 /** Every plan has ended, and nothing after a merge is still open. */
 export function plansDone(state: RunState): boolean {
 	const ended = state.plans.every((p) => p.status !== "pending" && p.status !== "running");
-	return state.plans.length > 0 && ended && !state.plans.some((p) => stopIsOpen(p) || revisionIsDue(p));
+	return state.plans.length > 0 && ended && !state.plans.some((p) => stopIsOpen(state, p) || revisionIsDue(p));
 }
 
 /** The last round is closed, left nothing for a gap plan, or no gap plan was left, and nothing merged since. Of a later commit `overtaken` tells. */

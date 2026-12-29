@@ -6,6 +6,7 @@ import { lastSyncDelivery, openSync } from "../core/after.ts";
 import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
+import { aboutStep, problemOf } from "../core/problems.ts";
 import type { Launch } from "../core/protocol.ts";
 import { deliveryTarget, type CheckRun, type Delivery, type Finding, type Plan, type PromptCheck, type RunState, type Step } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
@@ -16,7 +17,7 @@ type StepText = { role: string; prompt: string };
 
 const CONTRACT = new URL("../text/contract.md", import.meta.url);
 const LOG_LINES = 80;
-/** For a fix and a redfix. */
+/** For a fix and a repair. */
 const ANSWER_FINDINGS =
 	"Fix every finding that holds, blocking or not, test first where a test can show the bug. Answer every finding under `answers` by its " +
 	"`id`: `result` is `fixed` with the commit as `detail`, `rejected` with the reason, or `deferred` for one that is not blocking. " +
@@ -29,7 +30,8 @@ export type FromGit = { lacks?: Plan[]; head?: string };
 export function stepText(run: RunState, dir: RunDir, work: Launch, from_git: FromGit = {}): StepText {
 	const { role, prompt } = usualText(run, dir, work, from_git);
 	const { plan, audit, delivery } = stepOf(run, work.step)!;
-	return { role, prompt: asMessage(`${prompt}${ruledText((plan ?? audit ?? delivery)!.steps, work.step)}`) };
+	const { steps } = (plan ?? audit ?? delivery)!;
+	return { role, prompt: asMessage(`${prompt}${ruledText(steps, work.step)}${redoneText(run, steps, work.step)}`) };
 }
 
 /** For the step right after the one that the owner ruled on: most often the same one again. The later ones have it in their notes. */
@@ -39,6 +41,27 @@ function ruledText(steps: Step[], name: string): string {
 	const { stop, summary } = before.report!;
 	const saw = stop ? `${stop.words ? `“${oneLine(stop.words)}”. ` : ""}${oneLine(stop.evidence)}` : oneLine(summary);
 	return `\n\nThe step before you, \`${before.name}\`, stopped: ${saw}\nThe owner ruled on that: ${before.ruling}\nGo on from what is already done.`;
+}
+
+/** For a step that does again what did not finish, right after that one or after its repair. */
+function redoneText(run: RunState, steps: Step[], name: string): string {
+	const at = steps.findIndex((s) => s.name === name);
+	const [before, step] = [steps[at - 1], steps[at]];
+	if (!before) return "";
+	const own = aboutStep(run, before.name);
+	const repaired = before.problem === undefined ? undefined : problemOf(run, before.problem);
+	const problem = own?.resolution?.do === "again" ? own : repaired;
+	if (problem?.kind !== "step") return "";
+	const failed = stepOf(run, problem.step!)!.step;
+	const same = failed.kind === step.kind && failed.check === step.check && failed.problem === step.problem;
+	if (!same || (step.kind !== "check" && failed.round !== step.round)) return "";
+	const { note, instructions } = problem.resolution!;
+	return [
+		`\n\nThe step \`${failed.name}\` did not finish: ${oneLine(problem.what)}`,
+		...(problem === own ? [] : [`\`${before.name}\` then did this: ${instructions}`]),
+		...(note ? [`The orchestrator says: ${note}`] : []),
+		"Go on from what is already done.",
+	].join("\n");
 }
 
 function usualText(run: RunState, dir: RunDir, work: Launch, { lacks = [], head }: FromGit): StepText {
@@ -53,11 +76,11 @@ function usualText(run: RunState, dir: RunDir, work: Launch, { lacks = [], head 
 		case "sync": return syncText(run, plan, lacks);
 		case "review": return reviewText(dir, plan, work.round!, head);
 		case "fix": return fixText(dir, plan, work);
-		case "redfix": return redfixText(run, dir, plan, work.step);
+		case "repair": return repairText(run, dir, plan, work);
 	}
 }
 
-/** The open findings, for a fix or a redfix. */
+/** The open findings, for a fix or a repair. */
 export function findingsText(plan: Plan): string {
 	const blocks = openFindings(plan).map((f) => {
 		// An open finding that was rechecked is one whose answer the recheck did not accept.
@@ -282,15 +305,17 @@ function failure(run: RunState, { results }: CheckRun, name: string, found = "")
 	return step ? `${what}\nWhat it found: ${found}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 }
 
-function redfixText(run: RunState, dir: RunDir, plan: Plan, step: string): StepText {
+/** What the orchestrator asks for, and what it was asked about. The session of a repair sees nothing else of that. */
+function repairText(run: RunState, dir: RunDir, plan: Plan, { step, problem: id }: Launch): StepText {
+	const { kind, what, resolution } = problemOf(run, id!)!;
 	const checked = lastRun(plan)!;
-	const red = verdict(run, checked).failing;
+	const red = kind === "checks" ? verdict(run, checked).failing : [];
 	const blocks = red.map((name) => failure(run, checked, name, findingsFile(dir, step)));
 	const repeated = run.setup!.checks.some((c) => isPrompt(c) && red.includes(c.name)) ? " `run_checks` cannot run a check that is a prompt: the run does it again after you." : "";
 	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";
 	return {
-		role: `Fixer for plan \`${plan.n}\` after a red verification. Make every listed check pass without weakening tests.${repeated}${findings}`,
-		prompt: `/skill:systematic-debugging ${blocks.join("\n")}`,
+		role: `Repairer for plan \`${plan.n}\`. Do what the prompt asks for, without weakening tests.${repeated}${findings}`,
+		prompt: [`/skill:systematic-debugging ${resolution!.instructions}\n\nWhat happened (problem \`${id}\`):`, what, ...blocks].join("\n"),
 	};
 }
 

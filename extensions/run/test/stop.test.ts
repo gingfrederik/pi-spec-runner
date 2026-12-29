@@ -59,10 +59,10 @@ test("a stop that still waits for the orchestrator when the other plan halts the
 	}
 });
 
-test("not met, the step counts as blocked and independent plans go on", () => {
+test("not met and dropped, the plan is blocked and independent plans go on", () => {
 	const h = new Host({ plans: [draft("a"), draft("b")] });
 	h.go();
-	assert.deepEqual(h.report("p1-plan", stopAt("x", false)).slice(0, 2), ["ask stop_check p1", "start p2 lane 0"]);
+	assert.deepEqual(h.report("p1-plan", stopAt("x", false)).slice(0, 3), ["ask stop_check p1", "ask problem", "start p2 lane 0"]);
 	assert.deepEqual([h.plan(1).status, h.plan(1).why?.by, h.state.halt], ["blocked", "step", null]);
 });
 
@@ -72,7 +72,7 @@ for (const met of [true, false])
 		h.go();
 		h.answer = (d) => (d.kind === "stop_check" ? { kind: "stop_check", met, evidence: "read it" } : h.answerDefault(d));
 		const did = h.report("p1-plan", { status: "stop", summary: "too slow" });
-		assert.deepEqual(did.slice(0, 2), ["ask stop_check p1", met ? "ask finish" : "start p2 lane 0"]);
+		assert.deepEqual(did.slice(0, met ? 2 : 3), ["ask stop_check p1", ...(met ? ["ask finish"] : ["ask problem", "start p2 lane 0"])]);
 		const { halt } = h.state;
 		assert.deepEqual([h.plan(1).status, h.plan(1).why], ["blocked", met
 			? { by: "stop", reason: "too slow" }

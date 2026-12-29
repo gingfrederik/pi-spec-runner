@@ -49,6 +49,14 @@ test("a recheck that does not hold opens the finding again", () => {
 	assert.equal(h.plan(1).findings[0].rechecked, null); // the new answer is not rechecked yet
 });
 
+test("a blocking finding whose answer a review has seen brings no other round", () => {
+	const h = reviewing();
+	h.report("p1-review1", blockers(1));
+	h.report("p1-fix1");
+	assert.deepEqual(h.report("p1-review2", blockers(0, 1)), ["p1-fix2"]);
+	assert.deepEqual(h.report("p1-fix2").slice(0, 2), CHECKS_AND_MERGE);
+});
+
 test("a deferred finding is not rechecked", () => {
 	const h = reviewing();
 	h.report("p1-review1", blockers(1, 1));
@@ -76,14 +84,14 @@ test("after fix 3 whatever is not fixed is unresolved, whoever filed it", () => 
 	assert.deepEqual(h.plan(1).unresolved_blocking, ["F3", "F4"]);
 });
 
-test("a blocking finding of a redfix, after round 1, brings round 2", () => {
+test("a blocking finding of a repair, after round 1, brings round 2", () => {
 	const h = reviewing();
 	h.red["p1 merge"] = ["test"];
-	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-redfix"]);
-	assert.deepEqual(h.report("p1-redfix", blockers(1)), ["p1-review2"]);
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem", "p1-repair"]);
+	assert.deepEqual(h.report("p1-repair", blockers(1)), ["p1-review2"]);
 });
 
-test("a blocking finding of a redfix, after round 3, goes to the checks and stays unresolved", () => {
+test("a blocking finding of a repair, after round 3, goes to the checks and stays unresolved", () => {
 	const h = reviewing();
 	h.red["p1 merge"] = ["test"];
 	h.report("p1-review1", blockers(1));
@@ -91,8 +99,8 @@ test("a blocking finding of a redfix, after round 3, goes to the checks and stay
 	h.report("p1-review2", blockers(1));
 	h.report("p1-fix2");
 	h.report("p1-review3", blockers(1));
-	assert.deepEqual(h.report("p1-fix3"), ["verify p1 merge", "p1-redfix"]);
-	assert.deepEqual(h.report("p1-redfix", blockers(1)).slice(0, 2), CHECKS_AND_MERGE);
+	assert.deepEqual(h.report("p1-fix3"), ["verify p1 merge", "ask problem", "p1-repair"]);
+	assert.deepEqual(h.report("p1-repair", blockers(1)).slice(0, 2), CHECKS_AND_MERGE);
 	assert.deepEqual(h.plan(1).unresolved_blocking, ["F4"]);
 });
 

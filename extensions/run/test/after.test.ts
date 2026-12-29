@@ -102,7 +102,7 @@ test("a repeated fix answers what the stopped one had left open", () => {
 	assert.deepEqual(h.report("p1-fix1-2"), ["p1-review2"]);
 });
 
-test("a blocking finding that a stopped fix or redfix filed brings a round, also when the repeated step has answered it", () => {
+test("a blocking finding that a stopped fix or repair filed brings a round, also when the repeated step has answered it", () => {
 	const fix = started();
 	reports(fix, "p1-plan", "p1-execute");
 	fix.report("p1-review1", blockers(0, 1)); // alone it brings no round
@@ -111,34 +111,35 @@ test("a blocking finding that a stopped fix or redfix filed brings a round, also
 	assert.deepEqual(fix.report("p1-fix1-2"), ["p1-review2"]);
 
 	for (const result of ["fixed", "rejected"] as const) {
-		const redfix = started();
-		redfix.red["p1 merge"] = ["test"];
-		reports(redfix, "p1-plan", "p1-execute", "p1-review1");
-		redfix.report("p1-redfix", { ...stopAt("x"), ...blockers(1) });
-		redfix.rule();
-		assert.deepEqual(redfix.report("p1-redfix-2", { answers: [{ id: "F1", result, detail: "abc" }] }), ["p1-review2"]);
-		assert.deepEqual(redfix.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
+		const repair = started();
+		repair.red["p1 merge"] = ["test"];
+		reports(repair, "p1-plan", "p1-execute", "p1-review1");
+		repair.report("p1-repair", { ...stopAt("x"), ...blockers(1) });
+		repair.rule();
+		assert.deepEqual(repair.report("p1-repair-2", { answers: [{ id: "F1", result, detail: "abc" }] }), ["p1-review2"]);
+		assert.deepEqual(repair.report("p1-review2").slice(0, 2), ["verify p1 merge", "merge p1"]);
 	}
 });
 
-test("what a repeated redfix answers for a red check brings no round: the check runs again", () => {
+test("what a repeated repair answers for a red check brings no round: the check runs again", () => {
 	const h = started({ prompts: ["look"] });
 	reports(h, "p1-plan", "p1-execute", "p1-review1");
-	assert.deepEqual(h.report("p1-check1", blockers(1)), ["p1-redfix"]);
-	h.report("p1-redfix", stopAt("x"));
+	assert.deepEqual(h.report("p1-check1", blockers(1)), ["ask problem", "p1-repair"]);
+	h.report("p1-repair", stopAt("x"));
 	h.rule();
-	assert.deepEqual(h.report("p1-redfix-2"), ["verify p1 merge", "p1-check2"]);
+	assert.deepEqual(h.report("p1-repair-2"), ["verify p1 merge", "p1-check2"]);
 });
 
-test("a repeated redfix is no second one", () => {
+test("a repeated repair is about the same problem, and red checks after it are the next one", () => {
 	const h = started();
 	h.alwaysRed["p1 merge"] = ["test"];
 	reports(h, "p1-plan", "p1-execute");
-	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "p1-redfix"]);
-	h.report("p1-redfix", stopAt("x"));
-	assert.deepEqual(h.rule(), ["p1-redfix-2"]);
-	assert.equal(h.report("p1-redfix-2")[0], "verify p1 merge");
-	assert.deepEqual(h.plan(1).why, { by: "checks", reason: "still red after redfix: test" });
+	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem", "p1-repair"]);
+	h.report("p1-repair", stopAt("x"));
+	assert.deepEqual(h.rule(), ["p1-repair-2"]);
+	assert.deepEqual(h.report("p1-repair-2").slice(0, 2), ["verify p1 merge", "ask problem"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution!.do]), [["P1", "repair"], ["P2", "drop"]]);
+	assert.deepEqual(h.plan(1).why, { by: "checks", reason: "red before its merge: test" });
 });
 
 test("a check that stopped its plan is done again under its next number, and the others keep their results", () => {
@@ -239,11 +240,12 @@ test("a ruling on a stop without words, or at another stop point, leaves the pla
 	}
 });
 
-test("a plan that waits for a blocked one stays skipped after a ruling", () => {
+test("a plan that waits for a dropped one is skipped again when that one is dropped again after a ruling", () => {
 	const h = started({ plans: [draft("a"), draft("b", { depends_on: [1] }), draft("c"), draft("d")] });
 	h.report("p1-plan", lost);
 	h.report("p3-plan", stopAt("x"));
 	h.rule();
+	assert.deepEqual(h.state.problems!.map((p) => [p.plan, p.resolution!.do, p.reopens]), [[1, "drop", undefined], [1, "drop", "P1"]]);
 	assert.deepEqual(statuses(h), ["blocked", "skipped", "running", "pending"]);
 	assert.deepEqual(h.plan(2).why, { by: "dependency", reason: "plan 1 is blocked" });
 });
@@ -275,6 +277,8 @@ test("a ruling on an end check's stop repeats that session, and keeps the audit 
 	assert.deepEqual([h.report("end1-check4"), outcome(h.state).result, h.state.audits.length], [over, "complete", 1]);
 });
 
+const LEFT = { reason: "it has 3 commits", leftover: true };
+
 test("a run that could not start tries again after a ruling", () => {
 	const none = new Host({ plans: [draft("a")] });
 	none.answer = () => "none";
@@ -287,30 +291,40 @@ test("a run that could not start tries again after a ruling", () => {
 	h.send({ type: "decided", decision: { kind: "setup" }, answer: h.answerDefault({ kind: "setup" }) });
 	h.send({ type: "intended", work: { do: "baseline" }, session_id: null });
 	h.send({ type: "baseline_failed", reason: "npm ci failed" });
-	h.startFails[1] = { reason: "demo-1 has 3 commits", leftover: true };
+	h.startFails[1] = LEFT;
 	h.go();
-	assert.deepEqual(h.rule("the registry is back"), ["baseline", "ask split", "start p1 lane 0", ...over]);
+	h.holdProblems();
+	assert.deepEqual(h.rule("the registry is back"), ["ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["baseline", "ask split", "start p1 lane 0", "ask problem"]);
 	assert.deepEqual(h.state.notes, ["The owner ruled on the halt: the registry is back"]);
+	assert.deepEqual(h.resolve("halt"), over);
 	assert.deepEqual(statuses(h), ["blocked", "skipped", "skipped"]);
 	h.startFails = {};
-	assert.deepEqual(h.rule("I moved the branch"), ["start p1 lane 0", "verify p1 start", "p1-plan"]);
+	assert.deepEqual(h.rule("I moved the branch"), ["ask problem"]);
+	assert.deepEqual(h.resolve("again"), ["start p1 lane 0", "verify p1 start", "p1-plan"]);
 	assert.deepEqual(h.state.plans.map((p) => [p.status, p.why]), [["running", null], ["pending", null], ["pending", null]]);
 });
 
-const LEFT = { reason: "it has 3 commits", leftover: true };
-
-test("a ruling starts every plan again whose branch had commits, not only the one that halted the run", () => {
+/** Both plans could not start, and only the problem of plan 1 is answered: with `halt`. */
+const neitherStarts = () => {
 	const h = new Host({ lanes: 2, plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })] });
-	while (!h.next()[0].startsWith("start p")) h.perform(h.decide()[0]);
-	// Git is at work for both lanes at once.
-	for (const plan of [1, 2]) h.send({ type: "intended", work: { do: "start_plan", plan, lane: plan - 1 }, session_id: null });
-	for (const plan of [1, 2]) h.send({ type: "start_failed", plan, ...LEFT });
+	h.startFails = { 1: LEFT, 2: LEFT };
+	h.holdProblems();
 	h.go();
+	h.resolve("halt");
+	h.startFails = {};
+	return h;
+};
+
+test("after a ruling every plan whose branch had commits is asked about, not only the one that halted the run", () => {
+	const h = neitherStarts();
 	assert.deepEqual([statuses(h), h.state.halt!.plan], [["blocked", "blocked"], 1]);
-	assert.deepEqual(h.rule("I moved the branches").filter((did) => did.startsWith("start")), ["start p1 lane 0", "start p2 lane 1"]);
+	assert.deepEqual(h.rule("I moved the branches"), ["ask problem"]);
+	const did = [...h.resolve("again"), ...h.resolve("again")];
+	assert.deepEqual(did.filter((x) => x.startsWith("start")).sort(), ["start p1 lane 0", "start p2 lane 1"]);
 });
 
-test("a ruling on a stop also starts the plan again whose branch had commits, and what waited for it", () => {
+test("after a ruling on a stop the plan whose branch had commits is asked about too, and starts again", () => {
 	const plans = [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] }), draft("c", { paths: ["c"], depends_on: [2] }), draft("d", { depends_on: [3] })];
 	const h = started({ lanes: 2, plans });
 	const perform = h.perform.bind(h);
@@ -324,13 +338,10 @@ test("a ruling on a stop also starts the plan again whose branch had commits, an
 	merge(h, 2);
 	assert.deepEqual([statuses(h), h.state.halt!.words], [["blocked", "merged", "blocked", "skipped"], "stop when slow"]);
 
-	h.startFails[3] = LEFT;
-	h.rule("slow is fine");
-	assert.deepEqual([h.state.halt?.why, h.state.halt?.plan, h.plan(1).status], ["leftover_branch", 3, "running"]); // now the owner hears of it
-	h.startFails = {};
-	h.report("p1-plan-2");
-	assert.ok(h.state.ended);
-	h.rule("I moved the branch");
+	h.holdProblems();
+	assert.deepEqual(h.rule("slow is fine"), ["ask problem", "p1-plan-2"]);
+	assert.deepEqual(h.state.problems!.map((p) => [p.kind, p.plan, p.what]), [["start", 3, LEFT.reason]]);
+	assert.equal(h.resolve("again")[0], "start p3 lane 1");
 	assert.deepEqual(statuses(h), ["running", "merged", "running", "pending"]);
 });
 
@@ -365,7 +376,7 @@ test("feedback that is blocked ends in a report without an audit", () => {
 	const h = merged();
 	h.report("audit1");
 	h.feedBack();
-	assert.deepEqual(h.report("p2-plan", { status: "blocked" }), over);
+	assert.deepEqual(h.report("p2-plan", { status: "blocked" }), ["ask problem", ...over]);
 	assert.equal(h.state.audits.length, 1);
 });
 
@@ -745,17 +756,16 @@ test("merge it: a late sync after the last review round is followed by the check
 	assert.deepEqual(h.report("p2-sync-2").slice(0, 2), ["verify p2 merge", "merge p2"]);
 });
 
-test("merge it: a late sync takes the prompt checks and the one redfix along", () => {
+test("merge it: a late sync takes the prompt checks and a repair along", () => {
 	const h = ruledBehind(1, { prompts: ["look"] });
 	h.report("p2-review1-2");
 	assert.deepEqual(h.report("p2-check1"), ["p2-sync"]);
 	h.facts.behind = [];
 	h.report("p2-sync");
 	h.red["p2 merge"] = ["test"];
-	assert.deepEqual(h.report("p2-review2"), ["verify p2 merge", "p2-check2"]);
-	assert.deepEqual(h.report("p2-check2"), ["p2-redfix"]);
-	assert.deepEqual(h.report("p2-redfix"), ["verify p2 merge", "p2-check3"]);
-	assert.equal(h.report("p2-check3")[0], "merge p2");
+	assert.deepEqual(h.report("p2-review2"), ["verify p2 merge", "ask problem", "p2-repair"]);
+	assert.deepEqual(h.report("p2-repair"), ["verify p2 merge", "p2-check2"]);
+	assert.equal(h.report("p2-check2")[0], "merge p2");
 });
 
 test("a plan that stays behind after three syncs merges all the same, and after an order it can sync again", () => {
@@ -822,6 +832,11 @@ const runs = {
 		h.report("p1-plan", stopAt("x"));
 		return h.state;
 	})(),
+	dropped: (() => {
+		const h = started();
+		h.finish({ "p1-plan": lost });
+		return h.state;
+	})(),
 	haltedMerged: haltedAfterOne().state,
 	haltedDelivered: (() => {
 		const h = haltedAfterOne();
@@ -854,6 +869,9 @@ const orders: [string, RunState, Order, RegExp | null][] = [
 	["feedback on a running run", runs.running, feedback, /^The run has not ended yet\.$/],
 	["a merge of a running run", runs.running, { do: "integrate" }, /^The run has not ended yet\.$/],
 	["a ruling without a halt", runs.complete, rule, /did not halt/],
+	["a ruling on a plan that was dropped", runs.dropped, rule, null],
+	["an empty ruling on a plan that was dropped", runs.dropped, { do: "rule", ruling: "" }, /ruling is empty/],
+	["feedback after a plan was dropped", runs.dropped, { ...feedback, paths: [] }, null],
 	["a ruling on a halt", runs.halted, rule, null],
 	["an empty ruling", runs.halted, { do: "rule", ruling: " \n" }, /ruling is empty/],
 	["feedback on a halted run", runs.halted, feedback, /^Record the owner's ruling first\.$/],

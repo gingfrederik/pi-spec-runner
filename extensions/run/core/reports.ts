@@ -1,7 +1,8 @@
 /** What a step's report means. */
 import { badSync, refuse } from "./after.ts";
-import { blockWhenRed, lastRun } from "./checks.ts";
-import { block, stepOf, stopOf, stopRun } from "./plans.ts";
+import { lastRun, problemWhenRed } from "./checks.ts";
+import { stepOf, stopOf, stopRun } from "./plans.ts";
+import { addProblem } from "./problems.ts";
 import type { Audit, CheckRun, Delivery, Filed, Plan, RunState, Step, StepReport, Time } from "./state.ts";
 
 /** Changes `s`. */
@@ -17,18 +18,20 @@ export function takeReport(s: RunState, name: string, report: StepReport, at: Ti
 	if (report.status === "stop") return; // its plan or round waits for a `stop_check`
 	if (audit) return step.kind === "check" ? takeCheckOutside(audit, step, report) : takeAudit(audit, report);
 	if (!plan) return;
-	if (report.status !== "done") return block(s, plan, "step", `${name} ${report.status}: ${report.summary}`);
+	const undone = (what: string) => void addProblem(s, { plan: plan.n, kind: "step", step: name, what }, at);
+	if (report.status !== "done") return undone(`${name} ${report.status}: ${report.summary}`);
 	switch (step.kind) {
 		case "plan":
-			return takePlan(s, plan, name, report);
+			if (!report.plan_path) return undone(`${name} names no plan file`);
+			return takePlan(s, plan, report.plan_path, report);
 		case "review":
-			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
+			if (!report.findings) return undone(`${name} does not say what it found`);
 			return takeRechecks(plan, name, report.rechecked ?? []);
 		case "check":
-			if (!report.findings) return block(s, plan, "step", `${name} does not say what it found`);
-			return takeCheck(s, plan, step, report.findings, report.not_checked);
+			if (!report.findings) return undone(`${name} does not say what it found`);
+			return takeCheck(s, plan, step, report.findings, report.not_checked, at);
 		case "fix":
-		case "redfix":
+		case "repair":
 			return takeAnswers(plan, name, report.answers ?? []);
 	}
 }
@@ -65,13 +68,13 @@ function addResult(run: CheckRun, { name, check }: Step, findings: Filed[], not_
 }
 
 /** Changes `s`: takes the result of a prompt check. Green, it settles what its earlier runs had against the plan. */
-function takeCheck(s: RunState, plan: Plan, step: Step, findings: Filed[], not_checked: string[] | undefined): void {
+function takeCheck(s: RunState, plan: Plan, step: Step, findings: Filed[], not_checked: string[] | undefined, at: Time): void {
 	const { name, check } = step;
 	const ok = addResult(lastRun(plan)!, step, findings, not_checked);
 	const runs = plan.steps.filter((x) => x.check === check).map((x) => x.name);
 	const settled = ok ? plan.findings.filter((f) => f.blocking && runs.includes(f.by)) : [];
 	for (const finding of settled) finding.rechecked = { by: name, holds: true, why: "the check passes now" };
-	blockWhenRed(s, plan);
+	problemWhenRed(s, plan, at);
 }
 
 /** Changes `place`. Without a result the check's session did not finish, and `promptDue` repeats it once. Its findings stay in its report. */
@@ -103,9 +106,8 @@ function takeAudit(audit: Audit, { status, audit_file, gaps }: StepReport): void
 	Object.assign(audit, { file: audit_file, gaps });
 }
 
-function takePlan(s: RunState, plan: Plan, name: string, report: StepReport): void {
-	if (!report.plan_path) return block(s, plan, "step", `${name} names no plan file`);
-	plan.plan_path = report.plan_path;
+function takePlan(s: RunState, plan: Plan, plan_path: string, report: StepReport): void {
+	plan.plan_path = plan_path;
 	plan.executor = report.recommended_executor ?? "executing-plans";
 	if (!report.recommended_executor)
 		s.choices.push({

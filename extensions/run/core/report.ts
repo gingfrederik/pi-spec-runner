@@ -3,8 +3,8 @@ import { badSync, lastSyncDelivery } from "./after.ts";
 import { isPrompt } from "./checks.ts";
 import { bold, fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, choiceItems, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
-import { changedBy, didNotOpen, lastEndStep, planOf } from "./plans.ts";
-import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type RunState, type Step, type Time } from "./state.ts";
+import { changedBy, didNotOpen, isFinishedReview, lastEndStep, planOf } from "./plans.ts";
+import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type Problem, type RunState, type Step, type Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
 export const LABELS = [
@@ -12,12 +12,14 @@ export const LABELS = [
 	"complete", "halted", "complete with open items", "The run stopped", "Stop point met at", "the audit", "the end check",
 	"Nothing is open.", "Red in the baseline",
 	// Headings
-	"Open items", "Why the run halted", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
+	"Open items", "Why the run halted", "Problems", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
 	"Findings not fixed", "After the report", "Also",
 	// Plans and open items
 	"Plan", "pending", "running", "merged", "blocked", "skipped", "not finished", "Gap", "the audit did not finish",
 	"no audit of the final commit", "Unresolved blocking finding", "Status", "Summary", "Findings per round", "blocking",
 	"Unresolved", "Time", "Not in the audit, except what a later plan took over", "Branch", "Worktree",
+	// Problems
+	"open", "before the first plan",
 	// Checks
 	"Check", "Asked by", "Command", "Baseline", "Last result", "Log", "green", "red", "timed out", "never ran", "did not run",
 	"did not run before the merge of", "did not finish", "not needed", "ran only for a plan that did not merge", "could not check",
@@ -52,6 +54,7 @@ export function reportText(run: RunState, facts: Facts): string {
 		run.opening?.text?.trim() ?? "",
 		section(say("Open items"), items.map((item) => `- ${openItem(run, item, facts, say)}`)),
 		section(say("Why the run halted"), run.halt ? [fenced(run.halt.evidence)] : []),
+		section(say("Problems"), (run.problems ?? []).map((problem) => problemLine(run, problem, say))),
 		section(say("Checks"), checkLines(run, facts, say)),
 		section(say("Result"), resultLines(run, facts, say)),
 		section(say("After the report"), orderLines(run, say)),
@@ -139,6 +142,14 @@ function openItem(run: RunState, { kind, plan: n, text, check }: OpenItem, facts
 		case "check": return `${say("Check")} \`${text}\`: ${openCheck(run, text, facts, say)}`;
 		case "unchecked": return couldNotCheck(check!, text, n === null ? say("at the end") : planName(planOf(run, n), say), say);
 	}
+}
+
+/** What happened, and how it ended. A halt in another lane can leave one open. */
+function problemLine(run: RunState, { id, plan, kind, what, reopens, resolution }: Problem, say: Say): string {
+	const again = reopens ? ` (${say("opened again")}: ${reopens})` : "";
+	const where = plan === null ? say("before the first plan") : planName(planOf(run, plan), say);
+	const ended = resolution ? `\`${resolution.do}\`: ${oneLine(resolution.why)}` : say("open");
+	return `- ${id}${again}, ${where}, \`${kind}\`: ${cut(what)} — ${ended}`;
 }
 
 const resultWord = ({ ok, timed_out }: CheckResult) => (timed_out ? "timed out" : ok ? "green" : "red");
@@ -284,7 +295,7 @@ function foundPerRound(plan: Plan, say: Say): string[] {
 	const byReview = (f: Finding) => reviews.some((s) => s.name === f.by);
 	const rounds = [...new Set(reviews.map((s) => s.round))].flatMap((round) => {
 		const steps = reviews.filter((s) => s.round === round);
-		const done = steps.find((s) => s.report!.status === "done"); // only its rechecks count
+		const done = steps.find(isFinishedReview); // only its rechecks count
 		const refused = (done?.report!.rechecked ?? []).filter((r) => !r.holds).map((r) => r.id);
 		const again = plan.findings.filter((f) => refused.includes(f.id));
 		const found = plan.findings.filter((f) => steps.some((s) => s.name === f.by));

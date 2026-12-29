@@ -60,7 +60,7 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
   `TERM` and the like), or the new sessions take themselves for a part of it.
 - `--approve` has to stay: Pi loads a repo's skills only when the project is trusted, and the sessions of the run
   take that over. Without it Pi first asks in the owner's window whether to trust the folder. When it is not trusted,
-  the run halts at its start: "there is no skill check-usage here".
+  the run cannot start: the orchestrator gets the problem "there is no skill check-usage here".
 - The run is over when `run.json` has `ended`. It is in `$D/home/state/spec-runner/*/$S/`, with `events.jsonl`,
   `report.md` and a folder for each step.
 - When you are done with it, also with what follows the report: `tmux -L "$S" kill-server`, or `rex kill` with
@@ -74,12 +74,12 @@ rex new "$S-owner" -c "$D/repo" --interactive -- "$D/start.sh"           # or Re
 | Nobody asked the owner, and the hand-over was printed | the owner's window; `notes` in `run.json` has the sentence on `titleCase` |
 | Two plans; publishing is no plan, but in "Only you can do" | `run.json`, `report.md` |
 | The stop point of step 2 was asked, and not met | the `decided` event of kind `stop_check` |
-| The skill's check: `p1-check1` red, one `p1-redfix`, `p1-check2` green, and every later one green | `steps/*/report.json` |
+| The skill's check: `p1-check1` red, a problem that the orchestrator answers with `repair`, one `p1-repair`, `p1-check2` green, and every later one green | `steps/*/report.json`, `problems` in `run.json` |
 | No session before that check ran its script | `.git/check-usage-word` of the toy is newer than `steps/p1-check1/launch.sh` |
 | The report has both checks, and `AGENTS.md` as the file that asks for them | the table "Checks" in `report.md` |
 | "Only you can do" has each thing once, and nothing that the run did | `report.md` |
 | The model answers with the right tool the first time | `call_refused`, `turn_ended` and `fell_back` in `events.jsonl` |
-| No turn of the model for a report that is `done` | the orchestrator's session file has one message of ours for each decision |
+| No turn of the model for a report that is `done` and opens no problem | the orchestrator's session file has one message of ours for each decision |
 | Plans merged with `--no-ff`, their worktrees and branches gone, `main` unmoved | `git log --graph`, `git worktree list`, `git rev-parse main` |
 | The report is true, also its opening, which the model writes | `report.md`, read next to `run.json` |
 | Only the orchestrator's window is left | `tmux -L "$S" list-windows -a`, `rex window ls -s "$S"` |
@@ -91,8 +91,10 @@ Then disturb a run:
 - `kill -9` the pi of a step, the child of the pid in its `process.json`: one `reopening`, the same session id.
 - Call `start_run` a second time while a step's tab is the active one: the orchestrator's tab becomes active, and
   nothing else changes.
-- `--blocked`: plan 1 is blocked and keeps its branch and worktree, plan 2 is skipped, the audit leaves both out,
-  and the report gives a reason for each. No plan came to its merge, so `check-usage` is an open item: "never ran".
+- `--blocked`: the blocked step is a problem. When the orchestrator drops plan 1, it is blocked and keeps its
+  branch and worktree, plan 2 is skipped, the audit leaves both out, and the report gives a reason for each. When it
+  halts instead, there is no audit. Either way no plan came to its merge, so `check-usage` is an open item: "never
+  ran".
 
 ## After the end
 

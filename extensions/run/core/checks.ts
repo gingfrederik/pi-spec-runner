@@ -1,8 +1,9 @@
 /** The checks of a run, and whether they let a plan go on. A command that was red before the run does not count against it. */
 import { openDelivery } from "./after.ts";
-import { block, planOf } from "./plans.ts";
+import { planOf } from "./plans.ts";
+import { addProblem, isHeld } from "./problems.ts";
 import type { At, CheckDraft } from "./protocol.ts";
-import type { Check, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step } from "./state.ts";
+import type { Check, CheckResult, CheckRun, CommandCheck, Plan, PromptCheck, RunState, Setup, Step, Time } from "./state.ts";
 
 export const isPrompt = (check: Check): check is PromptCheck => "prompt" in check;
 
@@ -44,11 +45,14 @@ export function runAt(s: RunState, at: At): CheckRun | null {
 
 const hasResult = (run: CheckRun, name: string) => run.results.some((r) => r.check === name);
 
-/** The next prompt check of this run without a result. One that two sessions did not finish is left out; one that got a ruling is no try. */
+/**
+ * The next prompt check of this run without a result. One that two sessions did not finish is left out; one that got a ruling
+ * is no try. Not so before the merge of a plan: each such session is a problem there, and the orchestrator says how often.
+ */
 export function promptDue(run: CheckRun, steps: Step[]): string | null {
 	const own = steps.slice(steps.findIndex((s) => s.name === run.after) + 1); // -1: all of them
 	const unfinished = (name: string) => own.filter((s) => s.check === name && s.report && s.ruling === null).length;
-	return run.prompts.find((name) => !hasResult(run, name) && unfinished(name) < 2) ?? null;
+	return run.prompts.find((name) => !hasResult(run, name) && (run.stage === "merge" || unfinished(name) < 2)) ?? null;
 }
 
 /**
@@ -70,8 +74,14 @@ export function verdict(state: RunState, run: CheckRun): { green: boolean; faili
 	return { green: !failing.length && !undecided.length && !missing.length, failing, undecided, missing };
 }
 
-export function hasRedfix(plan: Plan): boolean {
-	return plan.steps.some((step) => step.kind === "redfix");
+/** One line for each red result: what ran, and where its output is. */
+export function redLines(setup: Setup, results: CheckResult[]): string[] {
+	return results.filter((r) => !r.ok).map(({ check: name, step, timed_out, log }) => {
+		if (step) return `- \`${name}\`: its session \`${step}\` found what must not merge`;
+		// A prompt check has no session when the checks could not be done. The log says why.
+		const command = allCommands(setup).find((c) => c.name === name)?.command;
+		return `- \`${name}\`${command === undefined ? "" : `: \`${command}\``}${timed_out ? ", timed out" : ""}, log \`${log}\``;
+	});
 }
 
 /**
@@ -93,14 +103,14 @@ export function beginsRed({ deliveries }: RunState, { kind }: Plan): boolean {
 	return kind !== "split" || deliveries.length > 0;
 }
 
-/** Changes `s`: blocks a plan whose last checks are red when neither its work nor a redfix can repair that. */
-export function blockWhenRed(s: RunState, plan: Plan): void {
+/** Changes `s`: red checks of a plan are a problem, and the orchestrator says what happens. */
+export function problemWhenRed(s: RunState, plan: Plan, at: Time): void {
 	const run = lastRun(plan);
-	if (!run) return;
+	if (!run || isHeld(s, plan.n) || (run.stage === "start" && beginsRed(s, plan))) return;
 	const red = redNow(s, run, plan.steps);
 	if (!red.length) return;
-	const names = `${red.join(", ")}${run.not_done === undefined ? "" : `; the checks could not be done: ${run.not_done}`}`;
-	if (run.stage === "start") {
-		if (!beginsRed(s, plan)) block(s, plan, "checks", `red before its first step: ${names}`);
-	} else if (hasRedfix(plan)) block(s, plan, "checks", `still red after redfix: ${names}`);
+	const not_done = run.not_done === undefined ? "" : `; the checks could not be done: ${run.not_done}`;
+	const first = `red before its ${run.stage === "start" ? "first step" : "merge"}: ${red.join(", ")}${not_done}`;
+	const lines = redLines(s.setup!, run.results.filter((r) => red.includes(r.check)));
+	addProblem(s, { plan: plan.n, kind: "checks", step: null, what: [first, ...lines].join("\n") }, at);
 }

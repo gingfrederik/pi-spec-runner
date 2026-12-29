@@ -45,6 +45,8 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 			}
 		},
 		step: (name: string) => stepOf(host.state, name)?.step,
+		/** What the first problem is about. The model never answers, so it waits. */
+		problem: () => host.state.problems?.[0]?.what,
 		pid: (step: string) => readJson<StepProcess>(file(step, "process"))!.pid,
 		report: (step: string) => readJson<StepReport>(file(step, "report")),
 		/** Its step says so itself, and its pi goes on for `ms`. */
@@ -129,7 +131,7 @@ test("a question and a report are found long before the timer", async (t) => {
 	await until(() => s.host.state.questions.length > 0, "the question in the state", 5000);
 	await ticks(10);
 	s.say("p1-plan", { status: "blocked" });
-	await until(() => s.host.state.plans[0].status === "blocked", "the report in the state", 5000);
+	await until(() => !!s.problem(), "the report in the state", 5000);
 });
 
 test("a step whose pi is gone is opened again twice, then it is failed", async (t) => {
@@ -144,7 +146,7 @@ test("a step whose pi is gone is opened again twice, then it is failed", async (
 	};
 	s.sim.play = () => "gone";
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	await until(() => !!s.problem(), "the problem");
 	assert.equal(s.openings("p1-plan"), 3);
 	const { session_id } = s.step("p1-plan")!;
 	assert.ok(launches.every((text) => text.includes(`'--session-id' '${session_id}'`)));
@@ -283,13 +285,13 @@ function restarting(s: ReturnType<typeof setUp>, step: string, before = () => {}
 	return made;
 }
 
-// When plan 1 ends the run goes on and opens other windows: these tests name the step's own.
+// A step that is given up is a problem that holds its plan: no other window opens. After a report the next step's does, so these tests name the step's own.
 test("a Rex tab that came back as a shell is closed before its step is opened again, and when the step is given up", async (t) => {
 	const s = setUp(t);
 	s.sim.kind = "rex";
 	const { closes } = restarting(s, "p1-plan");
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	await until(() => !!s.problem(), "the problem");
 	assert.deepEqual(closes.slice(0, 3), ["block:1", "block:2", "block:3"]);
 	assert.deepEqual([s.openings("p1-plan"), isOpen(s.sim, "p1-plan"), s.report("p1-plan")!.status], [3, false, "failed"]);
 });
@@ -310,7 +312,7 @@ test("a Rex tab that cannot be closed stops none of this: the reopening and the 
 	const made = restarting(s, "p1-plan");
 	made.stuck = true;
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	await until(() => !!s.problem(), "the problem");
 	assert.deepEqual([s.openings("p1-plan"), s.host.state.warnings], [3, []]);
 	s.sim.close = made.close;
 });
@@ -330,7 +332,7 @@ test("a tmux window whose shell has ended is left alone when its step is opened 
 	const s = setUp(t);
 	const { closes } = restarting(s, "p1-plan");
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	await until(() => !!s.problem(), "the problem");
 	const own = ["@1", "@2", "@3"];
 	assert.deepEqual([own.filter((handle) => closes.includes(handle)), own.filter((handle) => s.sim.windows.has(handle))], [[], own]);
 });
@@ -341,17 +343,17 @@ test("a step whose window does not open is failed the second time", async (t) =>
 		throw new Error("no server");
 	};
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	await until(() => !!s.problem(), "the problem");
 	const failed = s.recorded.filter((e) => e.type === "launch_failed" && e.step === "p1-plan");
 	assert.deepEqual(failed.map((e) => e.type === "launch_failed" && e.reason), ["no server", "no server"]);
 });
 
-test("a planner whose plan file is gone blocks its plan", async (t) => {
+test("a planner whose plan file is gone is a problem", async (t) => {
 	const s = setUp(t);
 	s.sim.play = () => ({ plan_path: path.join(s.repo, "gone.md") });
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
-	assert.match(s.host.state.plans[0].why!.reason, /names no plan file/);
+	await until(() => !!s.problem(), "the problem");
+	assert.equal(s.problem(), "p1-plan names no plan file");
 });
 
 const skip = process.getuid?.() === 0 && "root writes everywhere";
@@ -419,7 +421,7 @@ test("a state file that is no JSON counts as missing", async (t) => {
 	s.sim.play = () => "gone";
 	s.sim.onOpen = (step) => fs.writeFileSync(s.dir.step(step).state, "");
 	s.host.start();
-	await until(() => s.host.state.plans[0].status === "blocked", "the end of the plan");
+	await until(() => !!s.problem(), "the problem");
 	assert.deepEqual([s.openings("p1-plan"), s.report("p1-plan")!.status, s.shown], [3, "failed", []]);
 });
 
@@ -534,7 +536,7 @@ test("a plan that the host before had begun is tried again at most five times", 
 	};
 	s.host.start();
 	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
-	assert.deepEqual([tries, s.host.state.plans[0].status], [6, "blocked"]);
+	assert.deepEqual([tries, s.host.state.problems!.map((p) => [p.kind, p.plan])], [6, [["start", 1]]]);
 });
 
 test("a plan that this host starts is not tried again", async (t) => {
@@ -542,7 +544,7 @@ test("a plan that this host starts is not tried again", async (t) => {
 	write(s.repo, { ".worktrees/demo-1-a/a.txt": "" });
 	s.host.start();
 	await until(() => s.recorded.some((e) => e.type === "start_failed"), "the failure");
-	assert.equal(s.host.state.plans[0].status, "blocked");
+	assert.deepEqual(s.host.state.problems!.map((p) => [p.kind, p.plan]), [["start", 1]]);
 });
 
 /** The host before had begun to merge the run into the main branch. The run changed a.txt. */

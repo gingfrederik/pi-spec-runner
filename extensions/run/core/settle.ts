@@ -1,15 +1,17 @@
 /** What the model's answer to a decision means. */
-import { blockWhenRed, newCheck, runAt } from "./checks.ts";
+import { newCheck, problemWhenRed, runAt } from "./checks.ts";
 import { oneLine, utc } from "./markdown.ts";
 import { ownerItems } from "./outcome.ts";
-import { block, changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
+import { changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun } from "./plans.ts";
+import { addProblem, resolve } from "./problems.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
 import type { RunState, Time } from "./state.ts";
 
 type AnswerTo<K extends Decision["kind"]> = Extract<Answer, { kind: K }>;
 
-export const FALLBACK_ANSWER = "Decide yourself and list it under decisions.";
+const NO_ANSWER = "The orchestrator's model gave no answer that could be applied.";
+export const FALLBACK_ANSWER = "No answer came to your question. Report `blocked`, with the question in your summary.";
 
 /**
  * Changes `s`. The answer was checked before (`answerProblems`); `null` means the model gave none,
@@ -37,10 +39,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			if (decision.plan === null) return settleAuditStop(s, met, evidence, at);
 			recordStopCheck(s, `plan ${decision.plan}`, met, evidence);
 			const plan = planOf(s, decision.plan);
-			const stop = openStop(plan);
+			const stop = openStop(s, plan);
 			if (stop) {
 				if (met) return stopRun(s, plan, stop, at);
-				return block(s, plan, "step", `${stop.step} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`);
+				const what = `${stop.step} stopped: ${stop.evidence}. No stop point of the spec: ${evidence}`;
+				return void addProblem(s, { plan: plan.n, kind: "step", step: stop.step, what }, at);
 			}
 			plan.stop_met = met;
 			if (met) haltAt(s, { why: "stop_point", plan: plan.n, words: plan.stop_point, evidence, at });
@@ -49,9 +52,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 		case "compare": {
 			const { new_reason, why } = answer as AnswerTo<"compare">;
 			runAt(s, decision.plan)?.compared.push({ check: decision.check, new_reason, why });
-			if (typeof decision.plan === "number") blockWhenRed(s, planOf(s, decision.plan));
+			if (typeof decision.plan === "number") problemWhenRed(s, planOf(s, decision.plan), at);
 			return;
 		}
+		case "problem":
+			return resolve(s, decision.id, answer as AnswerTo<"problem">, at);
 		case "revise":
 			changePlans(s, (answer as AnswerTo<"revise">).changes);
 			planOf(s, decision.plan).revision = "done";
@@ -93,14 +98,14 @@ function settleAuditStop(s: RunState, met: boolean, evidence: string, at: Time):
 /** The careful answer where one exists: a wrong guess must not let work merge or a stop point pass. */
 function fallBack(s: RunState, decision: Decision, at: Time): void {
 	const record = (choice: string) =>
-		s.choices.push({ choice, reason: "The orchestrator's model gave no answer that could be applied.", alternatives: [] });
+		s.choices.push({ choice, reason: NO_ANSWER, alternatives: [] });
 	const settled = (choice: string, answer: Answer) => {
 		record(choice);
 		settle(s, decision, answer, at);
 	};
 	switch (decision.kind) {
 		case "answer":
-			return settled(`Question ${decision.question} was left to the step that asked it.`, {
+			return settled(`Question ${decision.question} got no answer: its step was told to report \`blocked\`.`, {
 				kind: "answer", text: FALLBACK_ANSWER, choices: [],
 			});
 		case "setup":
@@ -109,10 +114,9 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 			return haltAt(s, {
 				why: "setup", plan: null, words: null, evidence: "it is not known what the repo checks, so nothing can be verified", at,
 			});
-		case "split": {
-			const plan = { slug: "whole-spec", scope: "The whole spec.", depends_on: [], paths: ["."], stop_point: null };
-			return settled("One plan covers the whole spec.", { kind: "split", plans: [plan], choices: [] });
-		}
+		case "split":
+			record(`At ${utc(at)} the run ended before its first plan.`);
+			return haltAt(s, { why: "split", plan: null, words: null, evidence: "the spec was not split into plans, so no plan can start", at });
 		case "stop_check": // settling it records the choice
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
 		case "compare": {
@@ -128,6 +132,8 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 				kind: "compare", new_reason: true, why: "nobody compared it",
 			});
 		}
+		case "problem": // resolving it records the choice
+			return resolve(s, decision.id, { do: "halt", why: NO_ANSWER }, at);
 		case "revise":
 			return settled(`The later plans stayed as they were after plan ${decision.plan}.`, {
 				kind: "revise", changes: [], choices: [],

@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import path from "node:path";
 import { test } from "node:test";
+import { addProblem, resolve } from "../core/problems.ts";
 import type { Decision, PlanDraft } from "../core/protocol.ts";
 import { LABELS } from "../core/report.ts";
 import type { RunState } from "../core/state.ts";
 import { askText, mergeLine, orchestratorText, orderedText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
+import { makeTmp, write } from "./repo.ts";
 
 const dir = runDir("/runs/demo");
 const WORDS = "Stop and report when the price is over 200 dollars.";
@@ -216,6 +219,142 @@ test("a red check before the merge into the main branch is compared by its two l
 	assert.ok(statusText(open, h.now(), dir).includes("Open decision: compare (check `test` at the merge into `main`), with `run_compare`."));
 });
 
+const AT = "2026-01-02T00:00:00Z";
+
+/** The checks before the merge of plan 1 were red. */
+function redAtMerge(): Host {
+	const h = new Host({ plans: twoPlans() });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.alwaysRed["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	return h;
+}
+
+test("a problem is asked with what happened, what was done before, the answers it takes and the count", () => {
+	const h = redAtMerge();
+	h.resolve("again", { why: "the machine\nwas busy" });
+	const s = h.state;
+	const what = "red before its merge: test\n- `test`: `test`, log `p1 merge.log`";
+	const decision: Decision = { kind: "problem", id: "P2" };
+	const text = askText(s, dir, decision, 0);
+	assertFilled(text);
+	assert.ok(text.startsWith("Decision: problem. Answer with `run_resolve`.\n\nProblem `P2`: the checks of plan 1."), text);
+	for (const part of [
+		`\`\`\`\n${what}\n\`\`\``, "The log of `test`, `p1 merge.log`, is empty or could not be read.",
+		"- `P1` (checks): red before its merge: test - `test`: `test`, log `p1 merge.log` — `again`: the machine was busy\n",
+		"- `again`: The failed work is done again: the checks.", "- `repair`:", "- `drop`:", "- `halt`:", "taken 1 of 3 times for the checks of plan 1.",
+	])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	assert.doesNotMatch(text, /- `accept`:|owner's notes|are left/);
+	const open = { ...s, decision: { decision, turn: true, missed: 0, refused: 0 } };
+	assert.ok(statusText(open, AT, dir).includes("Open decision: problem (`P2`, the checks of plan 1), with `run_resolve`."));
+});
+
+test("the status lists the open problems", () => {
+	const h = redAtMerge();
+	const status = () => statusText(h.state, h.now(), dir);
+	assert.ok(status().includes("Open problems:\n- P1: the checks of plan 1\n"), status());
+	h.resolve("again");
+	assert.ok(status().includes("Open problems:\n- P2: the checks of plan 1\n"), status());
+	assert.doesNotMatch(status(), /- P1:/);
+	h.resolve("drop");
+	assert.doesNotMatch(status(), /Open problems/);
+});
+
+test("a problem's message has the last 40 lines of a red command's log, and the owner's notes", (t) => {
+	const root = makeTmp(t);
+	const log = path.join(root, "test.log");
+	write(root, { "test.log": Array.from({ length: 50 }, (_, i) => `line ${i + 1}\n`).join("") });
+	const s = structuredClone(redAtMerge().state);
+	s.plans[0].check_runs.at(-1)!.results[0].log = log;
+	s.notes = ["The owner ruled: the price may rise"];
+	const text = askText(s, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	assert.ok(text.includes(`\`${log}\`:\n\`\`\`\nline 11\n`) && text.includes("\nline 50\n```"), text);
+	assert.ok(text.includes("The owner's notes:\n- The owner ruled: the price may rise\n"), text);
+	assert.doesNotMatch(text, /Earlier problems|line 10\n/);
+});
+
+test("a red baseline is asked with its log, and can be accepted", () => {
+	const h = new Host({ plans: twoPlans(), checks: ["test", "lint"], baselineRed: ["lint"] });
+	h.go();
+	const s = structuredClone(h.state);
+	addProblem(s, { plan: null, kind: "baseline", step: null, what: "red in the baseline: lint" }, AT);
+	const text = askText(s, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	for (const part of ["Problem `P1`: the baseline.", "The log of `lint`, `baseline.log`", "- `accept`:", "taken 0 of 3 times for the baseline."])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	assert.doesNotMatch(text, /- `(repair|drop)`:|log of `test`/i);
+});
+
+test("a step's problem is asked with its report, and after 3 tries only the other answers are left", () => {
+	const s = structuredClone(redAtMerge().state);
+	s.problems = [];
+	const failed = { plan: 1, kind: "step", step: "p1-execute", what: "p1-execute failed: no disk" } as const;
+	for (let i = 0; i < 3; i++) resolve(s, addProblem(s, failed, AT).id, { do: "again", why: "w" }, AT);
+	addProblem(s, failed, AT);
+	const text = askText(s, dir, { kind: "problem", id: "P4" }, 0);
+	assertFilled(text);
+	for (const part of ["Problem `P4`: step `p1-execute` of plan 1.", "`/runs/demo/steps/p1-execute/report.json`", "taken 3 of 3 times for the steps of plan 1. So only the other answers are left."])
+		assert.ok(text.includes(part), `${part} is not in:\n${text}`);
+	assert.doesNotMatch(text, /- `(again|repair|accept)`:|p1 merge\.log/);
+	const first = askText({ ...s, problems: s.problems!.slice(3) }, dir, { kind: "problem", id: "P4" }, 0);
+	assert.match(first, /- `again`: The step is done again under its next name, with `note` in its prompt\./);
+});
+
+test("the tries of a step's problem are counted for the steps of its plan, and the message says so", () => {
+	const h = new Host({ plans: twoPlans() });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.resolve("again");
+	h.report("p1-plan-2");
+	h.report("p1-execute", { status: "failed", summary: "no disk" });
+	const text = askText(h.state, dir, { kind: "problem", id: "P2" }, 0);
+	assert.ok(text.startsWith("Decision: problem. Answer with `run_resolve`.\n\nProblem `P2`: step `p1-execute` of plan 1."), text);
+	assert.ok(text.endsWith("`again` and `repair` were taken 1 of 3 times for the steps of plan 1."), text);
+});
+
+test("a red prompt check is asked with what its session found, and where its report is", () => {
+	const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+	h.holdProblems();
+	h.go();
+	for (const step of ["p1-plan", "p1-execute", "p1-review1"]) h.report(step);
+	assert.deepEqual(h.report("p1-check1", blockers(2, 1)), ["ask problem"]);
+	const text = askText(h.state, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	const found = [
+		"What `p1-check1` found for `look`, with its report in `/runs/demo/steps/p1-check1/report.json`:",
+		"- F1 (blocking) — f0 — not answered",
+		"- F2 (blocking) — f1 — not answered",
+		"",
+	].join("\n");
+	assert.ok(text.includes(found), text);
+	assert.doesNotMatch(text, /F3|— f2|log of `look`/);
+	// Done again and red again: only what the last session found.
+	h.resolve("again");
+	h.report("p1-check2", blockers(1));
+	const second = askText(h.state, dir, { kind: "problem", id: "P2" }, 0);
+	assert.ok(second.includes("What `p1-check2` found for `look`, with its report in `/runs/demo/steps/p1-check2/report.json`:\n- F4 (blocking) — f0 — not answered\n"), second);
+	assert.doesNotMatch(second, /What `p1-check1` found|- F1 /);
+});
+
+test("the problem of a step whose session did not open names no report: there is none", () => {
+	const h = new Host({ plans: twoPlans() });
+	h.holdProblems();
+	h.go();
+	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
+	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
+	h.send({ type: "launch_failed", step: "p1-plan", reason: "no window" });
+	const text = askText(h.state, dir, { kind: "problem", id: "P1" }, 0);
+	assertFilled(text);
+	assert.ok(text.includes("Problem `P1`: step `p1-plan` of plan 1.\n```\np1-plan failed: no window\n```\n"), text);
+	assert.doesNotMatch(text, /report/);
+});
+
 test("a stop is looked at with the owner's notes, and what they rule on does not stop the run again", () => {
 	const rule = "What the owner has ruled on in them does not stop the run again: then it is `met: false`.";
 	const h = new Host({ plans: twoPlans().map((p, i) => (i ? p : { ...p, stop_point: WORDS })) });
@@ -421,6 +560,19 @@ test("the finish says what the fixes changed after the executor's summary", () =
 	textFor(asked, "finish", ["reviews: 2 — two splitters\n  - then p1-fix1: one splitter is gone\n"]);
 });
 
+test("the finish does not count a review that did not say what it found", () => {
+	const h = new Host({ plans: [draft("a")] });
+	const asked = recording(h);
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.report("p1-review1", { findings: undefined });
+	h.resolve("again");
+	h.finish();
+	textFor(asked, "finish", ["reviews: 1 — ok\n"]);
+});
+
 test("the finish cuts a long summary, and says that the owner's own work is not open", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const asked = recording(h);
@@ -498,9 +650,10 @@ test("a halt without words shows its evidence", () => {
 test("a halt that is no stop point says why it came", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.startFails[1] = { reason: "the branch demo-1 has commits", leftover: true };
-	const asked = recording(h);
+	const halt = { kind: "problem", do: "halt", why: "remove the branch demo-1" } as const;
+	const asked = recording(h, (d) => (d.kind === "problem" ? halt : h.answerDefault(d)));
 	h.finish();
-	textFor(asked, "finish", ["The run halted (`leftover_branch`)", "the branch demo-1 has commits"]);
+	textFor(asked, "finish", ["The run halted (`problem`)", "remove the branch demo-1"]);
 });
 
 const minutesAfter = (time: string, minutes: number) => new Date(Date.parse(time) + minutes * 60_000).toISOString();
@@ -593,17 +746,53 @@ test("the answer to an order to merge names each plan that is left out, and says
 	assert.ok(orderedText(skipped.state, { do: "integrate" }).includes("- plan 2 `b`: skipped, no branch\n"));
 });
 
-test("the answer to a ruling on a red baseline says that the setup stays as it is", () => {
-	const h = new Host({ plans: twoPlans() });
-	const work = h.work.bind(h);
-	h.work = (w) => (w.do === "baseline" ? h.send({ type: "baseline_failed", reason: "npm ci fails" }) : work(w));
-	h.finish();
-	const ruling = { do: "rule", ruling: "try again" } as const;
-	assert.match(orderedText(h.state, ruling), /with the same setup\. When the setup is wrong, .*only a new run helps/);
+test("the answer to a ruling says that the problems are asked about again, and nothing of a new run", () => {
+	const again = "You are asked again about each problem that ended in `halt` or `drop`.";
+	const ruling = { do: "rule", ruling: "x" } as const;
+	const halted = new Host({ plans: twoPlans() });
+	halted.baselineFails = ["npm ci fails"];
+	halted.finish();
+	const dropped = new Host({ plans: twoPlans() });
+	dropped.finish({ "p1-plan": { status: "failed", summary: "no token" } });
+	assert.deepEqual([halted.state.halt!.why, dropped.state.halt], ["problem", null]);
+	for (const { state } of [halted, dropped]) {
+		const text = orderedText(state, ruling);
+		assert.ok(text.includes(again), text);
+		assert.ok(!text.includes("only a new run helps"), text);
+	}
 	const stopped = new Host({ plans: twoPlans() });
 	stopped.finish({ "p1-plan": stopAt(WORDS) });
-	assert.doesNotMatch(orderedText(stopped.state, ruling), /setup/);
-	assert.doesNotMatch(orderedText(h.state, { do: "feedback", scope: "x", paths: [] }), /setup/);
+	assert.ok(!orderedText(stopped.state, ruling).includes(again));
+	assert.ok(!orderedText(dropped.state, { do: "feedback", scope: "x", paths: [] }).includes(again));
+	// The ruling opens the dropped plan's problem again, and the other stop halts the run before anyone is asked about it.
+	const twice = new Host({ plans: ["a", "b", "c"].map((name) => draft(name, { paths: [name] })), lanes: 3 });
+	twice.finish({ "p1-plan": { status: "failed", summary: "no token" }, "p2-plan": stopAt("x"), "p3-plan": stopAt("y") });
+	twice.rule();
+	assert.deepEqual([twice.state.halt!.words, twice.state.problems!.map((p) => p.resolution?.do)], ["y", ["drop", undefined]]);
+	const open = "You are asked now about each problem that is still open.";
+	const text = orderedText(twice.state, ruling);
+	assert.ok(text.includes(open) && !text.includes(again), text);
+	assert.ok(twice.rule().includes("ask problem"));
+	for (const { state } of [halted, dropped, stopped]) assert.ok(!orderedText(state, ruling).includes(open));
+});
+
+test("the answer to a ruling tells a problem that was never answered from one that ended", () => {
+	const again = "You are asked again about each problem that ended in `halt` or `drop`.";
+	const open = "You are asked now about each problem that is still open.";
+	// Plan 1 has an open problem when the stop point of plan 2 halts the run.
+	const h = new Host({ plans: ["a", "b"].map((name) => draft(name, { paths: [name] })), lanes: 2 });
+	h.holdProblems();
+	h.go();
+	h.report("p1-plan", { status: "failed", summary: "no token" });
+	h.report("p2-plan", stopAt(WORDS));
+	h.finish();
+	assert.deepEqual([h.state.halt!.why, h.state.problems!.map((p) => p.resolution)], ["stop_point", [null]]);
+	const text = orderedText(h.state, { do: "rule", ruling: "x" });
+	assert.ok(text.includes(open) && !text.includes(again), text);
+	// Both: one ended in `drop`, and the other was never answered.
+	const both = structuredClone(h.state);
+	resolve(both, addProblem(both, { plan: 2, kind: "start", step: null, what: "no worktree" }, AT).id, { do: "drop", why: "w" }, AT);
+	assert.ok(orderedText(both, { do: "rule", ruling: "x" }).includes(`${again}\n${open}\n`));
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {
@@ -666,6 +855,17 @@ test("the orchestrator's instructions list the notes and point to the owner's co
 	assert.ok(text.endsWith(`**Owner's notes.** \n\n- Use SQLite.\n- No new dependency.\n\n${conversation}\n`), text);
 	const alone = orchestratorText({ ...h.state, owner_session: "/s/x.jsonl" }, dir);
 	assert.ok(alone.endsWith(`**Owner's notes.** None.\n\n${conversation}\n`), alone);
+});
+
+test("the orchestrator's instructions say what to do when something does not work", () => {
+	const text = orchestratorText(new Host({ plans: [draft("a")] }).state, dir);
+	for (const part of [
+		"You make the judgements it asks for. When something does not work, code tells you, and you decide what happens.",
+		"**When something does not work.** The decision `problem` says what happened. Read the log. Find out whether the command, the setup, the step or the code is wrong, and answer with `run_resolve`. You may run commands to find out.",
+		"You do not edit product code: `repair` opens a step that does. You do not repair the machine: for a full disk, a service that is down or a tool that is not installed, answer `halt` and say what the owner has to do.",
+		"(`setup`, `split`, `answer`, `problem`, `compare`, `stop_check`, `revise`, `finish`)",
+		"A ruling on what halted the run, or on a plan that was dropped: `run_rule`.",
+	]) assert.ok(text.includes(part), part);
 });
 
 test("the orchestrator's instructions distinguish autonomous decisions from direct owner requests", () => {

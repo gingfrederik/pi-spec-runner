@@ -3,7 +3,9 @@ import { test } from "node:test";
 import { openSync, orderProblems } from "../core/after.ts";
 import { auditsDone, choiceItems, lastResults, outcome, ownerItems, plansDone } from "../core/outcome.ts";
 import { verdict } from "../core/checks.ts";
-import { finalCommit, inTail } from "../core/plans.ts";
+import { working } from "../core/lanes.ts";
+import { finalCommit, inTail, isTail, stepOf, workKey } from "../core/plans.ts";
+import { allowed, problemOf, toReopen } from "../core/problems.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
 const of = (h: Host) => {
@@ -227,7 +229,7 @@ test("before the end the outcome is never complete", () => {
 const random = (seed: number) => () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
 
 test("200 random runs all end, also after what the owner orders, keep every limit, merge no plan twice, and call only clean runs complete", () => {
-	const taken = { ruled: 0, fed_back: 0, merged: 0, refused: 0, late_syncs: 0, overtaken: 0 };
+	const taken = { ruled: 0, ruled_on_a_drop: 0, fed_back: 0, merged: 0, refused: 0, late_syncs: 0, overtaken: 0 };
 	for (let seed = 1; seed <= 200; seed++) {
 		const r = random(seed);
 		const p = (chance: number) => r() < chance;
@@ -246,6 +248,10 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			const a = h.answerDefault(d);
 			if (a.kind === "compare") a.new_reason = p(0.3);
 			if (a.kind === "stop_check") a.met = p(0.3);
+			if (d.kind === "problem" && a.kind === "problem") {
+				const problem = problemOf(h.state, d.id)!;
+				if (problem.reopens && allowed(h.state, problem).includes("again") && p(0.7)) a.do = "again";
+			}
 			return p(0.1) ? "none" : a;
 		};
 		let syncs: string[] = []; // since the last order
@@ -268,8 +274,20 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 				const running = h.running();
 				assert.ok(i < 400 && running.length, `seed ${seed} hangs after ${h.log.slice(-5).join(", ")}`);
 				const inTails = h.state.plans.filter((x) => x.status === "running" && x.steps.some(inTail));
-				assert.ok(inTails.length < 2, `seed ${seed}: two plans between review and merge`);
-				assert.ok(h.state.audits.every((a) => a.closed) || plansDone(h.state), `seed ${seed}: a plan runs beside a round`);
+				const roundsClosed = h.state.audits.every((a) => a.closed) || plansDone(h.state);
+				if (!h.state.problems!.some((x) => x.reopens)) {
+					assert.ok(inTails.length < 2, `seed ${seed}: two plans between review and merge`);
+					assert.ok(roundsClosed, `seed ${seed}: a plan runs beside a round`);
+				}
+				// A ruling opens dropped plans again where they were, also when a round halted. But one goes on after the other.
+				const now = working(h.state).map((x) => x.n);
+				for (const { work: w } of h.state.doing) {
+					const ofRound = w.do === "launch" ? stepOf(h.state, w.step)!.audit !== null : w.do === "verify" && w.plan === "end";
+					assert.ok(roundsClosed || !ofRound, `seed ${seed}: ${workKey(w)} beside a plan`);
+					if (!("plan" in w) || typeof w.plan !== "number") continue;
+					assert.ok(now.includes(w.plan), `seed ${seed}: ${workKey(w)} beside a plan that it does not fit`);
+					if (isTail(w)) assert.equal(w.plan, h.state.integrating, `seed ${seed}: ${workKey(w)} while another plan is there`);
+				}
 				// Between its review and its merge a plan can only be behind after a refused merge into the main branch.
 				const late = h.state.deliveries.length ? 0.7 : 0;
 				h.facts.behind = h.state.plans.filter((x) => p(x.steps.some(inTail) ? late : 0.3)).map((x) => x.n);
@@ -326,8 +344,9 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 				assert.deepEqual([ofTheWork(), gapPlans()], [before, gapsBefore], `seed ${seed}`);
 				taken["commit" in h.state.deliveries.at(-1)!.result! ? "merged" : "refused"]++;
 			} else {
-				taken[h.state.halt ? "ruled" : "fed_back"]++;
-				if (h.state.halt) h.rule();
+				const dropped = !h.state.halt && toReopen(h.state).length > 0 && p(0.4);
+				taken[h.state.halt ? "ruled" : dropped ? "ruled_on_a_drop" : "fed_back"]++;
+				if (h.state.halt || dropped) h.rule();
 				else h.feedBack("more", lanes > 1 || p(0.5) ? ["a"] : []);
 				drive();
 			}
@@ -340,5 +359,5 @@ test("200 random runs all end, also after what the owner orders, keep every limi
 			break; // nothing can be ordered after it
 		}
 	}
-	assert.ok(taken.ruled > 30 && taken.fed_back > 100 && taken.merged > 50 && taken.refused > 50 && taken.late_syncs > 20 && taken.overtaken > 50, JSON.stringify(taken));
+	assert.ok(taken.ruled > 30 && taken.ruled_on_a_drop > 20 && taken.fed_back > 100 && taken.merged > 50 && taken.refused > 50 && taken.late_syncs > 20 && taken.overtaken > 50, JSON.stringify(taken));
 });
