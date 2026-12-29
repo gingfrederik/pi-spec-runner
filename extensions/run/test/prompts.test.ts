@@ -8,7 +8,7 @@ import type { CheckResult } from "../core/state.ts";
 import { findingsFile, findingsText, type FromGit, stepLaunch, stepText } from "../host/prompts.ts";
 import { runDir } from "../io/dir.ts";
 import { roleEnv } from "../role.ts";
-import { blockers, draft, Host, stopAt } from "./host.ts";
+import { atRedfix, blockers, draft, Host, stopAt } from "./host.ts";
 import { makeTmp, write } from "./repo.ts";
 
 const dir = runDir("/runs/demo");
@@ -389,6 +389,20 @@ test("a repair is told what the orchestrator asks for, what happened, and what i
 	assert.match(role, /^Repairer for plan `1`\./);
 	assert.match(role, /without weakening tests/);
 	assert.match(prompt, /^\/skill:systematic-debugging Mend the parser\.\n\nWhat happened \(problem `P1`\):\nred before its merge: test\n[\s\S]*Verification fails: test/);
+});
+
+test("a redfix of a run from before that is opened again is told to make the red checks pass", () => {
+	const h = started();
+	atRedfix(h);
+	const { role, prompt } = textOf(h, "p1-redfix");
+	assert.equal(prompt, "/skill:systematic-debugging Make every listed check pass.\nVerification fails: test\nLog: p1 merge.log\n```\n\n```");
+	assert.match(role, /^Repairer for plan `1`\. .*without weakening tests/);
+	assert.ok(role.includes(`\`${findingsFile(dir, "p1-redfix")}\` lists the open findings.`), role);
+	h.report("p1-redfix", stopAt("x"));
+	h.rule("Go on.");
+	const again = textOf(h, "p1-repair").prompt;
+	assert.ok(again.startsWith("/skill:systematic-debugging Make every listed check pass.\nVerification fails: test\n"), again);
+	assert.match(again, /The owner ruled on that: Go on\./);
 });
 
 test("the repairer of a red check gets each failing command with its log, fenced", (t) => {

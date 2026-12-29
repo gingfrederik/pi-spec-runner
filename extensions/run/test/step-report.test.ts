@@ -349,15 +349,15 @@ test("a fix answers every open finding", (t) => {
 	refuses(fix(["F1", "rejected", "holds not"], ["F1", "fixed", own], ["F2", "deferred", "x"]), place, /F1.*twice/);
 	refuses(aDraft({ status: "blocked" }), place);
 });
-test("a repair answers the open findings, and needs no answers without them", (t) => {
+for (const kind of ["repair", "redfix"] as const) test(`a ${kind} answers the open findings, and needs no answers without them`, (t) => {
 	const repo = makeRepo(t);
 	const own = git(repo, "rev-parse", "--short", "HEAD");
-	const place = at(repo, "repair", { open: [finding("F1", true)] });
+	const place = at(repo, kind, { open: [finding("F1", true)] });
 	refuses(aDraft(), place, /F1 without an answer/);
 	refuses(aDraft({ answers: [{ id: "F1", result: "fixed", detail: own }] }), place);
 	refuses(aDraft({ status: "blocked" }), place);
-	refuses(aDraft(), at(repo, "repair"));
-	refuses(aDraft({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] }), at(repo, "repair"), /F1 is not an open finding/);
+	refuses(aDraft(), at(repo, kind));
+	refuses(aDraft({ answers: [{ id: "F1", result: "rejected", detail: "holds not" }] }), at(repo, kind), /F1 is not an open finding/);
 });
 test("a recheck answers every finding it was given", (t) => {
 	const repo = makeRepo(t);

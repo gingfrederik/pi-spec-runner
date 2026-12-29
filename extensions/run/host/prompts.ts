@@ -5,7 +5,7 @@ import { tailOf } from "../../jobs/jobs.ts";
 import { lastSyncDelivery, openSync } from "../core/after.ts";
 import { isPrompt, lastRun, verdict } from "../core/checks.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
-import { lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
+import { isRepair, lastReview, openFindings, planOf, stepOf, toRecheck } from "../core/plans.ts";
 import { problemOf } from "../core/problems.ts";
 import type { Launch } from "../core/protocol.ts";
 import { deliveryTarget, type CheckRun, type Delivery, type Finding, type Plan, type PromptCheck, type RunState, type Step } from "../core/state.ts";
@@ -48,13 +48,13 @@ function usualText(run: RunState, dir: RunDir, work: Launch, { lacks = [], head 
 	const { delivery } = stepOf(run, work.step)!;
 	if (delivery) return mainSyncText(run, delivery, openSync(run)); // its only other kind of step
 	const plan = planOf(run, work.plan!);
+	if (isRepair(work)) return repairText(run, dir, plan, work);
 	switch (work.kind) {
 		case "plan": return planText(run, dir, plan);
 		case "execute": return executeText(plan);
 		case "sync": return syncText(run, plan, lacks);
 		case "review": return reviewText(dir, plan, work.round!, head);
 		case "fix": return fixText(dir, plan, work);
-		case "repair": return repairText(run, dir, plan, work);
 	}
 }
 
@@ -283,17 +283,23 @@ function failure(run: RunState, { results }: CheckRun, name: string, found = "")
 	return step ? `${what}\nWhat it found: ${found}` : `${what}\nLog: ${log}\n${fenced(tailOf(log, LOG_LINES))}`;
 }
 
-/** What the orchestrator asks for, and what it was asked about. The session of a repair sees nothing else of that. */
+/**
+ * What the orchestrator asks for, and what it was asked about. The session of a repair sees nothing else of that. In a run
+ * from before it can have no problem: then it is about the red checks.
+ */
 function repairText(run: RunState, dir: RunDir, plan: Plan, { step, problem: id }: Launch): StepText {
-	const { kind, what, resolution } = problemOf(run, id!)!;
+	const problem = id === undefined ? null : problemOf(run, id)!;
 	const checked = lastRun(plan)!;
-	const red = kind === "checks" ? verdict(run, checked).failing : [];
+	const red = !problem || problem.kind === "checks" ? verdict(run, checked).failing : [];
 	const blocks = red.map((name) => failure(run, checked, name, findingsFile(dir, step)));
 	const repeated = run.setup!.checks.some((c) => isPrompt(c) && red.includes(c.name)) ? " `run_checks` cannot run a check that is a prompt: the run does it again after you." : "";
 	const findings = openFindings(plan).length ? ` \`${findingsFile(dir, step)}\` lists the open findings. ${ANSWER_FINDINGS}` : "";
+	const asked = problem
+		? [`${problem.resolution!.instructions}\n\nWhat happened (problem \`${id}\`):`, problem.what]
+		: ["Make every listed check pass."];
 	return {
 		role: `Repairer for plan \`${plan.n}\`. Do what the prompt asks for, without weakening tests.${repeated}${findings}`,
-		prompt: [`/skill:systematic-debugging ${resolution!.instructions}\n\nWhat happened (problem \`${id}\`):`, what, ...blocks].join("\n"),
+		prompt: `/skill:systematic-debugging ${[...asked, ...blocks].join("\n")}`,
 	};
 }
 

@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { runGit } from "../../worktree/git.ts";
+import { isRepair } from "../core/plans.ts";
 import type { Finding, StepKind, StepReport } from "../core/state.ts";
 import { inSpec } from "../core/stop.ts";
 import { isIn, named } from "../io/git.ts";
@@ -120,7 +121,7 @@ function ofKind(draft: Draft, kind: StepKind): Draft {
 	if (kind === "audit") delete own.findings;
 	if (kind !== "audit") delete own.audit_file;
 	if (kind !== "plan") delete own.plan_path;
-	if (kind !== "fix" && kind !== "repair") delete own.answers;
+	if (kind !== "fix" && !isRepair({ kind })) delete own.answers;
 	if (kind !== "check") {
 		delete own.evidence;
 		delete own.not_checked;
@@ -210,6 +211,7 @@ function aboutLeftovers({ kind, worktree }: StepPlace, plan_path: string | undef
 function aboutKind(report: Draft, at: StepPlace): string[] {
 	const problems: string[] = [];
 	const need = (ok: boolean, problem: string) => void (ok || problems.push(problem));
+	if (at.kind === "fix" || isRepair(at)) return aboutAnswers(report.answers ?? [], at);
 	switch (at.kind) {
 		case "plan": {
 			const file = report.plan_path;
@@ -230,9 +232,6 @@ function aboutKind(report: Draft, at: StepPlace): string[] {
 			// Each gap starts work, so one that is not clear is asked for again.
 			need(!report.gaps?.some(namesNothing), "gaps: one names no gap. Say what is missing, or send an empty list, [], when you found none.");
 			return problems;
-		case "fix":
-		case "repair":
-			return aboutAnswers(report.answers ?? [], at);
 		default:
 			return problems;
 	}

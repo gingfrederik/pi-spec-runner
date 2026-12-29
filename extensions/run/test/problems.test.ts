@@ -4,13 +4,13 @@ import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
 import { redLines } from "../core/checks.ts";
 import { dueDecisions } from "../core/decisions.ts";
-import { stepOf } from "../core/plans.ts";
+import { changedBy, stepOf } from "../core/plans.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
 } from "../core/problems.ts";
 import type { Answer } from "../core/protocol.ts";
 import type { CheckResult, Problem, Resolve, RunState } from "../core/state.ts";
-import { blockers, draft, Host, stopAt } from "./host.ts";
+import { atRedfix, blockers, draft, Host, redFromBefore, stopAt } from "./host.ts";
 
 const AT = "2026-01-02T00:00:00Z";
 const AT2 = "2026-01-03T00:00:00Z";
@@ -389,4 +389,44 @@ test("a ruling on a run that a plan's problem halted asks about that problem aga
 	assert.deepEqual(copy, { ...halted, id: "P2", resolution: null, reopens: "P1" });
 	assert.deepEqual([h.state.problems!.length, h.state.problems![0].resolution!.do, h.plan(1).status], [2, "halt", "running"]);
 	assert.deepEqual(h.resolve("again").slice(0, 2), ["verify p1 merge", "merge p1"]);
+});
+
+test("a run from before whose checks are red goes on: they run again, and red again they are a problem", () => {
+	const green = started();
+	redFromBefore(green);
+	assert.deepEqual(green.go().slice(0, 2), ["verify p1 merge", "merge p1"]);
+
+	const red = started();
+	redFromBefore(red);
+	red.alwaysRed["p1 merge"] = ["test"];
+	assert.deepEqual([red.go(), red.go()], [["verify p1 merge", "ask problem"], []]);
+	assert.deepEqual(red.state.problems!.map((p) => [p.id, p.kind, p.plan]), [["P1", "checks", 1]]);
+});
+
+test("a redfix of a run from before is read as a repair: its answers are taken, and the checks run after it", () => {
+	const h = started();
+	atRedfix(h);
+	const answers = [{ id: "F2", result: "fixed" as const, detail: "abc" }];
+	assert.deepEqual(h.report("p1-redfix", { answers }).slice(0, 2), ["verify p1 merge", "merge p1"]);
+	assert.deepEqual(h.plan(1).findings[1].answer, { result: "fixed", detail: "abc", by: "p1-redfix" });
+	assert.deepEqual(changedBy(h.plan(1)).map((s) => s.name), ["p1-fix1", "p1-redfix"]);
+});
+
+test("red checks after a redfix of a run from before are a problem, and a repair of it is the plan's next step", () => {
+	const h = started();
+	atRedfix(h);
+	h.alwaysRed["p1 merge"] = ["test"];
+	assert.deepEqual(h.report("p1-redfix"), ["verify p1 merge", "ask problem"]);
+	assert.deepEqual(h.resolve("repair"), ["p1-repair"]);
+});
+
+test("a redfix of a run from before that did not open is opened again, and done again after a ruling it is a repair", () => {
+	const h = started();
+	atRedfix(h);
+	h.send({ type: "launch_failed", step: "p1-redfix", reason: "no window" });
+	assert.deepEqual(h.go(), ["p1-redfix"]);
+	h.report("p1-redfix", { ...stopAt("x"), ...blockers(1) });
+	assert.deepEqual(h.rule(), ["p1-repair"]);
+	assert.deepEqual(h.state.doing.map((d) => d.work), [{ do: "launch", step: "p1-repair", kind: "repair", plan: 1, round: null }]);
+	assert.deepEqual(h.report("p1-repair"), ["p1-review2"]); // it answered a blocking finding that the redfix had filed
 });

@@ -5,7 +5,7 @@ import { dueDecisions, talk } from "./decisions.ts";
 import { endWork } from "./end.ts";
 import { nextPlan } from "./lanes.ts";
 import { plansDone, runOver } from "./outcome.ts";
-import { isDoing, isTail, lastReview, nextName, openFindings } from "./plans.ts";
+import { isDoing, isRepair, isTail, lastReview, nextName, openFindings } from "./plans.ts";
 import { isHeld, lastProblem } from "./problems.ts";
 import type { Action, Facts, Launch, Work } from "./protocol.ts";
 import type { Finding, Plan, RunState, StepKind } from "./state.ts";
@@ -78,12 +78,12 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (problem?.resolution?.do === "repair" && !steps.some((s) => s.problem === problem.id)) return launch("repair", null, null, problem.id);
 	if (latest && latest.report!.status !== "done" && latest.ruling === null) return null;
 	// A check that is done again is still due below, under its next number.
-	if (latest && latest.ruling !== null && latest.kind !== "check") return launch(latest.kind, latest.round, null, latest.problem);
+	if (latest && latest.ruling !== null && latest.kind !== "check") return launch(isRepair(latest) ? "repair" : latest.kind, latest.round, null, latest.problem);
 
 	const checks = verdict(state, run);
-	// Red checks that ran again are green now, or a later problem than this one is open.
-	const checkAgain = problem?.kind === "checks" && problem.resolution?.do === "again";
-	if (steps.every((s) => s.kind === "repair")) {
+	// Red checks that ran again are green now, or a later problem than this one is open. A run from before can have red ones without a problem.
+	const checkAgain = !problem || (problem.kind === "checks" && problem.resolution?.do === "again");
+	if (steps.every(isRepair)) {
 		// The plan has not begun: whatever a repair did, nothing is built.
 		if (latest && run.after !== latest.name) return verify("start");
 		if (checks.green || (!checks.undecided.length && beginsRed(state, plan))) return launch("plan");
@@ -120,8 +120,8 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 		case "fix":
 			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || answeredNow(f))));
 		default: {
-			// A repair, or a `redfix` of a run from before. It can answer what an earlier one filed, and no check looks at that. A check's own findings it does.
-			const repairs = steps.filter((s) => s.kind === last.kind).map((s) => s.name);
+			// A repair. It can answer what an earlier one filed, and no check looks at that. A check's own findings it does.
+			const repairs = steps.filter(isRepair).map((s) => s.name);
 			return nextRound(plan.findings.some((f) => f.blocking && (!f.answer || (answeredNow(f) && repairs.includes(f.by)))));
 		}
 	}

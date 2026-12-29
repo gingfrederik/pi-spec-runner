@@ -86,6 +86,26 @@ function nameOf(action: Action): string {
 	}
 }
 
+/** The checks before the merge of plan 1 are red, in a run from before: it has no list of problems. The finding F2 is open. */
+export function redFromBefore(h: Host): void {
+	h.holdProblems();
+	h.report("p1-plan");
+	h.report("p1-execute");
+	h.report("p1-review1", blockers(0, 1));
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-fix1", blockers(0, 1));
+	const { problems: _, ...before } = h.state;
+	h.state = { ...before, decision: null };
+}
+
+/** The same, with its `redfix` under way. */
+export function atRedfix(h: Host): void {
+	redFromBefore(h);
+	const work = { do: "launch", step: "p1-redfix", kind: "redfix", plan: 1, round: null } as const;
+	h.send({ type: "intended", work, session_id: "s-p1-redfix" });
+	h.send({ type: "launched", step: "p1-redfix", handle: "@p1-redfix" });
+}
+
 export class Host {
 	state: RunState;
 	/** `now` is always taken from the clock. */
