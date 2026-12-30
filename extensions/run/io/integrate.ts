@@ -10,6 +10,7 @@ import path from "node:path";
 import { branchExists, listWorktrees, removeWorktree, runGit } from "../../worktree/git.ts";
 import { openDelivery } from "../core/after.ts";
 import { deliveryTarget, type Plan, type RunState } from "../core/state.ts";
+import type { Shown } from "./activity.ts";
 import type { RunDir } from "./dir.ts";
 import {
 	branchOf, branchRef, commonDir, git, isIn, lockOf, lostWith, lostWork, mendHalfRemoved, mergeHere, named, notCommitted, orNothing, readyToMerge,
@@ -27,7 +28,7 @@ const MAX_OUTPUT = 64 << 20; // node kills a command that says more
  */
 export async function syncMain(
 	run: RunState,
-	at: { dir: RunDir; signal?: AbortSignal },
+	at: { dir: RunDir; signal?: AbortSignal; shown?: Shown },
 ): Promise<{ moved: boolean } | { conflict: string } | { reason: string }> {
 	const { main_checkout, integration_worktree: here, slug } = run;
 	const target = deliveryTarget(run, openDelivery(run));
@@ -44,7 +45,8 @@ export async function syncMain(
 	if (isIn(here, "HEAD", commit)) return { moved }; // merged already
 	const files = isIn(here, commit, "HEAD") ? [] : triedMerge(here, commit).conflicts;
 	if (files.length) return { conflict: `${target} does not merge into ${slug}: conflicts in ${named(files)}` };
-	const reason = await mergeHere(run, { commit, name: target, subject: `Merge ${target} into ${slug}` }, at);
+	const shown = at.shown && { ...at.shown, name: "sync" };
+	const reason = await mergeHere(run, { commit, name: target, subject: `Merge ${target} into ${slug}` }, { ...at, shown });
 	return reason ? { reason } : { moved };
 }
 

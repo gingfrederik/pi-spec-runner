@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import type { Check, CheckResult, CommandCheck, Time } from "../core/state.ts";
+import type { Shown } from "./activity.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { readIntact, type RunDir, writeJson } from "./dir.ts";
 import { touches, treeOf } from "./tree.ts";
@@ -12,6 +13,7 @@ export type Place = {
 	env: Record<string, string>; // from laneEnv
 	put_back: boolean; // undo what a command changes in a clean worktree; false where someone may be editing
 	signal?: AbortSignal;
+	shown?: Shown; // where the activity log hears of the commands
 };
 /** `verify/<key>.json`: a green result. */
 type Stored = { check: string; command: string; tree: string; log: string; at: Time };
@@ -39,15 +41,21 @@ export async function runBaseline(checks: CommandCheck[], place: Place): Promise
 }
 
 async function runCheck(check: CommandCheck, place: Place): Promise<CheckResult> {
-	const { dir, worktree, env, put_back, signal } = place;
+	const { dir, worktree, env, put_back, signal, shown } = place;
 	const tree = treeOf(worktree);
 	const key = createHash("sha256").update(JSON.stringify([tree, check.command, Object.entries(env).sort()])).digest("hex").slice(0, 32);
 	const file = path.join(dir.verify, `${key}.json`);
 	const stored = tree && !check.fresh ? readIntact<Stored>(file) : null;
-	if (stored) return { check: check.name, command: check.command, ok: true, timed_out: false, ending: "exit 0", log: stored.log };
+	if (stored) {
+		shown?.activity.say(`${shown.at} ${check.name}`, `green before for the same content, not run again: log ${stored.log}`);
+		return { check: check.name, command: check.command, ok: true, timed_out: false, ending: "exit 0", log: stored.log };
+	}
 
 	const log = path.join(dir.verify, `${key}-${randomUUID().slice(0, 8)}.log`); // a new one each time: two red logs get compared
-	const run = await runCommand(check.command, { cwd: worktree, env, log, limit_min: check.timeout_min, put_back: put_back && tree !== null, signal });
+	const run = await runCommand(check.command, {
+		cwd: worktree, env, log, limit_min: check.timeout_min, put_back: put_back && tree !== null, signal,
+		shown: shown && { ...shown, name: check.name },
+	});
 	// The content can have changed while the command ran, by a commit or where nothing is put back. An edit that was put back
 	// goes unnoticed, also when it made the check green: git cannot tell it from what the command wrote.
 	if (run.ok && tree && !check.fresh && treeOf(worktree) === tree) {

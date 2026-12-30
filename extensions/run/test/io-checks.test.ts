@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import type { Check } from "../core/state.ts";
+import { Activity } from "../io/activity.ts";
 import { type Place, runBaseline, runChecks } from "../io/checks.ts";
 import type { Running } from "../io/command.ts";
 import { runDir, writeJson } from "../io/dir.ts";
@@ -380,9 +381,34 @@ test("a baseline command that cannot run at all is a red result with its ending,
 
 test("a check that runs out of time in the baseline is run once, and its ending says the limit", async (t) => {
 	const { place, ran, count } = setUp(t);
-	const done = await runBaseline([check("test", `${ran}; sleep 60`, { timeout_min: 0.005 })], place);
-	assert.deepEqual(done.map((r) => [r.timed_out, r.ending]), [[true, "stopped after 0.005 minutes"]]);
+	const done = await runBaseline([check("test", `${ran}; sleep 60`, { timeout_min: 0.03 })], place);
+	assert.deepEqual(done.map((r) => [r.timed_out, r.ending]), [[true, "stopped after 0.03 minutes"]]);
 	assert.equal(count(), 1);
+});
+
+test("the activity log names each check of a plan, and says when a green result is used again", async (t) => {
+	const { place, run } = setUp(t);
+	const activity = new Activity(place.dir.activity, { poll_ms: 10 });
+	place.shown = { activity, at: "p2" };
+	const lines = () => fs.readFileSync(place.dir.activity, "utf8").split("\n").slice(0, -1);
+	const [first] = await run(check("unit", "echo checked"), check("docs", "echo never", { paths: ["docs"] }));
+	assert.match(lines()[0], /^\[p2 unit\] === started \S+: `echo checked` in /);
+	assert.deepEqual(lines().slice(1, -1), ["[p2 unit] checked"]);
+	assert.match(lines().at(-1)!, /^\[p2 unit\] === green, \d+ s$/);
+	assert.equal(lines().length, 3); // nothing of `docs`: the diff touches none of its paths
+
+	await run(check("unit", "echo checked"));
+	assert.equal(lines().at(-1), `[p2 unit] === green before for the same content, not run again: log ${first.log}`);
+	assert.equal(lines().length, 4);
+});
+
+test("the activity log names the baseline's checks", async (t) => {
+	const { place } = setUp(t);
+	place.shown = { activity: new Activity(place.dir.activity, { poll_ms: 10 }), at: "baseline" };
+	await runBaseline([check("lint", "echo linted; exit 1")], place);
+	const lines = fs.readFileSync(place.dir.activity, "utf8").split("\n");
+	assert.ok(lines.includes("[baseline lint] linted"), lines.join("\n"));
+	assert.match(lines.at(-2)!, /^\[baseline lint\] === exit 1, \d+ s$/);
 });
 
 test("a corrupt check cache file counts as a miss and is rewritten", async (t) => {

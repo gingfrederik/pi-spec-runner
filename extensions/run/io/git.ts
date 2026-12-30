@@ -10,6 +10,7 @@ import { lastRun } from "../core/checks.ts";
 import { finalCommit, planOf } from "../core/plans.ts";
 import type { At } from "../core/protocol.ts";
 import type { Plan, RunInfo, RunState } from "../core/state.ts";
+import type { Shown } from "./activity.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
 import { hasMerge, putBack, treeOf } from "./tree.ts";
@@ -271,7 +272,7 @@ export async function readyToMerge({ integration_worktree: at, slug }: RunInfo, 
 export async function mergeHere(
 	{ integration_worktree: at, slug }: RunInfo,
 	{ commit, name, subject }: { commit: string; name: string; subject: string },
-	{ dir, signal }: { dir: RunDir; signal?: AbortSignal },
+	{ dir, signal, shown }: { dir: RunDir; signal?: AbortSignal; shown?: Shown & { name: string } },
 ): Promise<string | null> {
 	if (isIn(at, commit, "HEAD")) return null;
 	// Someone else's lock: git would not merge, and undoing what it did then would remove the lock.
@@ -284,7 +285,7 @@ export async function mergeHere(
 	const log = path.join(dir.verify, `merge-${randomUUID().slice(0, 8)}.log`);
 	// `git merge --abort` would not do: while the pre-merge-commit hook runs, git has staged the merge and knows of none.
 	const put_back = treeOf(at) !== null || (!staged && "staged");
-	const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, brings, signal }).then(
+	const said = await runCommand(command, { cwd: at, env: {}, log, limit_min: MERGE_LIMIT_MIN, put_back, brings, signal, shown }).then(
 		({ ending, tail }) => `${ending}\n${tail}\nlog: ${log}`,
 		(e: Error) => e.message,
 	);
@@ -318,7 +319,7 @@ export function lostWork({ main_checkout, slug, head }: RunState): string | null
 export async function mergePlan(
 	run: RunState,
 	plan: PlanId,
-	at: { dir: RunDir; signal?: AbortSignal },
+	at: { dir: RunDir; signal?: AbortSignal; shown?: Shown },
 ): Promise<Merged | { reason: string; stale?: true }> {
 	const [here, branch, subject] = [run.integration_worktree, branchOf(run.slug, plan), `Merge plan ${plan.n}: ${plan.slug}`];
 	const problem = (await readyToMerge(run, at.dir)) ?? lostWork(run);
@@ -335,7 +336,8 @@ export async function mergePlan(
 	if (branchExists(run.main_checkout, branch)) {
 		const changed = unchecked(run, plan);
 		if (changed) return { reason: changed, stale: true };
-		const reason = await mergeHere(run, { commit: branchRef(branch), name: branch, subject }, at);
+		const shown = at.shown && { ...at.shown, name: "merge" };
+		const reason = await mergeHere(run, { commit: branchRef(branch), name: branch, subject }, { ...at, shown });
 		if (reason) return { reason };
 	} else if (!isMerged()) return { reason: `branch ${branch} is gone and not merged` };
 	const changed = isMerged() ? changedFiles(here, "HEAD^1", "HEAD") : [];

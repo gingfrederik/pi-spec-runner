@@ -16,6 +16,7 @@ import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, SetupPatch, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { choicesText, mergedAs, reportText } from "../core/report.ts";
 import { deliveryTarget, type Choice, type RunState, type Step, type StepReport } from "../core/state.ts";
+import { Activity } from "../io/activity.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
@@ -82,6 +83,7 @@ export class RunHost {
 	private readonly now: () => number;
 	private readonly tick_ms: number;
 	private readonly end = new AbortController();
+	private readonly activity: Activity;
 
 	private unsaved: Unsent[] = [];
 	private readonly under_way = new Map<string, Promise<void>>(); // by workKey
@@ -113,6 +115,7 @@ export class RunHost {
 		if (!state) throw new Error(`there is no run in ${this.dir.root}`);
 		this.state = state;
 		this.now = options.now ?? Date.now;
+		this.activity = new Activity(this.dir.activity, { now: this.now });
 		this.tick_ms = options.tick_ms ?? 30_000;
 		this.inherited = new Set(state.doing.map(({ work }) => workKey(work)));
 		const started = this.now();
@@ -501,7 +504,8 @@ export class RunHost {
 
 	private workOn(work: RepoWork): Promise<Unsent> {
 		const { skills } = this.options;
-		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn: (text) => this.warn(text) });
+		const warn = (text: string) => this.warn(text);
+		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn, activity: this.activity });
 	}
 
 	/**

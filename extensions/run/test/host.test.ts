@@ -68,6 +68,15 @@ const withChecks = (...commands: string[]): Setup => ({
 	checks: commands.map((command, i): Check => ({ name: `c${i}`, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1 })),
 });
 
+test("the activity log has the commands of the works that the host does", async (t) => {
+	const s = setUp(t, { setup: withChecks("echo checked-here") });
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const log = fs.readFileSync(s.dir.activity, "utf8");
+	assert.match(log, /\n\[p1 c0\] === started \S+: `echo checked-here` in \S+demo-1-a, log \S+\.log\n\[p1 c0\] checked-here\n\[p1 c0\] === green, \d+ s\n/);
+	assert.match(log, /\n\[p1 merge\] === green, \d+ s\n/);
+});
+
 test("a plan goes from its worktree to its merge", async (t) => {
 	const s = setUp(t);
 	s.host.start();
