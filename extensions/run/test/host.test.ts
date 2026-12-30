@@ -96,7 +96,7 @@ test("the widget shows the work that is under way with its command, and nothing 
 	const s = setUp(t, { setup: withChecks(`until [ -e '${flag}' ]; do sleep 0.05; done`) }, { widget: (lines) => widgets.push(lines) });
 	s.sim.play = () => "silent";
 	s.host.start();
-	await until(() => widgets.at(-1)?.[0] === `p1 checks · c0: \`until [ -e '${flag}' ]; do sleep 0.05; done\` · 0 min`.replace(/`(.{59}).*`/, "`$1…`"), "the check in the widget");
+	await until(() => widgets.at(-1)?.[0] === `p1 checks · c0: \`until [ -e '${flag}' ]; do sleep 0.05; done\` · 0 min`.replace(/`(.{59}).{2,}`/, "`$1…`"), "the check in the widget");
 	fs.writeFileSync(flag, "");
 	await until(() => widgets.at(-1)?.[0] === "p1-plan · 0 min", "the step in the widget");
 	const before = widgets.length;
