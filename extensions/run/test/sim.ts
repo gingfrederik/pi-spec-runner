@@ -12,6 +12,7 @@ import { mergedAs } from "../core/report.ts";
 import { type Check, type CommandCheck, deliveryTarget, type RunState, type StepReport } from "../core/state.ts";
 import { type Model, RunHost } from "../host/host.ts";
 import { sessionLine } from "../host/start.ts";
+import type { Status } from "../host/status.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
 import { LOG_WINDOW, type StepProcess } from "../io/launch.ts";
@@ -382,3 +383,16 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 /** After all microtasks, in which a work begins, and before any I/O, which could already end it. */
 const begun = () => new Promise<void>((resolve) => queueMicrotask(() => process.nextTick(resolve)));
 const filesIn = (folder: string) => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
+
+/** Pi's terminal, as far as its program status goes. got: what reached it. */
+export class FakeTerminal {
+	programStatus: Status | undefined;
+	readonly got: Status[] = [];
+	constructor(initial?: Status) {
+		this.programStatus = initial;
+	}
+	setProgramStatus(status: Status): void {
+		this.programStatus = status.state === "clear" ? undefined : status;
+		this.got.push(status);
+	}
+}
