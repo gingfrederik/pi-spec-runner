@@ -108,6 +108,12 @@ badge, sound or notification from Rex) and `PI_HIDE_STATUS=1`. An extension of y
 notifications should skip a session that has `PI_HIDE_STATUS=1`; your interactive orchestrator
 session has neither variable.
 
+The orchestrator's tab reports `working` to Rex from the start of the run to its end, also between
+the orchestrator's turns, and `done` once, when the report is there. So Rex's sound and notification
+for a finished program come once per run. A dialog that waits for you and a turn that failed show as
+they do in any Pi session. When the run goes on after an order of yours, the tab reports `working`
+again until that work has ended.
+
 **Environment inheritance.** Step sessions inherit your caller shell environment (preserving exports
 such as `DOCKER_HOST`, `GOPATH`, `AWS_PROFILE`, etc.) while stripping terminal, multiplexer, and
 session-specific variables (`TMUX*`, `REX_*`, `KITTY_*`, `ITERM_*`, `WEZTERM_*`, `GHOSTTY_*`, `VTE_*`,

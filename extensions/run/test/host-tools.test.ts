@@ -12,6 +12,7 @@ import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
 import { aRun, commit, makeRepo, makeTmp, SPEC, until, write } from "./repo.ts";
+import { FakeTerminal } from "./sim.ts";
 
 const PEERS = new Set(["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]);
 registerHooks({
@@ -28,7 +29,7 @@ registerHooks({
 
 const tools = await import("../host/tools.ts");
 const index = await import("../index.ts");
-const { modelConfigOf, offerStart, tellLeft } = tools;
+const { modelConfigOf, offerStart, tellLeft, terminalOf } = tools;
 
 /**
  * The hosts of these tests open their log window here, never in the developer's tmux or Rex. As a window's shell does,
@@ -58,13 +59,24 @@ type RegisteredTool = {
 	execute: (...args: unknown[]) => Promise<{ content: { text: string }[] }>;
 };
 
-function fakePi(cwd = "/tmp") {
+/** terminal: of its TUI. Without one the session has no TUI. */
+function fakePi(cwd = "/tmp", terminal?: unknown) {
 	const handlers = new Map<string, ((...args: unknown[]) => unknown)[]>();
 	const tools = new Map<string, RegisteredTool>();
 	const registerCounts = new Map<string, number>();
 	const entries: { customType: string; data: unknown }[] = [];
 	const notifications: { msg: string; level?: string }[] = [];
 	const widgets: [string, string[] | undefined][] = [];
+	const tui = terminal === undefined ? {} : {
+		mode: "tui",
+		ui: {
+			setWidget(key: string, content: string[] | undefined | ((tui: unknown, theme: unknown) => unknown)) {
+				if (typeof content !== "function") return void widgets.push([key, content]);
+				content({ terminal }, {});
+				widgets.push([key, ["<factory>"]]);
+			},
+		},
+	};
 	const pi = {
 		on: (event: string, fn: (...args: unknown[]) => unknown) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
@@ -88,11 +100,14 @@ function fakePi(cwd = "/tmp") {
 			getSessionId: () => "s-test",
 			getSessionFile: () => "/tmp/s-test.jsonl",
 			getEntries: () => [],
+			getSessionName: () => (terminal === undefined ? undefined : "demo"),
 		},
+		...tui,
 		ui: {
 			notify: (msg: string, level?: string) => void notifications.push({ msg, level }),
 			getEditorText: () => "",
 			setWidget: (key: string, lines: string[] | undefined) => void widgets.push([key, lines]),
+			...tui.ui,
 		},
 		isIdle: () => true,
 		abort() {},
@@ -149,6 +164,39 @@ test("the host's widget is the session's widget `spec-runner`, and it is cleared
 	await until(() => f.widgets.some(([key, lines]) => key === "spec-runner" && lines?.[0]?.startsWith("baseline · ")), "the baseline in the widget");
 	await slot.detach();
 	assert.deepEqual(f.widgets.at(-1), ["spec-runner", undefined]);
+});
+
+test("terminalOf finds the terminal through a widget that it removes again, and gives null where there is none", () => {
+	const terminal = new FakeTerminal();
+	const withOne = fakePi("/tmp", terminal);
+	assert.equal(terminalOf(withOne.ctx), terminal);
+	assert.deepEqual(withOne.widgets, [["spec-runner-status", ["<factory>"]], ["spec-runner-status", undefined]]);
+
+	const without = fakePi();
+	assert.equal(terminalOf(without.ctx), null);
+	assert.deepEqual(without.widgets, []);
+
+	assert.equal(terminalOf(fakePi("/tmp", {}).ctx), null); // a terminal that takes no program status
+	assert.equal(terminalOf(fakePi("/tmp", null).ctx), null);
+	const throws = { mode: "tui", ui: { setWidget() { throw new Error("no widgets"); } } } as unknown as ExtensionContext;
+	assert.equal(terminalOf(throws), null);
+});
+
+test("a session with a terminal says working while its run is under way, and gets its own status back when the run is detached", async (t) => {
+	const dir = runDir(makeTmp(t));
+	saveState(dir, aRun(makeTmp(t)));
+	const terminal = new FakeTerminal({ state: "done", app: "pi", message: "demo" });
+	const f = fakePi("/tmp", terminal);
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+	assert.equal(await slot.attach({ run: dir.root }, f.ctx), true);
+	await until(() => terminal.got.length === 1, "the first report");
+	assert.deepEqual(terminal.got[0], { state: "working", app: "pi", message: "demo" });
+	terminal.setProgramStatus({ state: "done", app: "pi", message: "demo" }); // the end of a turn
+	assert.equal(terminal.got.length, 1);
+	await slot.detach();
+	assert.deepEqual(terminal.got.at(-1), { state: "idle", app: "pi" });
+	assert.equal(Object.hasOwn(terminal, "setProgramStatus"), false);
 });
 
 test("slot.attach does not set driven[LAST] or wire tools when another process holds the lease, and rejects when throwOnHeld is true", async (t) => {

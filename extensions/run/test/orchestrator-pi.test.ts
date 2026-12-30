@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -11,6 +12,7 @@ import { loadState, readIntact, readJson, runDir, runRoot, saveState, writeJson 
 import { bootId, isAlive, type Owner } from "../io/lease.ts";
 import { type Look, type Orchestrator, runInline, runOrchestrator, runStep, type Say, skip } from "./pi.ts";
 import { aDraft, commit, makeRepo, makeStep, makeTmp, SPEC, type T, until, write } from "./repo.ts";
+import { shellQuote } from "../../worktree/rewrite.ts";
 import { aCheck } from "./sim.ts";
 
 const DECIDING = ["run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish"];
@@ -54,6 +56,20 @@ test("an orchestrator in a real Pi with a scripted model", { skip, concurrency: 
 		assert.ok(runs(now) && pid !== null && isAlive({ pid, boot_id: bootId() }) && (await o.mux.alive(o.handle)));
 		assert.deepEqual([now.owner!.pid, now.owner!.session_id], [owner!.pid, o.session_id]);
 		assert.equal(now.seen.length, 6); // three times each of the two questions, and no turn for the report
+	});
+
+	it("Pi's program status is working until the run has ended, and done once then", async (t) => {
+		const o = await runOrchestrator(t, { says: [], env: { PI_PROGRAM_STATUS: "1" } });
+		const raw = path.join(makeTmp(t), "pane.raw");
+		assert.equal(spawnSync("tmux", [...o.tmux, "pipe-pane", "-t", o.handle, `cat > ${shellQuote(raw)}`]).status, 0);
+		const states = () => [...fs.readFileSync(raw, "utf8").matchAll(/\x1b\]7501;state=([a-z]+)/g)].map((m) => m[1]);
+		const { seen } = await o.until(({ run }) => run.ended !== null, "the end of the run");
+		assert.equal(seen.length, 6); // six turns ended while the run was under way
+		await until(() => states().at(-1) === "done", "the done of the end");
+		// Pi says `idle` once when it starts, before the run is attached; the pipe may or may not have been on by then.
+		const all = states();
+		const during = all.slice(Math.max(0, all.indexOf("working")));
+		assert.deepEqual(during.filter((state) => state !== "working"), ["done"]);
 	});
 
 	it("a refused answer comes back, and a good one is applied and ends the turn", async (t) => {

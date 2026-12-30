@@ -14,6 +14,7 @@ import { textResult } from "../step/tools.ts";
 import { notedText, orchestratorText, orderedText, statusText } from "./ask.ts";
 import { RunHost } from "./host.ts";
 import { startRun } from "./start.ts";
+import { holdStatus, type StatusTerminal } from "./status.ts";
 
 /** For the files of runs, and the flags of every pi that a run starts. Tests and dry runs set the variables. */
 const places = () => ({
@@ -255,7 +256,27 @@ export function modelConfigOf(
 	});
 }
 
+/**
+ * The session's terminal, when it takes a program status. Null without a TUI. Never throws.
+ * Pi gives an extension its TUI only where it makes a component, so a widget without a line is set and removed at once.
+ */
+export function terminalOf(ctx: ExtensionContext): StatusTerminal | null {
+	if (ctx.mode !== "tui") return null;
+	try {
+		let terminal: Partial<StatusTerminal> | null | undefined;
+		ctx.ui.setWidget("spec-runner-status", (tui) => {
+			terminal = (tui as { terminal?: Partial<StatusTerminal> | null }).terminal;
+			return { render: () => [], invalidate() {} };
+		});
+		ctx.ui.setWidget("spec-runner-status", undefined);
+		return typeof terminal?.setProgramStatus === "function" ? (terminal as StatusTerminal) : null;
+	} catch {
+		return null;
+	}
+}
+
 function createHost(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, mux: Multiplexer, stuck: () => void): RunHost {
+	const terminal = terminalOf(ctx);
 	const say = (content: string, triggerTurn: boolean) =>
 		pi.sendMessage({ customType: "spec-runner", content, display: true }, { triggerTurn });
 	const host: RunHost = new RunHost({
@@ -266,6 +287,8 @@ function createHost(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, mux: M
 		model_config: modelConfigOf(pi, ctx, () => host.state.model),
 		show: (text) => say(text, false),
 		widget: (lines) => ctx.ui.setWidget("spec-runner", lines.length ? lines : undefined),
+		// Pi reports `done` after each of the model's turns: the tab says `working` until the run has ended.
+		phase: terminal ? holdStatus(terminal, () => ctx.sessionManager.getSessionName()) : undefined,
 		draft: () => ctx.ui.getEditorText(),
 		stuck,
 		// A skill's command is named `skill:<name>`.
