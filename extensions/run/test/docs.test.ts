@@ -103,6 +103,9 @@ test("the README says how the setup changes during a run, and nothing of an outa
 		"when a change adds a check, replaces a check's command or prompt, or brings a check to a place where it did not run",
 		"run again before it merges, the sessions of its prompt checks too",
 		"also when the orchestrator was asked about a red baseline and had not answered yet",
+		"So they do when a change sets or removes a variable",
+		"stays out while it is for the same files",
+		"a plan whose red checks the orchestrator was asked about: they run again with it, and that is none of the 3 tries",
 	];
 	for (const words of said) assert.ok(readme.includes(words), words);
 });

@@ -366,7 +366,7 @@ const setupPatch = Type.Optional(
 			install_command: Type.Optional(Type.Union([Type.String(), Type.Null()], { description: "For example `npm ci`. null for none." })),
 			env: Type.Optional(
 				Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), {
-					description: "Variables for every session and check: a string sets one, null removes it. The others stay.",
+					description: "Variables for every session and check: a string sets one, null removes it. The others stay. Checks that ran before run again.",
 				}),
 			),
 			checks: Type.Optional(

@@ -99,7 +99,9 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			// Before the first step the diff is empty, so checks with paths stay out.
 			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
 			const due = touched(prompts, worktree, base).map(({ name }) => name);
-			return { type: "checked", plan: work.plan, results, prompts: due, ...(commit && { commit }) };
+			const applies = [...results.map((r) => r.check), ...due];
+			const left_out = [...commands, ...prompts].filter((c) => !applies.includes(c.name)).map(({ name, paths }) => ({ check: name, paths }));
+			return { type: "checked", plan: work.plan, results, prompts: due, ...(left_out.length > 0 && { left_out }), ...(commit && { commit }) };
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);

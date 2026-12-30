@@ -40,8 +40,8 @@ export function closeRound(s: RunState): void {
 }
 
 /**
- * The setup got or changed one of its checks since the round was closed (`outdatedIn`), or got the first check for the end, and
- * only the report was left to do.
+ * The setup got or changed one of its checks or a variable since the round was closed (`outdatedIn`), or got the first check for
+ * the end, and only the report was left to do.
  */
 function checksAgain(s: RunState, round: Audit): boolean {
 	const { closed, checks } = round;

@@ -76,7 +76,7 @@ function planWork(state: RunState, plan: Plan, facts: Facts): Work | null {
 	if (!plan.worktree) return { do: "start_plan", plan: n, lane: plan.lane ?? 0 }; // it could not start, and that is done again
 	const run = lastRun(plan);
 	if (!run) return verify("start");
-	/** The setup got or changed one of the checks since they ran (`outdatedIn`): they all run again, and no session opens for this run. */
+	/** The setup got or changed one of the checks, or a variable, since they ran (`outdatedIn`): they all run again, and no session opens for this run. */
 	const outdated = outdatedIn(state, run).length > 0;
 	const launchCheck = (name: string | null) => (outdated ? verify("merge") : launch("check", steps.filter((s) => s.kind === "check").length + 1, name));
 	/** The same step under its next name. */

@@ -104,9 +104,10 @@ and shell/terminal state such as `PWD`, `OLDPWD`, `SHLVL`, `TERM*`, `SHELL`). Pr
 what you decide with `run_note`, which can also change plans that have not started, and the setup (`setup`):
 the install command, variables, checks, the cap on lanes, the flags of the steps' `pi`. A change before the
 first plan runs the baseline again, also when the orchestrator was asked about a red baseline and had not
-answered yet. A running step does not see it, and while the run goes on, no message gets it past a stop point
-or a red check of a plan: a check that was changed has to pass in its new form. Checks that are red before the
-run the orchestrator can accept.
+answered yet. A change of a check or a variable does the same for a plan whose red checks the orchestrator was
+asked about: they run again with it, and that is none of the 3 tries. A running step does not see a change, and
+while the run goes on, no message gets it past a stop point or a red check of a plan: a check that was changed
+has to pass in its new form. Checks that are red before the run the orchestrator can accept.
 
 **Multiple runs in one session.** Once a run has ended, you can keep working in the same session or
 call `/skill:spec-runner <other-spec>` to detach the ended run and start another one cleanly.
@@ -215,9 +216,10 @@ At the end, `npm run test:slow` has to pass.
   can give it a longer `timeout_min`. No check is removed during a run. A result counts only for the check as
   the setup has it now: when a change adds a check, replaces a check's command or prompt, or brings a check to
   a place where it did not run, the checks of a plan that ran before the change run again before it merges, the
-  sessions of its prompt checks too. The same holds for the checks at the end, which run again before the
-  report, and for those before the merge into your branch. The report lists under "Setup changes" what each
-  change changed, and why.
+  sessions of its prompt checks too. So they do when a change sets or removes a variable. A check that was
+  left out because the plan touches none of its files stays out while it is for the same files. The same holds
+  for the checks at the end, which run again before the report, and for those before the merge into your
+  branch. The report lists under "Setup changes" what each change changed, and why.
 - Only a commit that the checks saw is merged. When you commit in a plan's worktree after them, for example before a
   ruling, all of them run again, also those that had passed. A review reads that commit only when one was still due.
 - The checks at the end are not done while `.worktrees/<slug>` has files that are not committed. The report then

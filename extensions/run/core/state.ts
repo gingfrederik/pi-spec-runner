@@ -133,6 +133,7 @@ export type CheckRun = {
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
 	after: string | null; // the last step of its plan, round or delivery when the checks ran
 	changes: number; // how many changes the setup had when the checks were begun: what a later one brought is not in them
+	left_out?: { check: string; paths: string[] }[]; // the checks that the host left out, because the diff touched none of these paths
 	commit?: string; // what was checked, and nothing else may be merged
 	not_done?: string; // why the checks could not be done at all; of a plan every result is red then, and at the end there may be none
 };
@@ -215,10 +216,10 @@ export type Problem = {
 };
 /**
  * problem: whose answer brought it; null: the owner's word. patch: only what differs from the setup before. was: the checks
- * that it replaced, as they were. ended: the open problem of the baseline that the owner's change ended, because the baseline
- * runs again with it.
+ * that it replaced, as they were. ended: the open problems that the owner's change ended, by id, because the baseline or the
+ * checks of their plan run again with it (`endsProblem`).
  */
-export type SetupChange = { at: Time; problem: string | null; why: string; patch: SetupPatch; was: Check[]; ended?: string };
+export type SetupChange = { at: Time; problem: string | null; why: string; patch: SetupPatch; was: Check[]; ended?: string[] };
 export type Halt = {
 	why: "stop_point" | "setup" | "split" | "problem";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it

@@ -11,10 +11,21 @@ export function isEmptyPatch({ env = {}, checks = [], ...rest }: SetupPatch = {}
 
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The open problem of the baseline, while the run has no plan. A change of the setup by the owner's word ends it: the baseline runs again. */
-export function baselineProblem(s: RunState): Problem | undefined {
-	return s.plans.length ? undefined : openProblems(s).find((p) => p.kind === "baseline");
+/**
+ * Whether a change of the setup by the owner's word ends this open problem: the work that it is about is done again with the
+ * setup as it is then, and that is no try. patch: what differs from the setup (`whatChanges`).
+ * - The problem of the baseline, while the run has no plan: any change discards the baseline.
+ * - The problem of a plan's checks, when a check or a variable changes: nothing else reaches a check.
+ * Not so the orchestrator's own answer with a `setup`: it says itself what happens to its problem.
+ */
+export function endsProblem(s: RunState, patch: SetupPatch, { kind }: Problem): boolean {
+	if (isEmptyPatch(patch)) return false;
+	if (kind === "baseline") return !s.plans.length;
+	return kind === "checks" && !isEmptyPatch({ env: patch.env, checks: patch.checks });
 }
+
+/** What is done again for a problem that such a change ended. */
+export const doneAgain = ({ kind, plan }: Problem) => (kind === "baseline" ? "the baseline runs" : `the checks of plan ${plan} run`);
 
 /** What of the patch differs from the setup: a model also sends what it does not want to change. Empty when nothing does. */
 export function whatChanges(setup: Setup, { install_command, env = {}, checks = [], max_lanes, pi_flags }: SetupPatch = {}): SetupPatch {
@@ -51,11 +62,11 @@ export function changeSetup(s: RunState, given: SetupPatch, by: { problem: strin
 		else setup.env[name] = value;
 	}
 	const was = checks.map(newCheck).flatMap((check) => replace(setup.checks, check));
-	// An answer to it would be about a baseline that is gone. Not so the orchestrator's own answer, which brought this change.
-	const ended = by.problem === null ? baselineProblem(s) : undefined;
-	s.setup_changes.push({ at, ...by, patch, was, ...(ended && { ended: ended.id }) });
+	// An answer to one of them would be about results that no longer count. Not so the orchestrator's own answer, which brought this change.
+	const ended = by.problem === null ? openProblems(s).filter((p) => endsProblem(s, patch, p)) : [];
+	s.setup_changes.push({ at, ...by, patch, was, ...(ended.length > 0 && { ended: ended.map((p) => p.id) }) });
 
-	if (ended) ended.resolution = { do: "again", why: `The setup changed, and the baseline runs again with it: ${by.why}`, at };
+	for (const p of ended) p.resolution = { do: "again", why: `The setup changed, and ${doneAgain(p)} again with it: ${by.why}`, at };
 	if (!s.plans.length) s.baseline = null;
 	else if (s.baseline) s.baseline.results = s.baseline.results.filter((r) => !checks.some((c) => c.name === r.check));
 }

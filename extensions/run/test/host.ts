@@ -2,13 +2,13 @@
 import assert from "node:assert/strict";
 import { answerProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
-import { allCommands } from "../core/checks.ts";
+import { allCommands, askedAt } from "../core/checks.ts";
 import { decide } from "../core/decide.ts";
 import { choiceItems, ownerItems, tipCounts } from "../core/outcome.ts";
 import { finalCommit, openFindings, stepOf, toRecheck } from "../core/plans.ts";
 import { problemOf } from "../core/problems.ts";
 import type { Action, Answer, Decision, Facts, PlanDraft, RunEvent, SetupPatch, Work } from "../core/protocol.ts";
-import { type CheckResult, newRun, type Plan, type Resolve, type RunState, type StepReport } from "../core/state.ts";
+import { type CheckResult, type CheckRun, newRun, type Plan, type Resolve, type RunState, type StepReport } from "../core/state.ts";
 
 type Without<T, K extends string> = T extends unknown ? Omit<T, K> : never;
 /** A check that is named for the plans and for the end is one check. */
@@ -170,6 +170,13 @@ export class Host {
 		});
 	}
 
+	/** The checks with paths that the setup asks for at this stage, and that are not among those that apply: the diff touches none of their paths. */
+	private leftOut(stage: CheckRun["stage"], applies: string[]): { left_out?: CheckRun["left_out"] } {
+		const { commands, prompts } = askedAt(this.state.setup!, stage, stage === "end" && this.state.audits.at(-1)!.every_check);
+		const left_out = [...commands, ...prompts].filter((c) => c.paths.length && !applies.includes(c.name)).map(({ name, paths }) => ({ check: name, paths }));
+		return left_out.length ? { left_out } : {};
+	}
+
 	send(event: Without<RunEvent, "at">): void {
 		this.t += 1000;
 		const next = apply(this.state, { at: this.now(), ...event } as RunEvent);
@@ -242,15 +249,15 @@ export class Host {
 				if (work.plan === "end") {
 					const { prompts: forPlan, endPrompts } = this.opts;
 					const prompts = this.state.audits.at(-1)!.every_check ? [...new Set([...forPlan, ...endPrompts])] : endPrompts;
-					return this.send({ type: "checked", plan: "end", results: this.results("end"), prompts });
+					return this.checked("end", "end", this.results("end"), prompts);
 				}
 				if (!("stage" in work)) {
 					const prompts = this.state.deliveries.at(-1)!.moved ? this.opts.prompts : [];
-					return this.send({ type: "checked", plan: "main", results: this.results("main"), prompts });
+					return this.checked("main", "main", this.results("main"), prompts);
 				}
 				const { plan, stage } = work;
 				const prompts = stage === "merge" ? this.opts.prompts : [];
-				return this.send({ type: "checked", plan, results: this.results(`p${plan} ${stage}`), prompts });
+				return this.checked(plan, stage, this.results(`p${plan} ${stage}`), prompts);
 			}
 			case "launch": return this.send({ type: "launched", step: work.step, handle: `@${work.step}` });
 			case "merge": {
@@ -268,6 +275,10 @@ export class Host {
 				return this.send({ type: "delivered", commit: `main${this.state.deliveries.length}`, stayed: [] });
 			case "write_report": return this.send({ type: "report_written" });
 		}
+	}
+
+	private checked(plan: number | "end" | "main", stage: CheckRun["stage"], results: CheckResult[], prompts: string[]): void {
+		this.send({ type: "checked", plan, results, prompts, ...this.leftOut(stage, [...results.map((r) => r.check), ...prompts]) });
 	}
 
 	report(step: string, x: Partial<StepReport> = {}): string[] {

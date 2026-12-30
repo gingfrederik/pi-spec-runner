@@ -7,7 +7,7 @@ import { LABELS } from "../core/report.ts";
 import type { RunState, StepReport } from "../core/state.ts";
 import { askText, mergeLine, notedText, orchestratorText, orderedText, statusText } from "../host/ask.ts";
 import { runDir } from "../io/dir.ts";
-import { blockers, draft, Host, stopAt } from "./host.ts";
+import { blockers, draft, finishAll, Host, stopAt } from "./host.ts";
 import { makeTmp, write } from "./repo.ts";
 
 const dir = runDir("/runs/demo");
@@ -903,6 +903,106 @@ test("the answer to a ruling or a note that changes the setup before the first p
 	const later = new Host({ plans: [draft("a")] });
 	later.go();
 	assert.equal(notedText(later.state, env), "Recorded.\nThe setup is changed as you gave it.");
+});
+
+test("the answer to a note that changes the setup says what became of each open problem", () => {
+	// The checks of plan 1 are red, and a step of plan 2 failed.
+	const h = new Host({ plans: ["a", "b"].map((name) => draft(name, { paths: [name] })), lanes: 2 });
+	h.holdProblems();
+	h.go();
+	for (const step of ["p1-plan", "p1-execute"]) h.report(step);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.report("p2-plan", { status: "failed", summary: "no token" });
+	assert.deepEqual(h.state.problems.map((p) => [p.id, p.kind, p.resolution]), [["P1", "checks", null], ["P2", "step", null]]);
+	const open = "The change answers no other problem. Still open, and each waits for your answer with `run_resolve`: ";
+	assert.equal(
+		notedText(h.state, { env: { TOKEN: "1" } }),
+		"Recorded.\nThe setup is changed as you gave it.\n" +
+			"Problem `P1` has ended with that: the checks of plan 1 run again with it, and that is none of the tries. Do not answer it.\n" +
+			`${open}\`P2\` (step \`p2-plan\` of plan 2).`,
+	);
+	// Nothing that a check runs with.
+	assert.equal(
+		notedText(h.state, { max_lanes: 3 }),
+		`Recorded.\nThe setup is changed as you gave it.\n${open}\`P1\` (the checks of plan 1), \`P2\` (step \`p2-plan\` of plan 2).`,
+	);
+	assert.equal(notedText(h.state, { max_lanes: null }), "Recorded.\nThe setup stays as it is: what you gave is what it has.");
+	assert.equal(notedText(h.state), "Recorded.");
+});
+
+test("the answer to a note that changes the setup of a halted run promises nothing before the ruling", () => {
+	const env = { env: { TOKEN: "1" } };
+	const now = "Recorded.\nThe setup is changed as you gave it.\nThe run has halted, so the baseline does not run again with it now";
+	// The baseline is red, the answer is `halt`, and the run waits for its report.
+	const h = new Host({ plans: [draft("a")], baselineRed: ["test"] });
+	const { answer } = h;
+	h.answer = (d) => (d.kind === "finish" ? "wait" : answer(d));
+	h.holdProblems();
+	h.go();
+	h.resolve("halt");
+	assert.deepEqual([h.state.halt?.why, h.state.ended, h.state.decision?.decision.kind], ["problem", null, "finish"]);
+	assert.equal(
+		notedText(h.state, env),
+		`${now}. After the owner's ruling you are asked about the problem of the baseline again: \`again\` runs it then, and there is nothing to \`accept\` before that.`,
+	);
+	h.send({ type: "noted", notes: ["A token."], changes: [], choices: [], setup: env });
+	assert.deepEqual([h.state.baseline, h.next()], [null, []]);
+
+	// No split came: nobody is asked about the baseline after the ruling.
+	const split = new Host({ plans: [draft("a")] });
+	split.answer = (d) => (d.kind === "split" ? "none" : d.kind === "finish" ? "wait" : split.answerDefault(d));
+	split.go();
+	assert.deepEqual([split.state.halt?.why, split.state.ended], ["split", null]);
+	assert.equal(notedText(split.state, env), `${now}: it does after the owner's ruling.`);
+
+	// The checks of plan 1 are red, and the stop point of plan 2 halts the run.
+	const plan = new Host({ plans: ["a", "b"].map((name) => draft(name, { paths: [name] })), lanes: 2 });
+	plan.answer = (d) => (d.kind === "finish" || d.kind === "problem" ? "wait" : d.kind === "stop_check" ? { kind: "stop_check", met: true, evidence: "seen" } : plan.answerDefault(d));
+	plan.go();
+	for (const step of ["p1-plan", "p1-execute"]) plan.report(step);
+	plan.red["p1 merge"] = ["test"];
+	plan.report("p1-review1");
+	plan.report("p2-plan", stopAt(WORDS));
+	assert.deepEqual([plan.state.halt?.why, plan.state.ended, plan.state.problems.map((p) => p.resolution)], ["stop_point", null, [null]]);
+	assert.equal(
+		notedText(plan.state, env),
+		"Recorded.\nThe setup is changed as you gave it.\n" +
+			"Problem `P1` has ended with that: the checks of plan 1 run again with it after the owner's ruling, and that is none of the tries. Do not answer it.",
+	);
+	plan.send({ type: "noted", notes: ["A token."], changes: [], choices: [], setup: env });
+	plan.send({ type: "decided", decision: { kind: "finish" }, answer: finishAll(plan.state) });
+	plan.go();
+	assert.ok(plan.state.ended);
+	assert.deepEqual(plan.rule().slice(0, 1), ["verify p1 merge"]);
+});
+
+test("the answer to a ruling that changes a check says that the checks run again, and asks about the other problems", () => {
+	const h = new Host({ plans: ["a", "b"].map((name) => draft(name, { paths: [name] })), lanes: 2 });
+	h.holdProblems();
+	h.go();
+	for (const step of ["p1-plan", "p1-execute"]) h.report(step);
+	h.red["p1 merge"] = ["test"];
+	h.report("p1-review1");
+	h.resolve("halt");
+	h.answer = h.answerDefault.bind(h);
+	h.finish();
+	const text = (setup?: SetupPatch) => orderedText(h.state, { do: "rule", ruling: "x", setup });
+	const changed = text({ checks: [{ name: "test", source: "AGENTS.md", command: "npm test" }] });
+	assert.ok(
+		changed.includes(
+			"\nThe setup is changed as you gave it.\n" +
+				"The checks of plan 1 run again with it: that is none of the tries, and you are not asked about their problem.\nOne message is one order.",
+		),
+		changed,
+	);
+	assert.ok(text({ max_lanes: 3 }).includes("\nThe setup is changed as you gave it.\nYou are asked again about each problem that ended in `halt` or `drop`.\n"));
+
+	// Another problem ended in `drop`: the ruling opens it again too.
+	const both = structuredClone(h.state);
+	resolve(both, addProblem(both, { plan: 2, kind: "start", step: null, what: "no worktree" }, AT).id, { do: "drop", why: "w" }, AT);
+	const other = orderedText(both, { do: "rule", ruling: "x", setup: { env: { TOKEN: "1" } } });
+	assert.ok(other.includes("their problem.\nYou are asked again about each other problem that ended in `halt` or `drop`.\n"), other);
 });
 
 test("the answer to an order says that anything else in the message was not taken", () => {

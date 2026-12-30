@@ -1,8 +1,10 @@
 /** What `decide` takes and returns, and what `apply` takes. Types only. */
-import type { CheckResult, Choice, Plan, Resolve, Setup, StepKind, StepReport, Time } from "./state.ts";
+import type { CheckResult, CheckRun, Choice, Plan, Resolve, Setup, StepKind, StepReport, Time } from "./state.ts";
 
 /** What a check run belongs to: a plan, the end of the run, or the merge into the main branch. */
 export type At = number | "end" | "main";
+
+type LeftOut = NonNullable<CheckRun["left_out"]>[number];
 
 /** What the host looks up before it calls `decide`. */
 export type Facts = {
@@ -91,9 +93,9 @@ export type RunEvent = { at: Time } & (
 	| { type: "plan_started"; plan: number; branch: string; worktree: string }
 	| { type: "start_failed"; plan: number; reason: string; leftover: boolean } // leftover: the branch has commits
 	// results: of every command that applies, a reused green one too; none of a check whose paths the diff does not touch.
-	// prompts: the prompt checks that apply. commit: what was checked; not said at the start of a plan. not_done: why nothing
-	// could be checked, and then there is no commit
-	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[]; commit?: string; not_done?: string }
+	// prompts: the prompt checks that apply. left_out: the checks that do not, each with the paths that the diff does not touch.
+	// commit: what was checked; not said at the start of a plan. not_done: why nothing could be checked, and then there is no commit
+	| { type: "checked"; plan: At; results: CheckResult[]; prompts: string[]; left_out?: LeftOut[]; commit?: string; not_done?: string }
 	| { type: "launched"; step: string; handle: string }
 	| { type: "launch_failed"; step: string; reason: string }
 	| { type: "reported"; step: string; report: StepReport }

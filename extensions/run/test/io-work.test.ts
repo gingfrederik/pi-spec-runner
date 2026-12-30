@@ -334,6 +334,8 @@ test("the checks at the end leave out what only the main branch's commits touch"
 	git(at.run.integration_worktree, "merge", "-q", "--no-edit", "main"); // as a refused merge into the main branch leaves it
 	const checked = await doWork({ do: "verify", plan: "end" }, at);
 	assert.deepEqual([oks(checked), "prompts" in checked && checked.prompts], [[["ours", true]], ["tour"]]);
+	// With the paths that left them out: a change of the setup that keeps those would leave them out again.
+	assert.deepEqual("left_out" in checked && checked.left_out, [{ check: "theirs", paths: ["owner.txt"] }, { check: "shop", paths: ["owner.txt"] }]);
 });
 
 test("prompt checks that cannot be looked at are red, not left out", async (t) => {

@@ -70,6 +70,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			const { results, prompts } = e;
 			const checked = (stage: CheckRun["stage"], steps: Step[]): CheckRun => ({
 				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null, changes,
+				...(e.left_out?.length ? { left_out: e.left_out } : {}),
 				...(e.commit !== undefined && { commit: e.commit }), ...(e.not_done !== undefined && { not_done: e.not_done }),
 			});
 			if ("stage" in work) {

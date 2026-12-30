@@ -7,14 +7,16 @@ import type { Check, CheckResult, CheckRun, CommandCheck, Plan, PromptCheck, Run
 
 export const isPrompt = (check: Check): check is PromptCheck => "prompt" in check;
 
-export const allCommands = ({ checks }: Setup) => checks.filter((c): c is CommandCheck => !isPrompt(c));
+type Checks = Pick<Setup, "checks">;
+
+export const allCommands = ({ checks }: Checks) => checks.filter((c): c is CommandCheck => !isPrompt(c));
 
 /** every: also those that are only for the other place. */
-export function commandsAt(setup: Setup, at: "plan" | "end", every = false): CommandCheck[] {
+export function commandsAt(setup: Checks, at: "plan" | "end", every = false): CommandCheck[] {
 	return allCommands(setup).filter((c) => every || c.at.includes(at));
 }
 
-export function promptsAt({ checks }: Setup, at: "plan" | "end", every = false): PromptCheck[] {
+export function promptsAt({ checks }: Checks, at: "plan" | "end", every = false): PromptCheck[] {
 	return checks.filter(isPrompt).filter((c) => every || c.at.includes(at));
 }
 
@@ -22,7 +24,7 @@ export function promptsAt({ checks }: Setup, at: "plan" | "end", every = false):
  * The checks that a run of this stage is for, before their paths are looked at. At the start of a plan no prompt check: it has
  * no step yet that a session could follow. Before the merge into the target branch every command. every: of the end, see `Audit`.
  */
-export function askedAt(setup: Setup, stage: CheckRun["stage"], every = false): { commands: CommandCheck[]; prompts: PromptCheck[] } {
+export function askedAt(setup: Checks, stage: CheckRun["stage"], every = false): { commands: CommandCheck[]; prompts: PromptCheck[] } {
 	if (stage === "main") return { commands: allCommands(setup), prompts: promptsAt(setup, "plan") };
 	if (stage === "end") return { commands: commandsAt(setup, "end", every), prompts: promptsAt(setup, "end", every) };
 	return { commands: commandsAt(setup, "plan"), prompts: stage === "start" ? [] : promptsAt(setup, "plan") };
@@ -66,23 +68,30 @@ export function runAt(s: RunState, at: At): CheckRun | null {
  * run again before anything follows from the run.
  * - A command that the setup has replaced by another one or by a prompt, and a prompt that is a command now. A result without
  *   a command counts.
- * - A check that the setup got after the checks were begun, or whose command, prompt, `at` or paths it changed since, unless
- *   the run has what the check asks for now: a result of its command, or, while its prompt is the same, its session among
- *   those that are due. Such a command can be left out for its paths again: only the host can tell, when the checks run.
+ * - A check that the setup got after the checks were begun, or whose command, prompt or paths it changed since, or that `at`
+ *   brought to this stage since, unless the run has what the check asks for now: a result of its command, or, while its prompt
+ *   is the same, its session among those that are due. Nor is it one when the host left it out for the paths that it still
+ *   has: what was checked is what counts, so it would be left out again. With other paths only the host can tell, when the
+ *   checks run.
+ * - Every check that ran, when the variables (`env`) changed after the checks were begun: they ran with the ones before.
  * A check that only got another limit, `fresh` or source is none: what ran is what the setup has.
  */
 export function outdatedIn(state: RunState, run: CheckRun): string[] {
-	const { setup, audits } = state;
+	const { setup, audits, setup_changes } = state;
 	if (!setup) return [];
 	const commandOf = (name: string) => allCommands(setup).find((c) => c.name === name)?.command;
-	const since = changedSince(state, run);
-	const { commands, prompts } = askedAt(setup, run.stage, audits.find((a) => a.checks === run)?.every_check);
+	const every = audits.find((a) => a.checks === run)?.every_check;
+	const since = changedSince(state, run, every);
+	const { commands, prompts } = askedAt(setup, run.stage, every);
 	const ran = ({ name, command }: CommandCheck) => run.results.some((r) => r.check === name && r.command === command);
+	const leftOut = ({ name, paths }: Check) => (run.left_out ?? []).some((out) => out.check === name && equal(out.paths, paths));
+	const variables = setup_changes.slice(run.changes).some(({ patch }) => Object.keys(patch.env ?? {}).length > 0);
 	return [...new Set([
 		...run.results.filter((r) => r.command !== undefined && r.command !== commandOf(r.check)).map((r) => r.check),
 		...run.prompts.filter((name) => commandOf(name) !== undefined), // it was a prompt then
-		...commands.filter((c) => since.has(c.name) && !ran(c)).map((c) => c.name),
-		...prompts.filter(({ name }) => since.get(name) === "text" || (since.has(name) && !run.prompts.includes(name))).map((c) => c.name),
+		...commands.filter((c) => since.has(c.name) && !ran(c) && !leftOut(c)).map((c) => c.name),
+		...prompts.filter((p) => since.has(p.name) && !leftOut(p) && (since.get(p.name) === "text" || !run.prompts.includes(p.name))).map((p) => p.name),
+		...(variables ? [...run.results.filter((r) => r.command !== undefined).map((r) => r.check), ...run.prompts] : []),
 	])];
 }
 
@@ -92,15 +101,17 @@ const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b
 
 /**
  * The checks that the setup got or changed after the checks of this run were begun, by name. "text": it is new, or has another
- * command or prompt. "place": only its `at` or its paths changed. One whose limit, `fresh` or source changed is not among them.
+ * command or prompt. "place": only its paths changed, or its `at`, so that a run of this stage is for it now and was not before.
+ * One whose limit, `fresh` or source changed is not among them, nor one whose `at` changed for another stage only.
  */
-function changedSince({ setup_changes }: RunState, run: CheckRun): Map<string, "text" | "place"> {
+function changedSince({ setup_changes }: RunState, run: CheckRun, every?: boolean): Map<string, "text" | "place"> {
 	const changed = new Map<string, "text" | "place">();
+	const asked = (check: Check) => Object.values(askedAt({ checks: [check] }, run.stage, every)).some((checks) => checks.length > 0);
 	for (const { patch, was } of setup_changes.slice(run.changes)) {
 		for (const check of (patch.checks ?? []).map(newCheck)) {
 			const before = was.find((c) => c.name === check.name);
 			if (!before || !equal(textOf(before), textOf(check))) changed.set(check.name, "text");
-			else if (!equal([before.at, before.paths], [check.at, check.paths]) && !changed.has(check.name)) changed.set(check.name, "place");
+			else if (((asked(check) && !asked(before)) || !equal(before.paths, check.paths)) && !changed.has(check.name)) changed.set(check.name, "place");
 		}
 	}
 	return changed;
