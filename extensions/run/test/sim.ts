@@ -8,11 +8,13 @@ import type { Order } from "../core/after.ts";
 import { apply } from "../core/apply.ts";
 import { newPlan, openFindings, stepOf, toRecheck, workKey } from "../core/plans.ts";
 import type { Answer, Decision, PlanDraft, RunEvent } from "../core/protocol.ts";
+import { mergedAs } from "../core/report.ts";
 import { type Check, type CommandCheck, deliveryTarget, type RunState, type StepReport } from "../core/state.ts";
 import { type Model, RunHost } from "../host/host.ts";
+import { sessionLine } from "../host/start.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { openIntegration, PLAN_FILES } from "../io/git.ts";
-import type { StepProcess } from "../io/launch.ts";
+import { LOG_WINDOW, type StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
 import type { Multiplexer, Mux } from "../io/mux.ts";
 import type { StepSession, StepState } from "../step/session.ts";
@@ -46,12 +48,19 @@ export class Sim implements Multiplexer {
 	kind: Mux = "tmux";
 	opened: string[] = []; // the steps in the order in which their windows opened
 	windows = new Map<string, Window>(); // the open ones, by handle
+	log: Window | null = null; // the open window of the activity log, which is no step's
+	logs = 0; // how often it was opened
+	private log_handle = "";
 	play: (step: string, time: number, sim: Sim) => Play | Promise<Play> = () => ({}); // time: 1 for its first window
 	onOpen: (step: string) => void = () => {}; // after the window is there, before its handle is returned
 
 	constructor(t: T, dir: RunDir) {
 		this.dir = dir;
-		atEnd(t, () => Promise.all([...this.windows.keys()].map((handle) => this.close(handle))));
+		// Not `this.close` for the log: tests replace it with one that knows the windows of steps only.
+		atEnd(t, () => Promise.all([
+			Sim.prototype.close.call(this, this.log_handle),
+			...[...this.windows.keys()].map((handle) => this.close(handle)),
+		]));
 	}
 
 	/** As it is on the disk now. */
@@ -67,6 +76,7 @@ export class Sim implements Multiplexer {
 	}
 
 	async open(_mux: string, _session: string, step: string, cwd: string): Promise<string> {
+		if (step === LOG_WINDOW) return this.openLog();
 		const handle = `${this.kind === "rex" ? "block:" : "@"}${this.opened.push(step)}`;
 		const time = this.opened.filter((name) => name === step).length;
 		const shell = spawn("sleep", ["600"], { stdio: "ignore" });
@@ -93,6 +103,20 @@ export class Sim implements Multiplexer {
 			writeJson(files.process, { ...record, exit_code: 0 });
 		}, 5);
 		return handle;
+	}
+
+	private openLog(): string {
+		assert.equal(this.log, null, "the log window is there already");
+		const shell = spawn("sleep", ["600"], { stdio: "ignore" });
+		this.log = { step: LOG_WINDOW, shell, play: undefined };
+		this.log_handle = `${this.kind === "rex" ? "block:" : "@"}log${++this.logs}`;
+		const record: StepProcess = { pid: shell.pid!, boot_id: bootId(), session_id: LOG_WINDOW, handle: this.log_handle, exit_code: null };
+		writeJson(this.dir.log.process, record);
+		return this.log_handle;
+	}
+
+	private windowOf(handle: string): Window | null {
+		return this.windows.get(handle) ?? (handle === this.log_handle ? this.log : null);
 	}
 
 	/** Does what a step of this kind does in its worktree, and returns its report. */
@@ -135,19 +159,20 @@ export class Sim implements Multiplexer {
 	}
 
 	async alive(handle: string): Promise<boolean> {
-		return this.windows.has(handle);
+		return this.windowOf(handle) !== null;
 	}
 
 	async tail(handle: string): Promise<string> {
-		const window = this.windows.get(handle);
+		const window = this.windowOf(handle);
 		return window ? `the pane of ${window.step}\n` : "";
 	}
 
 	/** Returns when its process is gone. */
 	async close(handle: string): Promise<void> {
-		const window = this.windows.get(handle);
+		const window = this.windowOf(handle);
 		if (!window) return;
-		this.windows.delete(handle);
+		if (window === this.log) this.log = null;
+		else this.windows.delete(handle);
 		clearTimeout(window.play);
 		const { shell } = window;
 		if (shell.exitCode !== null || shell.signalCode !== null) return;
@@ -272,7 +297,10 @@ export type Simulated = {
 	stop_in?: string;
 	then?: Order[]; // after each end of the run the next one, as if the owner had just typed it. Each has to be taken
 };
-type Ended = { run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string; shown: string[] };
+/** told: the lines about the log window. */
+type Ended = {
+	run: RunState; repo: string; dir: RunDir; sim: Sim; model: SimModel; events: RunEvent[]; report: string; shown: string[]; told: string[];
+};
 
 /**
  * Runs a whole run from `run_setup` to the report after its last order. `stop_after`: stop the host after so
@@ -292,7 +320,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 		d.kind === "setup" ? { kind: "setup", setup, choices: [] } : d.kind === "split" ? { kind: "split", plans, choices: [] } : usualAnswer(d, state);
 
 	const events: RunEvent[] = [];
-	const shown: string[] = [];
+	const [shown, told]: [string[], string[]] = [[], []];
 	let host: RunHost;
 	let stopped: Promise<void> | null = null; // the first host; no other one is stopped
 	const stop = () => void (stopped ??= host.stop());
@@ -301,6 +329,7 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 		host = new RunHost({
 			root: dir.root, agent_dir, mux: sim, model, tick_ms: 50, retry_ms: 50, ...(skills && { skills: () => skills }),
 			show(text) {
+				if (text === sessionLine(start, dir)) return void told.push(text);
 				shown.push(text);
 				if (stop_in === "write_report" && text.startsWith("# demo: ")) stop();
 			},
@@ -345,8 +374,9 @@ export async function simulate(t: T, x: Simulated): Promise<Ended> {
 	const expected = (text: string) => run.warnings.includes(text) || /^(# demo: |(Merged|Not merged) into `[^`]+`)/.test(text);
 	assert.deepEqual(shown.filter((text) => !expected(text)), [], "the host had trouble");
 	assert.equal(sim.windows.size, 0, "a window is left open");
+	assert.equal(sim.log === null, mergedAs(run) !== null, "the log window stays until the run is merged, and no longer");
 	assert.deepEqual(filesIn(dir.verify).filter((name) => name.startsWith("running-")), [], "a command is left");
-	return { run, repo, dir, sim, model, events, shown, report: fs.readFileSync(dir.report, "utf8") };
+	return { run, repo, dir, sim, model, events, shown, told, report: fs.readFileSync(dir.report, "utf8") };
 }
 
 /** After all microtasks, in which a work begins, and before any I/O, which could already end it. */

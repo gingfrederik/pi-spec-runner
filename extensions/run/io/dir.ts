@@ -20,6 +20,7 @@ export type RunDir = {
 	report: string;
 	choices: string;
 	activity: string;
+	log: StepDir; // of the window that follows `activity`: only `launch` and `process` are used
 	orchestrator: StepDir;
 	plan(n: number): string;
 	step(name: string): StepDir;
@@ -62,6 +63,7 @@ export function runDir(root: string): RunDir {
 		report: at("report.md"),
 		choices: at("choices.md"),
 		activity: at("activity.log"),
+		log: session("log"),
 		orchestrator: session("orchestrator"),
 		plan: (n) => at("plans", `${n}.md`),
 		step: (name) => session("steps", name),

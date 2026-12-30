@@ -8,7 +8,7 @@ import type { Choice } from "../core/state.ts";
 import { loadState, readIntact, type RunDir, runDir, writeAtomic } from "../io/dir.ts";
 import { carriedEnv } from "../io/launch.ts";
 import { holds, type Owner, takeLease } from "../io/lease.ts";
-import { currentMux, multiplexer } from "../io/mux.ts";
+import { currentMux, type Multiplexer, multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
 import { textResult } from "../step/tools.ts";
 import { notedText, orchestratorText, orderedText, statusText } from "./ask.ts";
@@ -49,8 +49,8 @@ export type OrchestratorSlot = {
 	detach(): Promise<string | null>;
 };
 
-/** Owns the single active inline orchestrator attached to this Pi extension instance. */
-export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
+/** Owns the single active inline orchestrator attached to this Pi extension instance. mux: a test gives one that opens nothing in the owner's tmux or Rex. */
+export function createOrchestratorSlot(pi: ExtensionAPI, mux: Multiplexer = multiplexer()): OrchestratorSlot {
 	let active: AttachedRun | null = null;
 	let pending: { dir: RunDir; cancel: () => void; done: Promise<string | null> } | null = null;
 	let detaching: Promise<string | null> | null = null;
@@ -194,7 +194,7 @@ export function createOrchestratorSlot(pi: ExtensionAPI): OrchestratorSlot {
 			}
 
 			try {
-				const created = createHost(pi, ctx, dir, () =>
+				const created = createHost(pi, ctx, dir, mux, () =>
 					ctx.ui.notify(`Run \`${created.state.slug}\`: an aborted turn is stuck. Press Escape if Pi stays unresponsive.`, "warning"),
 				);
 				host = created;
@@ -255,13 +255,13 @@ export function modelConfigOf(
 	});
 }
 
-function createHost(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, stuck: () => void): RunHost {
+function createHost(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, mux: Multiplexer, stuck: () => void): RunHost {
 	const say = (content: string, triggerTurn: boolean) =>
 		pi.sendMessage({ customType: "spec-runner", content, display: true }, { triggerTurn });
 	const host: RunHost = new RunHost({
 		root: dir.root,
 		...places(),
-		mux: multiplexer(),
+		mux,
 		model: { ask: (text) => say(text, true), abort: () => ctx.abort(), busy: () => !ctx.isIdle() },
 		model_config: modelConfigOf(pi, ctx, () => host.state.model),
 		show: (text) => say(text, false),

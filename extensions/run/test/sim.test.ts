@@ -736,3 +736,10 @@ test("run_integrate with target_branch merges into that branch and leaves main u
 	assert.deepEqual([branches(repo).sort(), worktrees(repo)], [["main", "release"], 1]);
 	assert.match(report, /Merged into `release`/);
 });
+
+test("the log window stays through the owner's feedback, and is closed when the run is merged into the main branch", async (t) => {
+	const fed = await simulate(t, { plans: [draft("a")], then: [{ do: "feedback", scope: "Make it blue.", paths: [] }] });
+	assert.deepEqual([fed.sim.logs, fed.sim.log !== null, fed.told.length], [1, true, 1]);
+	const merged = await simulate(t, { plans: [draft("a")], then: [{ do: "integrate" }] });
+	assert.deepEqual([merged.sim.logs, merged.sim.log, merged.told.length], [1, null, 1]);
+});

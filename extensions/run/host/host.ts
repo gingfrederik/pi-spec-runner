@@ -24,7 +24,7 @@ import {
 } from "../io/dir.ts";
 import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
-import { closeStep, laneEnv, launchStep, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { closeStep, laneEnv, launchStep, openLog, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -33,6 +33,7 @@ import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { askText, mergeLine } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
+import { sessionLine } from "./start.ts";
 import { awakeElapsed, careOf, type Sleep } from "./watch.ts";
 
 /** The orchestrator's model, as the host sees it. */
@@ -85,6 +86,7 @@ export class RunHost {
 	private readonly tick_ms: number;
 	private readonly end = new AbortController();
 	private readonly activity: Activity;
+	private log: Promise<void> = Promise.resolve(); // the last of `tendLog`
 
 	private unsaved: Unsent[] = [];
 	private readonly under_way = new Map<string, Promise<void>>(); // by workKey
@@ -145,13 +147,14 @@ export class RunHost {
 		this.watch(this.dir.steps, /report\.json$/);
 		this.watch(this.dir.questions, /\.json$/);
 		this.wake();
+		this.tendLog();
 	}
 
 	/** At once: nothing is recorded or begun any more. Resolves when its commands have ended. */
 	async stop(): Promise<void> {
 		this.end.abort();
 		this.rest();
-		await Promise.all(this.under_way.values());
+		await Promise.all([...this.under_way.values(), this.log]);
 	}
 
 	/** Looks soon; many calls are one look. */
@@ -309,6 +312,7 @@ export class RunHost {
 			this.unsaved.shift();
 			const line = workLine(before, event, next);
 			if (line) this.activity.say(line.label, line.text);
+			if (next.ended && !before.ended) this.tendLog();
 			if (changed) this.options.recorded?.(event);
 		}
 		return !this.dead;
@@ -327,6 +331,27 @@ export class RunHost {
 		if (this.dead || this.state.warnings.includes(text)) return;
 		this.send({ type: "warned", text });
 		this.options.show(text);
+	}
+
+	/** The window `log`: opened while the run has work to do, left alone at its end, closed once it is merged. One call at a time. Never rejects. */
+	private tendLog(): void {
+		const { mux } = this.options;
+		const tend = async () => {
+			if (this.state.ended) {
+				// Also by a host that was stopped meanwhile: nobody else closes it.
+				if (mergedAs(this.state) !== null) await closeStep(this.dir.log, mux);
+				return;
+			}
+			if (this.dead) return;
+			let handle: string | null;
+			try {
+				handle = await openLog(this.state, this.dir, { mux });
+			} catch (e) {
+				return this.warn(`The tab \`log\` of the run's session could not be opened: ${(e as Error).message}. The log itself: \`${this.dir.activity}\``);
+			}
+			if (handle !== null && !this.dead) this.options.show(sessionLine(this.state, this.dir));
+		};
+		this.log = this.log.then(tend).catch(() => {}); // a window that stays open, or a line that is not shown, stops nothing
 	}
 
 	// The model's turns

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,10 +7,12 @@ import { test } from "node:test";
 import { defaultRun } from "../../worktree/fill.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { readJson, runDir, writeJson } from "../io/dir.ts";
-import { carriedEnv, closeStep, contractText, laneEnv, launchFile, launchStep, runnerEnv, sessionRuns, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import {
+	carriedEnv, closeStep, contractText, laneEnv, launchFile, launchStep, LOG_WINDOW, logLaunch, openLog, runnerEnv, sessionRuns, type StepLaunch, type StepProcess,
+} from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
-import { type Multiplexer, multiplexer } from "../io/mux.ts";
-import { aRun, makeTmp, ownTmux, type T, write } from "./repo.ts";
+import { type Multiplexer, multiplexer, tmuxTarget } from "../io/mux.ts";
+import { aRun, endRex, makeTmp, ownTmux, type T, until, write } from "./repo.ts";
 
 /** Of a process that has just ended. Taken where a record is written: seconds later another program can have it. */
 const deadPid = () => spawnSync("true").pid!;
@@ -505,4 +507,118 @@ test("laneEnv resolves lanes without slots, and slots with their variables, what
 	assert.deepEqual(laneEnv(slots, 1), { A: "1", PORT: "3002" });
 	assert.deepEqual(laneEnv({ ...slots, max_lanes: 1 }, 1), { A: "1", PORT: "3002" });
 	assert.throws(() => laneEnv(slots, 2), /there is no lane 2/);
+});
+
+test("the log window is opened by its launch file in the run's session, and not while it is there", async (t) => {
+	const s = setUp(t);
+	assert.equal(await openLog(s.run, s.dir, s.tools), "@7");
+	assert.deepEqual(s.calls, [["open", "tmux", "demo", "log", s.dir.root, s.dir.log.launch]]);
+	const text = fs.readFileSync(s.dir.log.launch, "utf8");
+	assert.equal(text, logLaunch(s.run, s.dir, s.tools.PATH));
+	assert.ok(text.endsWith(`record null\ntouch '${s.dir.activity}'\nexec tail -n 200 -F '${s.dir.activity}'\n`), text);
+	assert.ok((fs.statSync(s.dir.log.launch).mode & 0o111) !== 0);
+
+	// Its record: a process that lives, in a window that is there.
+	const shell = spawn("sleep", ["60"], { stdio: "ignore" });
+	t.after(() => void shell.kill());
+	writeJson(s.dir.log.process, { pid: shell.pid, boot_id: bootId(), session_id: LOG_WINDOW, handle: "@7", exit_code: null } satisfies StepProcess);
+	assert.equal(await openLog(s.run, s.dir, s.tools), null);
+	assert.equal(s.calls.length, 1);
+
+	s.gone.push("@7"); // the owner closed it
+	assert.equal(await openLog(s.run, s.dir, s.tools), "@7");
+	assert.equal(s.calls.length, 2);
+	assert.equal(fs.existsSync(s.dir.log.process), false); // the new window writes its own
+});
+
+test("a log window that cannot be opened rejects, and leaves no launch file for a tab that comes late", async (t) => {
+	const s = setUp(t);
+	const open = async () => {
+		throw new Error("no server");
+	};
+	await assert.rejects(openLog(s.run, s.dir, { ...s.tools, mux: { ...s.tools.mux, open } }), /no server/);
+	assert.equal(fs.existsSync(s.dir.log.launch), false);
+});
+
+test("real tmux: the log window is called log, follows the activity log, takes no focus, and opens again after it was closed", { skip: noTmux }, async (t) => {
+	const s = setUp(t);
+	for (const name of ["tmux", "sleep"]) fs.rmSync(path.join(s.bin, name));
+	const own = ownTmux(t);
+	const mux = multiplexer((cmd, args, opts) => defaultRun(cmd, [...own, ...args], opts));
+	const tools = { mux, PATH: `${s.bin}:${process.env.PATH}` };
+	write(s.dir.root, { "activity.log": "[baseline unit] one\n" });
+	const handle = (await openLog(s.run, s.dir, tools))!;
+	await until(async () => (await mux.tail(handle)).includes("[baseline unit] one"), "what the log had");
+	fs.appendFileSync(s.dir.activity, "[baseline unit] two\n");
+	await until(async () => (await mux.tail(handle)).includes("[baseline unit] two"), "what came later");
+	assert.equal(await openLog(s.run, s.dir, tools), null);
+	/** The windows of the run's session by name; the active one has a star. */
+	const windows = () => spawnSync("tmux", [...own, "list-windows", "-t", tmuxTarget("demo"), "-F", "#{window_name}#{?window_active,*,}"]).stdout.toString().trim().split("\n");
+	assert.deepEqual(windows(), ["log*"]);
+
+	fs.writeFileSync(path.join(s.dir.root, "keep.sh"), "#!/bin/bash\nsleep 60\n", { mode: 0o755 }); // the session outlives its only window
+	await mux.open("tmux", "demo", "other", s.dir.root, path.join(s.dir.root, "keep.sh"));
+	await closeStep(s.dir.log, mux);
+	assert.deepEqual(windows(), ["other*"]);
+	assert.notEqual(await openLog(s.run, s.dir, tools), null);
+	assert.deepEqual(windows().toSorted(), ["log", "other*"]); // the window that was active still is
+});
+
+const noRex = !(process.env.SPEC_RUNNER_TEST_REX === "1" && spawnSync("rex", ["--help"]).status === 0) && "set SPEC_RUNNER_TEST_REX=1";
+type RexSession = { label: string; active_window_id?: string; windows: { window_id: string; label: string; focused_block_id?: string }[] };
+const rexJson = (...args: string[]) => JSON.parse(execFileSync("rex", [...args, "--json"], { stdio: "pipe" }).toString());
+/** Every session of the live server: its tabs by label, which one is active, and the block that has the focus there. */
+function rexSessions() {
+	return (rexJson("ls").sessions as { session_id: string }[]).flatMap(({ session_id }) => {
+		try {
+			const { label, active_window_id, windows }: RexSession = rexJson("session", "inspect", session_id);
+			const active = windows.find((w) => w.window_id === active_window_id);
+			return [{ session_id, label, tabs: windows.map((w) => w.label), active: active?.label ?? null, focused: active?.focused_block_id ?? null }];
+		} catch {
+			return []; // it ended meanwhile
+		}
+	});
+}
+
+test("real Rex, on the live server: the log window opens in the run's own session, takes no focus, follows the activity log, and is not opened twice", { skip: noRex }, async (t) => {
+	const slug = `run-io-test-${process.pid}`;
+	const s = setUp(t, { slug, mux: "rex" });
+	const mux = multiplexer();
+	const own = () => rexSessions().find((x) => x.label === slug);
+	/** What every other session shows: its active tab, and the block that has the focus there. */
+	const others = () => rexSessions().filter((x) => x.label !== slug).map(({ session_id, active, focused }) => [session_id, active, focused]);
+	t.after(() => {
+		const left = own();
+		if (left) execFileSync("rex", ["kill", left.session_id], { stdio: "pipe" });
+	});
+	write(s.dir.root, { "activity.log": "[baseline unit] one\n" });
+	fs.writeFileSync(path.join(s.dir.root, "step.sh"), "#!/bin/bash\nexec cat\n", { mode: 0o755 });
+	const before = others();
+
+	// The first tab of the run's session, as when a host starts on a run: `rex new`.
+	const first = (await openLog(s.run, s.dir, { mux }))!;
+	assert.match(first, /^block:/);
+	await until(async () => (await mux.tail(first)).includes("[baseline unit] one"), "what the log had");
+	fs.appendFileSync(s.dir.activity, "[baseline unit] two\n");
+	await until(async () => (await mux.tail(first)).includes("[baseline unit] two"), "what came later");
+	assert.deepEqual([own()!.tabs, others()], [["log"], before]);
+	assert.equal(await openLog(s.run, s.dir, { mux }), null);
+	assert.deepEqual(own()!.tabs, ["log"]);
+
+	// In a session that has a tab, as after the owner closed the log: `rex window new --focus=false`.
+	const step = await mux.open("rex", slug, "p1-plan", s.dir.root, path.join(s.dir.root, "step.sh"));
+	await closeStep(s.dir.log, mux);
+	await until(() => own()?.tabs.join() === "p1-plan", "the log window is closed");
+	const { active, focused } = own()!;
+	assert.equal(active, "p1-plan");
+	const second = (await openLog(s.run, s.dir, { mux }))!;
+	await until(async () => (await mux.tail(second)).includes("[baseline unit] two"), "the log in its new tab");
+	const now = own()!;
+	assert.deepEqual([now.tabs.toSorted(), now.active, now.focused, others()], [["log", "p1-plan"], active, focused, before]);
+
+	await closeStep(s.dir.log, mux);
+	await mux.close(step);
+	await until(() => !own()?.tabs.length, "the tabs are gone");
+	endRex(slug);
+	assert.equal(own(), undefined);
 });

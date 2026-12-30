@@ -8,6 +8,7 @@ import { newPlan, stepOf } from "../core/plans.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { Check, RunState, Setup, StepReport } from "../core/state.ts";
 import { type HostOptions, RunHost } from "../host/host.ts";
+import { sessionLine } from "../host/start.ts";
 import { loadState, readJson, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
@@ -26,16 +27,16 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 	const s = simRun(t, x);
 	const sim = new Sim(t, s.dir);
 	const clock = { ahead: 0, asked: 0 };
-	const [shown, recorded]: [string[], RunEvent[]] = [[], []];
+	const [shown, told, recorded]: [string[], string[], RunEvent[]] = [[], [], []]; // told: the line about the log window
 	const host = new RunHost({
 		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model: { ask() {}, abort() {}, busy: () => false },
-		show: (text) => shown.push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
+		show: (text) => void (text === sessionLine(s.run, s.dir) ? told : shown).push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
 		recorded: (event) => recorded.push(event), ...options,
 	});
 	atEnd(t, () => host.stop());
 	const file = (step: string, name: "process" | "state" | "report") => s.dir.step(step)[name];
 	return {
-		...s, sim, clock, shown, recorded, host,
+		...s, sim, clock, shown, told, recorded, host,
 		/** The host sees each minute, or it would take them for a sleep. */
 		async minutes(n: number) {
 			for (let i = 0; i < n; i++) {
@@ -903,4 +904,65 @@ test("a restarted RunHost does not count pre-startup downtime against running st
 	assert.equal(stepOf(next.state, "p1-plan")!.step.reopened, 0);
 	await s.minutes(1);
 	await until(() => stepOf(next.state, "p1-plan")!.step.reopened === 1, "reopened after 30 awake minutes post-restart");
+});
+
+test("the log window opens once when a host starts on the run, and the conversation gets one line", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => s.told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.told], [1, [sessionLine(s.run, s.dir)]]);
+	assert.equal(
+		s.told[0],
+		"The run's session is open: `tmux attach -t '=demo:'`. Its tab `log` follows what the run does, and every step gets a tab there. " +
+			`The tab stays after the run, until the run is merged. The log itself: \`${s.dir.activity}\``,
+	);
+	s.host.start(); // as an order does
+	await s.host.stop();
+
+	const told: string[] = [];
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show: (text) => told.push(text), tick_ms: TICK,
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await ticks(10);
+	assert.deepEqual([s.sim.logs, told, s.sim.log !== null], [1, [], true]); // it is there: not opened again, and no line
+});
+
+test("a log window that cannot be opened is a warning, and the run goes on", async (t) => {
+	const s = setUp(t);
+	const open = s.sim.open.bind(s.sim);
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step === "log") throw new Error("no server");
+		return open(mux, session, step, cwd);
+	};
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const warning = `The tab \`log\` of the run's session could not be opened: no server. The log itself: \`${s.dir.activity}\``;
+	assert.deepEqual([s.host.state.warnings, s.shown, s.told], [[warning], [warning], []]);
+});
+
+test("the log window stays when the run has ended; a host that starts on the ended run does not open it again, and an order that makes the run go on does", async (t) => {
+	const s = setUp(t, { opening: { text: "Look at a.txt." } });
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the end");
+	await s.host.stop();
+	assert.deepEqual([s.sim.logs, s.sim.log !== null, s.told.length], [1, true, 1]);
+
+	await s.sim.close(readJson<StepProcess>(s.dir.log.process)!.handle); // the owner closes it
+	const told: string[] = [];
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, tick_ms: TICK,
+		show: (text) => void (text === sessionLine(s.run, s.dir) && told.push(text)),
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await ticks(10);
+	assert.deepEqual([s.sim.logs, s.sim.log, told], [1, null, []]);
+
+	next.ownerSpoke();
+	assert.deepEqual(next.order({ do: "feedback", scope: "Make it blue.", paths: ["."] }), []);
+	await until(() => told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.sim.log !== null], [2, true]);
 });

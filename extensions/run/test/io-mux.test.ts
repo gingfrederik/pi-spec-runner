@@ -36,13 +36,13 @@ test("a run uses Rex only in a Rex terminal outside tmux", () => {
 test("tmux: a step is a new window of the session", async () => {
 	const { calls, mux } = fake({ "tmux new-window": { out: "@42\n" } });
 	assert.equal(await open(mux, "tmux", "/r dir/it's.sh"), "@42");
-	assert.deepEqual(calls, [LOOK, ["tmux", "new-window", "-d", "-P", "-F", "#{window_id}", "-t", "=demo:", "-c", "/w", "'/r dir/it'\\''s.sh'"]]);
+	assert.deepEqual(calls, [LOOK, ["tmux", "new-window", "-d", "-P", "-F", "#{window_id}", "-n", "p1-plan", "-t", "=demo:", "-c", "/w", "'/r dir/it'\\''s.sh'"]]);
 });
 
 test("tmux: without a session the step is the only window of a new one", async () => {
 	const { calls, mux } = fake({ "tmux has-session": { code: 1 }, "tmux new-session": { out: "@41\n" } });
 	assert.equal(await open(mux, "tmux"), "@41");
-	assert.deepEqual(calls, [LOOK, ["tmux", "new-session", "-d", "-P", "-F", "#{window_id}", "-s", "demo", "-c", "/w", "'/r/launch.sh'"]]);
+	assert.deepEqual(calls, [LOOK, ["tmux", "new-session", "-d", "-P", "-F", "#{window_id}", "-n", "p1-plan", "-s", "demo", "-c", "/w", "'/r/launch.sh'"]]);
 });
 
 test("tmux: every dot of a session's name is a _, in the look-up and in the new session", async () => {
@@ -50,7 +50,7 @@ test("tmux: every dot of a session's name is a _, in the look-up and in the new 
 	await mux.open("tmux", "v1.2.3-port", "p1-plan", "/w", "/r/launch.sh");
 	assert.deepEqual(calls, [
 		["tmux", "has-session", "-t", "=v1_2_3-port:"],
-		["tmux", "new-session", "-d", "-P", "-F", "#{window_id}", "-s", "v1_2_3-port", "-c", "/w", "'/r/launch.sh'"],
+		["tmux", "new-session", "-d", "-P", "-F", "#{window_id}", "-n", "p1-plan", "-s", "v1_2_3-port", "-c", "/w", "'/r/launch.sh'"],
 	]);
 	assert.equal(tmuxTarget("v1.2.3-port"), "=v1_2_3-port:");
 });

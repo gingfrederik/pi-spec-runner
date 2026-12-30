@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { branchExists, listWorktrees, mainRootOf, managedDir, WORKTREES_DIR } from "../../worktree/git.ts";
-import { newRun, type RunState } from "../core/state.ts";
+import { newRun, type RunInfo, type RunState } from "../core/state.ts";
 import { loadState, readIntact, type RunDir, runDir, runRoot, saveState, slugOf, writeAtomic } from "../io/dir.ts";
 import { branchRef, currentBranch, git, mainBranch, openIntegration } from "../io/git.ts";
 import { holds, type Owner } from "../io/lease.ts";
@@ -227,9 +227,21 @@ function showRunText(run: RunState, hand: HandOver, dir: RunDir, alreadyAttached
 	].join("\n");
 }
 
-function whereIs({ mux, slug }: RunState, dir: RunDir): string[] {
-	const steps = mux === "tmux" ? `\`tmux attach -t '${tmuxTarget(slug)}'\`` : `Rex session \`${slug}\``;
-	return [`Steps: ${steps}`, `Run directory: ${dir.root}`];
+function whereIs(run: RunState, dir: RunDir): string[] {
+	return [`Steps: ${sessionPlace(run)}`, `Run directory: ${dir.root}`];
+}
+
+/** How the owner gets to the run's session. */
+function sessionPlace({ mux, slug }: RunInfo): string {
+	return mux === "tmux" ? `\`tmux attach -t '${tmuxTarget(slug)}'\`` : `Rex session \`${slug}\``;
+}
+
+/** For the conversation, when the host has opened the run's session. */
+export function sessionLine(run: RunInfo, dir: RunDir): string {
+	return (
+		`The run's session is open: ${sessionPlace(run)}. Its tab \`log\` follows what the run does, and every step gets a tab there. ` +
+		`The tab stays after the run, until the run is merged. The log itself: \`${dir.activity}\``
+	);
 }
 
 /** The run's branch was there before the run, with commits that the main branch does not have: a merge of the run brings them along. */

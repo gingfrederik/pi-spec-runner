@@ -137,10 +137,17 @@ export async function launchStep(
 	if (!old) await closeRestored(files, mux); // before the record goes: nothing else names the tab
 	fs.rmSync(files.process, { force: true });
 	writeAtomic(files.contract, launch.contract);
+	return openWindow(run, launch.step, launch.cwd, files, text, { mux, wait_ms });
+}
+
+/** Writes the launch file and opens the window that runs it. Returns the window's handle. */
+async function openWindow(
+	run: RunInfo, name: string, cwd: string, files: StepDir, text: string, { mux, wait_ms }: { mux: Multiplexer; wait_ms: number },
+): Promise<string> {
 	writeAtomic(files.launch, text);
 	fs.chmodSync(files.launch, 0o755);
 	try {
-		return await mux.open(run.mux, run.slug, launch.step, launch.cwd, files.launch);
+		return await mux.open(run.mux, run.slug, name, cwd, files.launch);
 	} catch (e) {
 		// The multiplexer can be late with its answer and open the window all the same.
 		await new Promise((resolve) => setTimeout(resolve, wait_ms));
@@ -149,6 +156,38 @@ export async function launchStep(
 		fs.rmSync(files.launch, { force: true }); // a tab that appears later still runs nothing
 		throw e;
 	}
+}
+
+/** The name of the window that follows the activity log, next to those of the steps. */
+export const LOG_WINDOW = "log";
+
+/** The launch file of the window that follows the activity log. */
+export function logLaunch(run: RunInfo, dir: RunDir, PATH: string): string {
+	const q = shellQuote;
+	const files = dir.log;
+	// exec: the process of the record is the `tail` itself.
+	return `#!/bin/bash
+# A restored tab may run this again. Only the engine reopens the log.
+[ -e ${q(files.process)} ] && exit 0
+${launchHeader(run.mux, LOG_WINDOW, files, PATH)}
+record null
+touch ${q(dir.activity)}
+exec tail -n 200 -F ${q(dir.activity)}
+`;
+}
+
+/** Opens the window `log` in the run's session. Null: it is there already. Rejects when it cannot be opened. */
+export async function openLog(
+	run: RunInfo,
+	dir: RunDir,
+	{ mux, PATH = process.env.PATH ?? "", wait_ms = 1000 }: { mux: Multiplexer; PATH?: string; wait_ms?: number },
+): Promise<string | null> {
+	const files = dir.log;
+	const old = shellOf(files);
+	if (old && (await mux.alive(old.handle))) return null;
+	if (!old) await closeRestored(files, mux); // before the record goes: nothing else names the tab
+	fs.rmSync(files.process, { force: true });
+	return openWindow(run, LOG_WINDOW, dir.root, files, logLaunch(run, dir, PATH), { mux, wait_ms });
 }
 
 const RUNNER_ENV_KEYS = new Set(["PI_CODING_AGENT_DIR", "SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS"]);

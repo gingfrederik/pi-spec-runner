@@ -6,6 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { orchestratorText, statusText } from "../host/ask.ts";
 import { readIntact, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
 import { bootId } from "../io/lease.ts";
+import type { Multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
 import { aRun, commit, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
 
@@ -22,8 +23,14 @@ registerHooks({
 	},
 });
 
-const { createOrchestratorSlot, modelConfigOf, offerStart, tellLeft } = await import("../host/tools.ts");
-const { default: registerExtension } = await import("../index.ts");
+const tools = await import("../host/tools.ts");
+const index = await import("../index.ts");
+const { modelConfigOf, offerStart, tellLeft } = tools;
+
+/** The hosts of these tests open their log window here, never in the developer's tmux or Rex. */
+const noMux: Multiplexer = { open: async () => "@0", alive: async () => false, tail: async () => "", send: async () => {}, close: async () => {}, focus: async () => {} };
+const createOrchestratorSlot = (pi: ExtensionAPI) => tools.createOrchestratorSlot(pi, noMux);
+const registerExtension = (pi: ExtensionAPI) => index.default(pi, noMux);
 
 const ORCHESTRATOR_TOOLS = [
 	"run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish",

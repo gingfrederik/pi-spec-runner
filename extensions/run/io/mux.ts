@@ -67,7 +67,7 @@ export function multiplexer(run: Runner = defaultRun): Multiplexer {
 		let handle: string | undefined;
 		if (mux === "tmux") {
 			const target = tmuxTarget(session);
-			const print = ["-d", "-P", "-F", "#{window_id}"];
+			const print = ["-d", "-P", "-F", "#{window_id}", "-n", step];
 			const what = ["-c", cwd, command.map(shellQuote).join(" ")]; // tmux gives its last argument to a shell
 			const exists = (await call("tmux", "has-session", "-t", target)).code === 0;
 			handle = (exists
