@@ -168,6 +168,43 @@ test("after a skip into a long line: the mark …, whole characters, and pieces 
 	assert.deepEqual(lines.map((l) => [...l].length), [4096, 4096, 4096, 4096, 1]);
 });
 
+test("after a skip, a long line that has its end of line is there with its end", (t) => {
+	const s = setUp(t);
+	fs.writeFileSync(s.out, `${"x".repeat(1_500_000)}end\n`);
+	s.begin()("exit 0", true);
+	const [skip, ...lines] = s.own("p1 unit").slice(1, -1);
+	assert.equal(skip, skipLine(fs.statSync(s.out).size - READ));
+	assert.equal(lines.join(""), `…${"x".repeat(READ - 4)}end`); // the last 64 KiB, without their end of line
+	assert.deepEqual(lines.map((l) => l.length), Array(16).fill(4096));
+	assert.match(s.own("p1 unit").at(-1)!, /^=== green, \d+ s$/);
+});
+
+test("a \\r at the end of a look: dropped before the line's end, kept in the middle of a line", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	fs.writeFileSync(s.out, `${"x".repeat(4096)}\r`);
+	const end = s.begin();
+	t.mock.timers.tick(10);
+	fs.appendFileSync(s.out, "\nnext\n50%\r");
+	t.mock.timers.tick(10);
+	fs.appendFileSync(s.out, "60%\n");
+	end("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["x".repeat(4096), "next", "50%\r60%"]);
+});
+
+test("after a skip, a begun line of 4096 characters and its mark … are two lines", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	fs.writeFileSync(s.out, "b".repeat(4096));
+	const end = s.begin();
+	t.mock.timers.tick(10); // has read the line that has no end yet
+	fs.appendFileSync(s.out, text(numbered(20_972, 100)));
+	end("exit 0", true);
+	const [begun, mark, skip] = s.own("p1 unit").slice(1);
+	assert.deepEqual([begun, mark], ["b".repeat(4096), "…"]);
+	assert.match(skip, /^=== \d+ bytes of output are not here: /);
+});
+
 test("a command's text and the host's own lines are one line each", (t) => {
 	const s = setUp(t);
 	s.activity.say("p1 checks", "red: unit (exit 1)\nand more");

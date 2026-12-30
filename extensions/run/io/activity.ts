@@ -70,11 +70,12 @@ export class Activity {
 					const readAt = (from: number) => buffer.subarray(0, fs.readSync(fd, buffer, 0, Math.min(READ, size - from), from));
 					if (size - offset > BEHIND) {
 						const bytes = readAt(size - READ);
-						// On at a line's beginning. In a line longer than READ there is none: then at a character's.
-						const newline = bytes.indexOf("\n");
+						// On at a line's beginning. A line longer than READ has none, or only its end: then at a character's.
+						let newline = bytes.indexOf("\n");
+						if (newline === bytes.length - 1) newline = -1; // nothing follows it: the long line's end is all there is
 						let start = newline + 1;
 						if (newline < 0) while (start < 3 && (bytes[start] & 0xc0) === 0x80) start++; // 0x80-0xBF continue one
-						if (rest) lines.push(`${rest.replace(/\r$/, "")}…`);
+						if (rest) lines.push(...pieces(`${rest.replace(/\r$/, "")}…`));
 						lines.push(`=== ${size - READ + start - offset} bytes of output are not here: the command's own log has them`);
 						[offset, rest, decoder] = [size - READ + bytes.length, newline < 0 ? "…" : "", new StringDecoder("utf8")];
 						lines.push(...split(decoder.write(bytes.subarray(start))));
