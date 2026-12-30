@@ -91,6 +91,83 @@ test("a character whose bytes come in two reads is one character in the log", as
 	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["é"]);
 });
 
+const [READ, BEHIND] = [64 * 1024, 1024 * 1024]; // as io/activity.ts has them
+const skipLine = (n: number) => `=== ${n} bytes of output are not here: the command's own log has them`;
+/** `count` lines, each its number in `bytes` bytes, the end of line included. */
+const numbered = (count: number, bytes: number) => Array.from({ length: count }, (_, i) => String(i).padStart(bytes - 1, "0"));
+const text = (lines: string[]) => `${lines.join("\n")}\n`;
+
+test("a look copies 64 KiB at most: the host never waits for a command's output", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] }); // one tick is one look
+	const s = setUp(t);
+	const all = numbered(4 * 1024, 64); // four looks
+	fs.writeFileSync(s.out, text(all));
+	const end = s.begin();
+	for (const looks of [1, 2, 3, 4]) {
+		t.mock.timers.tick(10);
+		assert.deepEqual(s.own("p1 unit").slice(1), all.slice(0, (looks * READ) / 64));
+	}
+	end("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), all);
+});
+
+test("with more than 1 MiB waiting at the end, a line says what is not here and the whole lines of the end follow", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	fs.writeFileSync(s.out, "first\nbegun");
+	const end = s.begin();
+	t.mock.timers.tick(10); // has read the line that has no end yet
+	const all = numbered(20_972, 100); // 2 MiB
+	fs.appendFileSync(s.out, text(all));
+	end("exit 0", true);
+	const kept = all.slice(-655); // the whole lines in the last 64 KiB
+	const n = fs.statSync(s.out).size - "first\nbegun".length - kept.length * 100;
+	assert.equal(n, 2_031_700);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["first", "begun…", skipLine(n), ...kept]);
+	assert.match(s.own("p1 unit").at(-1)!, /^=== green, \d+ s$/);
+});
+
+test("a look that is not the last skips too, and keeps the line that has no end", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	const all = numbered(20_972, 100);
+	fs.writeFileSync(s.out, `${text(all)}open`);
+	const end = s.begin();
+	t.mock.timers.tick(10);
+	const kept = all.slice(-655);
+	const n = fs.statSync(s.out).size - kept.length * 100 - "open".length;
+	assert.deepEqual(s.own("p1 unit").slice(1), [skipLine(n), ...kept]);
+	fs.appendFileSync(s.out, " and closed\n");
+	end("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), [skipLine(n), ...kept, "open and closed"]);
+});
+
+test("1 MiB that waits at the end is all in the log; one byte more is not", (t) => {
+	const s = setUp(t);
+	const all = numbered(8 * 1024, 128);
+	fs.writeFileSync(s.out, text(all));
+	assert.equal(fs.statSync(s.out).size, BEHIND);
+	s.begin()("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), all);
+
+	fs.rmSync(s.file);
+	fs.appendFileSync(s.out, "x");
+	s.begin()("exit 0", true);
+	assert.match(s.own("p1 unit")[1], /^=== \d+ bytes of output are not here: /);
+});
+
+test("after a skip into a long line: the mark …, whole characters, and pieces of 4096", (t) => {
+	const s = setUp(t);
+	// The last 64 KiB begin with the last three bytes of a character.
+	fs.writeFileSync(s.out, `${"😀".repeat(300_000)}x`);
+	s.begin()("exit 0", true);
+	const [skip, ...lines] = s.own("p1 unit").slice(1, -1);
+	const n = fs.statSync(s.out).size - 16_383 * 4 - 1;
+	assert.equal(skip, skipLine(n));
+	assert.equal(lines.join(""), `…${"😀".repeat(16_383)}x`);
+	assert.deepEqual(lines.map((l) => [...l].length), [4096, 4096, 4096, 4096, 1]);
+});
+
 test("a command's text and the host's own lines are one line each", (t) => {
 	const s = setUp(t);
 	s.activity.say("p1 checks", "red: unit (exit 1)\nand more");

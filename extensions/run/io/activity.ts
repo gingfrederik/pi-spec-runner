@@ -8,7 +8,8 @@ import { oneLine } from "../core/markdown.ts";
 /** Where the commands of a work tell what they do. at: "baseline", "p2", "end" or "main". */
 export type Shown = { activity: Activity; at: string };
 
-const READ = 64 * 1024;
+const READ = 64 * 1024; // bytes that one look copies at most
+const BEHIND = 1024 * 1024; // bytes that may wait; with more, a look skips to the last READ
 /** At most 4096 characters: a line that is longer, or never ends, comes in pieces. `u`: no character is cut in half. */
 const PIECES = /.{1,4096}/gsu;
 
@@ -42,9 +43,9 @@ export class Activity {
 		this.write(label, [`=== started ${started}: \`${oneLine(command)}\` in ${worktree}, log ${log}`]);
 
 		let [offset, rest] = [0, ""]; // rest: of a line that has no end yet
-		const decoder = new StringDecoder("utf8"); // keeps the bytes of a character that is not whole yet
-		/** last: nothing comes after it, so also the line without an end goes out. */
-		const copy = (text: string, last = false) => {
+		let decoder = new StringDecoder("utf8"); // keeps the bytes of a character that is not whole yet
+		/** The lines of `rest` and `text` that go out now. What has no end stays in `rest`, unless nothing comes after (`last`). */
+		const split = (text: string, last = false): string[] => {
 			const lines = (rest + text).split("\n");
 			const open = lines.pop()!;
 			const whole = lines.flatMap(pieces);
@@ -52,21 +53,39 @@ export class Activity {
 			rest = cut.pop()! + (open.endsWith("\r") ? "\r" : ""); // its "\n" may be what comes next
 			whole.push(...cut);
 			if (last && rest) whole.push(...pieces(rest));
-			this.write(label, whole);
+			return whole;
 		};
 		/**
-		 * Copies what the command wrote since the last look, one read at a time, so that much output does not fill
-		 * the memory. Only what is there now: a command that writes faster than this reads must not hold the host.
+		 * Copies what the command wrote since the last look, one READ at most: the host never waits for a command's
+		 * output. `last`: the command has ended, so all that waits goes out, and the line without an end. With more
+		 * than BEHIND waiting, the copy goes on near the end of the output, and a line says what is not here.
 		 */
-		const look = () => {
+		const look = (last = false) => {
+			const lines: string[] = []; // not in the log yet
 			try {
 				const fd = fs.openSync(output, "r"); // by its path each time: there is none before the command's shell made it
 				try {
 					const { size } = fs.fstatSync(fd);
 					const buffer = Buffer.alloc(READ);
-					for (let n = 1; n && offset < size; offset += n) {
-						n = fs.readSync(fd, buffer, 0, Math.min(READ, size - offset), offset);
-						copy(decoder.write(buffer.subarray(0, n)));
+					const readAt = (from: number) => buffer.subarray(0, fs.readSync(fd, buffer, 0, Math.min(READ, size - from), from));
+					if (size - offset > BEHIND) {
+						const bytes = readAt(size - READ);
+						// On at a line's beginning. In a line longer than READ there is none: then at a character's.
+						const newline = bytes.indexOf("\n");
+						let start = newline + 1;
+						if (newline < 0) while (start < 3 && (bytes[start] & 0xc0) === 0x80) start++; // 0x80-0xBF continue one
+						if (rest) lines.push(`${rest.replace(/\r$/, "")}…`);
+						lines.push(`=== ${size - READ + start - offset} bytes of output are not here: the command's own log has them`);
+						[offset, rest, decoder] = [size - READ + bytes.length, newline < 0 ? "…" : "", new StringDecoder("utf8")];
+						lines.push(...split(decoder.write(bytes.subarray(start))));
+					} else {
+						while (offset < size) {
+							const bytes = readAt(offset);
+							if (!bytes.length) break;
+							offset += bytes.length;
+							this.write(label, split(decoder.write(bytes))); // each read at once: the memory holds one
+							if (!last) break;
+						}
 					}
 				} finally {
 					fs.closeSync(fd);
@@ -74,17 +93,18 @@ export class Activity {
 			} catch {
 				// no output yet, or none at all
 			}
+			if (last) lines.push(...split(decoder.end(), true));
+			this.write(label, lines);
 		};
 
 		this.live.add(running);
 		this.tell();
-		const timer = setInterval(look, this.poll_ms);
+		const timer = setInterval(() => look(), this.poll_ms);
 		timer.unref();
 		return (ending, ok) => {
 			if (!this.live.delete(running)) return;
 			clearInterval(timer);
-			look();
-			copy(decoder.end(), true);
+			look(true);
 			this.say(label, `${ok ? "green" : ending}, ${lasted(this.now() - running.since)}`);
 			this.tell();
 		};
