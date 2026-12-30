@@ -4,6 +4,7 @@ import path from "node:path";
 import { endGroup, type JobResult, JobTable } from "../../jobs/jobs.ts";
 import { shellQuote } from "../../worktree/rewrite.ts";
 import type { Time } from "../core/state.ts";
+import type { Shown } from "./activity.ts";
 import { readIntact, writeJson } from "./dir.ts";
 import { bootId, isAlive, isThisBoot, type Proc, SAME_TIME_MS, startOf } from "./lease.ts";
 import { type PutBack, putBack } from "./tree.ts";
@@ -32,7 +33,7 @@ const PIECE_MS = 30_000;
  */
 export async function runCommand(
 	command: string,
-	{ cwd, env, log, limit_min, put_back = false, brings, signal, jobs: given }: {
+	{ cwd, env, log, limit_min, put_back = false, brings, signal, shown, jobs: given }: {
 		cwd: string;
 		env: Record<string, string>; // over this process's own
 		log: string;
@@ -40,12 +41,14 @@ export async function runCommand(
 		put_back?: PutBack; // in the worktree `cwd`
 		brings?: string; // the hash of the commit that the command merges
 		signal?: AbortSignal;
+		shown?: Shown & { name: string }; // tells the activity log about the command
 		jobs?: Jobs; // for tests
 	},
 ): Promise<CommandRun> {
 	fs.mkdirSync(path.dirname(log), { recursive: true });
 	// A folder of its own: job ids start at 1 in every table, and other processes run commands with logs next to this one.
 	const folder = fs.mkdtempSync(path.join(path.dirname(log), "running-"));
+	let ended: ((ending: string, ok: boolean) => void) | undefined;
 	try {
 		const running: Running = { pid: process.pid, boot_id: bootId(), started: new Date().toISOString(), worktree: realPath(cwd), put_back, brings };
 		writeJson(path.join(folder, RUNNING), running);
@@ -53,6 +56,7 @@ export async function runCommand(
 		// Its own shell records the group, and only then becomes the command: this host can die right after the start.
 		const recorded = `echo $$ > ${shellQuote(path.join(folder, GROUP))} && exec /bin/bash -c ${shellQuote(command)}`;
 		const job = jobs.start(recorded, cwd, { ...process.env, ...env });
+		ended = shown?.activity.begin({ at: shown.at, name: shown.name, command, worktree: cwd, log }, job.log);
 		// Counts pieces and reads no clock: a piece in which the computer slept all night is one piece.
 		let result: JobResult = { state: "running", tail: "" };
 		for (let left = limit_min * 60_000; left > 0 && result.state === "running" && !signal?.aborted; left -= PIECE_MS) {
@@ -65,6 +69,7 @@ export async function runCommand(
 
 		const ending = timed_out ? `stopped after ${limit_min} minutes` : endingOf(result);
 		const code = result.state === "exited" && !timed_out ? result.code : null;
+		ended?.(ending, code === 0); // reads the output where it still is
 		if (fs.existsSync(job.log)) fs.renameSync(job.log, log);
 		fs.appendFileSync(log, `\n[${ending}]\n`);
 		return {
@@ -74,6 +79,7 @@ export async function runCommand(
 			tail: result.state === "failed" ? "" : result.tail,
 		};
 	} finally {
+		ended?.("stopped with its host", false); // does nothing when the command's end is told
 		try {
 			// Before the folder goes: after a crash it is what tells `endLeftovers`.
 			if (put_back) putBack(cwd, put_back, { logs: path.dirname(log), brings: brings ? [brings] : [] });
