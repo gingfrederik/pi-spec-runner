@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { registerHooks } from "node:module";
+import path from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { orchestratorText, statusText } from "../host/ask.ts";
 import { readIntact, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
+import type { StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
@@ -27,8 +30,19 @@ const tools = await import("../host/tools.ts");
 const index = await import("../index.ts");
 const { modelConfigOf, offerStart, tellLeft } = tools;
 
-/** The hosts of these tests open their log window here, never in the developer's tmux or Rex. */
-const noMux: Multiplexer = { open: async () => "@0", alive: async () => false, tail: async () => "", send: async () => {}, close: async () => {}, focus: async () => {} };
+/**
+ * The hosts of these tests open their log window here, never in the developer's tmux or Rex. As a window's shell does,
+ * `open` writes its record, of a process that has ended: `openLog` waits for the record, also under a test's clock.
+ */
+const ended = spawnSync("true").pid!;
+const noMux: Multiplexer = {
+	open: async (_mux, _session, name, _cwd, launch) => {
+		const record: StepProcess = { pid: ended, boot_id: bootId(), session_id: name, handle: "@0", exit_code: null };
+		writeJson(path.join(path.dirname(launch), "process.json"), record);
+		return "@0";
+	},
+	alive: async () => false, tail: async () => "", send: async () => {}, close: async () => {}, focus: async () => {},
+};
 const createOrchestratorSlot = (pi: ExtensionAPI) => tools.createOrchestratorSlot(pi, noMux);
 const registerExtension = (pi: ExtensionAPI) => index.default(pi, noMux);
 
