@@ -10,6 +10,7 @@ export type Shown = { activity: Activity; at: string };
 
 const READ = 64 * 1024; // bytes that one look copies at most
 const BEHIND = 1024 * 1024; // bytes that may wait; with more, a look skips to the last READ
+const LIMIT = 32 * 1024 * 1024; // bytes of the log; once it has them, it becomes the one older file and a new one begins
 /** At most 4096 characters: a line that is longer, or never ends, comes in pieces. `u`: no character is cut in half. */
 const PIECES = /.{1,4096}/gsu;
 /**
@@ -43,13 +44,21 @@ export class Activity {
 	private readonly now: () => number;
 	private readonly changed: () => void;
 	private readonly poll_ms: number;
+	private readonly limit: number;
 	private readonly live = new Set<LiveCommand>();
+	private size: number | undefined; // of the file: asked at this one's first line, then counted
+	private renewed = 0; // how often this one began the file anew
 
-	constructor(file: string, { now = Date.now, changed = () => {}, poll_ms = 200 }: { now?: () => number; changed?: () => void; poll_ms?: number } = {}) {
+	/** limit: the bytes of the file, and of the one older file that it becomes with them. One write of lines can be over it. */
+	constructor(
+		file: string,
+		{ now = Date.now, changed = () => {}, poll_ms = 200, limit = LIMIT }: { now?: () => number; changed?: () => void; poll_ms?: number; limit?: number } = {},
+	) {
 		this.file = file;
 		this.now = now;
 		this.changed = changed;
 		this.poll_ms = poll_ms;
+		this.limit = limit;
 	}
 
 	/** One line of the host's own: `[label] === text`, the text on one line. */
@@ -64,7 +73,16 @@ export class Activity {
 		const label = plain(`${at} ${name}`);
 		const running: LiveCommand = { at, name, command, since: this.now() };
 		const started = `${new Date(running.since).toISOString().slice(0, 19)}Z`;
-		this.write(label, [`=== started ${started}: \`${command}\` in ${worktree}, log ${log}`]);
+		const what = `${started}: \`${command}\` in ${worktree}, log ${log}`;
+		let renewed = this.renewed; // as it was before the first line: that one can be the last of a file
+		/** Lines of the command. In a file that began anew since its last ones, first what it is: its first line is in the older file. */
+		const put = (lines: string[]) => {
+			if (!lines.length) return;
+			if (renewed !== this.renewed) lines = [`=== under way since ${what}`, ...lines];
+			renewed = this.renewed;
+			this.write(label, lines);
+		};
+		put([`=== started ${what}`]);
 
 		let [offset, rest] = [0, ""]; // rest: of a line that has no end yet
 		let decoder = new StringDecoder("utf8"); // keeps the bytes of a character that is not whole yet
@@ -98,7 +116,7 @@ export class Activity {
 			try {
 				// By its path each time: there is none before the command's shell made it. With nothing new it is not opened.
 				const { size } = fs.statSync(output);
-				if (size <= offset) return this.write(label, last ? split(decoder.end(), true) : []);
+				if (size <= offset) return put(last ? split(decoder.end(), true) : []);
 				const fd = fs.openSync(output, "r");
 				try {
 					const readAt = (from: number) => buffer.subarray(0, fs.readSync(fd, buffer, 0, Math.min(READ, size - from), from));
@@ -119,7 +137,7 @@ export class Activity {
 							const bytes = readAt(offset);
 							if (!bytes.length) break;
 							offset += bytes.length;
-							this.write(label, split(decoder.write(bytes))); // each read at once: the memory holds one
+							put(split(decoder.write(bytes))); // each read at once: the memory holds one
 							if (!last) break;
 						}
 					}
@@ -130,7 +148,7 @@ export class Activity {
 				// no output yet, or none at all
 			}
 			if (last) lines.push(...split(decoder.end(), true));
-			this.write(label, lines);
+			put(lines);
 		};
 
 		this.live.add(running);
@@ -141,7 +159,7 @@ export class Activity {
 			if (!this.live.delete(running)) return;
 			clearInterval(timer);
 			look(true);
-			this.say(label, `${ok ? "green" : ending}, ${lasted(this.now() - running.since)}`);
+			put([`=== ${plain(`${ok ? "green" : ending}, ${lasted(this.now() - running.since)}`)}`]);
 			this.tell();
 		};
 	}
@@ -171,8 +189,26 @@ export class Activity {
 				fs.mkdirSync(path.dirname(this.file), { recursive: true }); // only when it is not there: not for every line
 				fs.appendFileSync(this.file, text);
 			}
+			// Asked at the first lines, which it has by then: the file can have those of a host before. Then counted, and
+			// asked again before it is renewed: the count is too high for a file that someone removed meanwhile.
+			this.size = this.size === undefined ? fs.statSync(this.file).size : this.size + Buffer.byteLength(text);
+			if (this.size >= this.limit && (this.size = fs.statSync(this.file).size) >= this.limit) this.renew();
 		} catch {
 			// a log that cannot be written stops nothing
 		}
+	}
+
+	/**
+	 * The log becomes the one older file, in place of the one before, and a new one begins: the two have a bounded
+	 * size, whatever the commands write. Who follows the log by its name, as the tab does with `tail -F`, reads on in the new one.
+	 */
+	private renew(): void {
+		const older = `${this.file}.1`;
+		fs.renameSync(this.file, older);
+		this.renewed++;
+		const first = `[log] === the lines before this one are in ${older}\n`;
+		this.size = undefined; // should the line not get there
+		fs.appendFileSync(this.file, first);
+		this.size = Buffer.byteLength(first);
 	}
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { setTimeout as pause } from "node:timers/promises";
 import { test } from "node:test";
 import { lasted } from "../core/activity.ts";
@@ -9,11 +10,11 @@ import { runCommand } from "../io/command.ts";
 import { runDir } from "../io/dir.ts";
 import { makeTmp, type T, until } from "./repo.ts";
 
-function setUp(t: T) {
+function setUp(t: T, { limit }: { limit?: number } = {}) {
 	const tmp = makeTmp(t);
 	const file = runDir(tmp).activity;
 	const changes = { n: 0 };
-	const activity = new Activity(file, { poll_ms: 10, changed: () => changes.n++ });
+	const activity = new Activity(file, { poll_ms: 10, changed: () => changes.n++, limit });
 	const lines = () => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1) : []);
 	const run = (name: string, command: string, x: { at?: string; limit_min?: number; signal?: AbortSignal; cwd?: string } = {}) =>
 		runCommand(command, {
@@ -341,6 +342,108 @@ test("after a skip, a begun line of 4096 characters and its mark … are two lin
 	const [begun, mark, skip] = s.own("p1 unit").slice(1);
 	assert.deepEqual([begun, mark], ["b".repeat(4096), "…"]);
 	assert.match(skip, /^=== \d+ bytes of output are not here: /);
+});
+
+const readLines = (file: string) => fs.readFileSync(file, "utf8").split("\n").slice(0, -1);
+const anew = (file: string) => `[log] === the lines before this one are in ${file}.1`;
+
+test("a log that has passed its size becomes the one older file, and a new one begins with a line that names it", (t) => {
+	const s = setUp(t, { limit: 1024 });
+	const older = `${s.file}.1`;
+	const line = (i: number) => `[a] === ${String(i).padStart(91, "0")}`; // 100 bytes with its end
+	const say = (from: number, to: number) => {
+		for (let i = from; i <= to; i++) s.activity.say("a", String(i).padStart(91, "0"));
+	};
+	say(1, 10);
+	assert.deepEqual([fs.statSync(s.file).size, fs.existsSync(older)], [1000, false]);
+	say(11, 11); // past 1024 bytes
+	assert.deepEqual(readLines(older), Array.from({ length: 11 }, (_, i) => line(i + 1)));
+	assert.deepEqual(s.lines(), [anew(s.file)]);
+	say(12, 12);
+	assert.deepEqual(s.lines(), [anew(s.file), line(12)]);
+
+	// The second time, the older file is replaced: there is one, and the two hold a bounded number of bytes.
+	say(13, 40);
+	const [before, now] = [readLines(older), s.lines()];
+	assert.deepEqual([before[0], now[0]], [anew(s.file), anew(s.file)]);
+	const kept = before.length + now.length - 2; // the last lines, in their order: none is missing between the two files
+	assert.deepEqual([...before.slice(1), ...now.slice(1)], Array.from({ length: kept }, (_, i) => line(41 - kept + i)));
+	assert.ok(fs.statSync(older).size < 1024 + 100 && fs.statSync(s.file).size < 1024 + 100);
+	assert.deepEqual(fs.readdirSync(path.dirname(s.file)).filter((name) => name.startsWith("activity")), ["activity.log", "activity.log.1"]);
+});
+
+test("a log that is there when its host starts counts with what it has", (t) => {
+	const s = setUp(t, { limit: 1024 });
+	fs.mkdirSync(path.dirname(s.file), { recursive: true });
+	fs.writeFileSync(s.file, `${"x".repeat(999)}\n`); // of the host before
+	s.activity.say("a", "one");
+	assert.equal(fs.existsSync(`${s.file}.1`), false);
+	s.activity.say("a", "two"); // 1024 bytes
+	assert.deepEqual([readLines(`${s.file}.1`).slice(1), s.lines()], [["[a] === one", "[a] === two"], [anew(s.file)]]);
+});
+
+test("in a log that began anew, a command that is under way says what it is before its next line, once", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t, { limit: 2048 });
+	fs.writeFileSync(s.out, "one\n");
+	const end = s.begin();
+	t.mock.timers.tick(10);
+	const started = s.own("p1 unit")[0];
+	assert.match(started, /^=== started \S+: `x` in /);
+	s.activity.say("p1 checks", "y".repeat(2048)); // the log begins anew
+	assert.deepEqual(s.lines(), [anew(s.file)]);
+	t.mock.timers.tick(10); // it wrote nothing: no line
+	assert.deepEqual(s.lines(), [anew(s.file)]);
+	fs.appendFileSync(s.out, "two\n");
+	t.mock.timers.tick(10);
+	fs.appendFileSync(s.out, "three\n");
+	t.mock.timers.tick(10);
+	const again = started.replace("=== started ", "=== under way since ");
+	assert.deepEqual(s.lines(), [anew(s.file), `[p1 unit] ${again}`, "[p1 unit] two", "[p1 unit] three"]);
+
+	s.activity.say("p1 checks", "y".repeat(2048));
+	end("exit 0", true); // its end, too, is not alone in the file
+	assert.deepEqual(s.lines().map((l) => l.replace(/\d+ s$/, "0 s")), [anew(s.file), `[p1 unit] ${again}`, "[p1 unit] === green, 0 s"]);
+});
+
+test("a command whose first line was the last of a file says what it is in the next one", (t) => {
+	const s = setUp(t, { limit: 1024 });
+	s.activity.say("a", "y".repeat(1000));
+	fs.writeFileSync(s.out, "one\n");
+	s.begin()("exit 0", true); // its first line passes the size
+	assert.match(readLines(`${s.file}.1`).at(-1)!, /^\[p1 unit\] === started /);
+	assert.equal(s.lines().length, 4);
+	assert.match(s.lines()[1], /^\[p1 unit\] === under way since \S+: `x` in .*, log l$/);
+	assert.deepEqual(s.lines().slice(2).map((l) => l.replace(/\d+ s$/, "0 s")), ["[p1 unit] one", "[p1 unit] === green, 0 s"]);
+});
+
+test("the tab's command, `tail -n 200 -F`, reads on in the log that began anew, and loses no line of the older one", async (t) => {
+	const s = setUp(t, { limit: 2048 });
+	fs.mkdirSync(path.dirname(s.file), { recursive: true });
+	fs.writeFileSync(s.file, ""); // as the tab's launch file does
+	const tail = spawn("tail", ["-n", "200", "-F", s.file], { stdio: ["ignore", "pipe", "ignore"] });
+	t.after(() => void tail.kill());
+	let seen = "";
+	tail.stdout.on("data", (chunk) => (seen += chunk));
+	const all: string[] = []; // every line that was written, those that began a file too
+	let renewed = 0;
+	const say = (text: string) => {
+		s.activity.say("a", text);
+		all.push(`[a] === ${text}`);
+		if (fs.statSync(s.file).size !== anew(s.file).length + 1) return;
+		all.push(anew(s.file));
+		renewed++;
+	};
+	say("the tab is open");
+	await until(() => seen !== "", "the tab's first line"); // before it, `tail` reads the file as it finds it: its last 200 lines
+	for (let round = 0; round < 2; round++) { // the second time, the older file is replaced
+		for (let i = 0; renewed <= round && i < 100; i++) say(`${round}-${i} ${"z".repeat(60)}`); // until the log begins anew: some 28 lines
+		say(`${round} goes on`);
+		// The log begins anew once in some seconds at most (32 MiB at the rate of the looks): here, when the tab has caught up.
+		await until(() => seen.endsWith(`${all.at(-1)}\n`), `the lines of round ${round} in the tab`);
+	}
+	assert.equal(renewed, 2);
+	assert.deepEqual(seen.split("\n").slice(0, -1), all);
 });
 
 test("a command's text and the host's own lines are one line each", (t) => {
