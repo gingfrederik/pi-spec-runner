@@ -34,6 +34,7 @@ import type { QuestionFile } from "../step/wait.ts";
 import { askText, mergeLine } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
 import { sessionLine } from "./start.ts";
+import type { RunPhase } from "./status.ts";
 import { awakeElapsed, careOf, type Sleep } from "./watch.ts";
 
 /** The orchestrator's model, as the host sees it. */
@@ -50,6 +51,7 @@ export type HostOptions = {
 	model_config?: () => { model: string; thinking: string };
 	show(text: string): void; // to the owner, in the orchestrator's tab
 	widget?: (lines: string[]) => void; // what is under way, for the orchestrator's session; [] for nothing
+	phase?: (phase: RunPhase) => void; // what the run is for this host, for the session's program status
 	draft?: () => string; // what the owner is typing there
 	skills?: () => string[]; // the names of the skills this Pi has
 	stuck?: () => void; // an aborted turn does not end, and only a new process helps
@@ -139,6 +141,7 @@ export class RunHost {
 	/** Looks at every tick, and when a step writes something, until the run ends. */
 	private drive(): void {
 		this.rest(); // the end of the run may not have done it yet
+		if (!this.state.ended) this.tell("under_way");
 		const started = this.now();
 		this.sleeps = [{ from: 0, to: started }];
 		this.ticked = this.ran_at = this.quiet_from = started;
@@ -155,9 +158,19 @@ export class RunHost {
 	/** At once: nothing is recorded or begun any more. Resolves when its commands have ended. */
 	async stop(): Promise<void> {
 		this.end.abort();
+		this.tell("left");
 		this.showWidget();
 		this.rest();
 		await Promise.all([...this.under_way.values(), this.log]);
+	}
+
+	/** Only shows, as the widget does: what it throws stops nothing. */
+	private tell(phase: RunPhase): void {
+		try {
+			this.options.phase?.(phase);
+		} catch {
+			// the session's status stays as Pi reports it
+		}
 	}
 
 	/** Looks soon; many calls are one look. */
@@ -321,7 +334,10 @@ export class RunHost {
 				// a line that cannot be made is missing from the log, and the event is saved: what only shows the run stops none of it
 			}
 			if (changed) this.showWidget();
-			if (next.ended && !before.ended) this.tendLog();
+			if (next.ended && !before.ended) {
+				this.tendLog();
+				this.tell("ended");
+			}
 			if (changed) this.options.recorded?.(event);
 		}
 		return !this.dead;

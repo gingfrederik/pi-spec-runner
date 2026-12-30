@@ -9,6 +9,7 @@ import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { Check, RunState, Setup, StepReport } from "../core/state.ts";
 import { type HostOptions, RunHost } from "../host/host.ts";
 import { sessionLine } from "../host/start.ts";
+import type { RunPhase } from "../host/status.ts";
 import { loadState, readJson, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
@@ -1089,6 +1090,40 @@ test("a log window that a stopped host cannot close stays, and the activity log 
 	assert.deepEqual([s.sim.log !== null, s.told, s.shown, s.host.state.warnings], [true, [], [], []]); // a stopped host shows and records nothing
 	const lines = fs.readFileSync(s.dir.activity, "utf8").split("\n");
 	assert.ok(lines.includes("[log] === the tab `log` opened while its host stopped, and it could not be closed: no server"), lines.join("\n"));
+});
+
+test("the host tells the run's phase: under way from its start, ended with the report, left when it stops", async (t) => {
+	const phases: RunPhase[] = [];
+	const s = setUp(t, { opening: { text: "Look at a.txt." } }, { phase: (phase) => phases.push(phase) });
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the end");
+	assert.deepEqual(phases, ["under_way", "ended"]);
+	assert.equal(s.shown.length, 1); // the report is there when `ended` is told
+	await s.host.stop();
+	assert.deepEqual(phases, ["under_way", "ended", "left"]);
+
+	const later: RunPhase[] = [];
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, tick_ms: TICK,
+		show() {}, phase: (phase) => later.push(phase),
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await ticks(10);
+	assert.deepEqual(later, []); // a host on a run that has ended
+	next.ownerSpoke();
+	assert.deepEqual(next.order({ do: "feedback", scope: "Make it blue.", paths: ["."] }), []);
+	assert.deepEqual(later, ["under_way"]);
+});
+
+test("a phase that cannot be told stops nothing", async (t) => {
+	let asked = 0;
+	const s = setUp(t, { opening: { text: "Look at a.txt." } }, { phase: () => { asked++; throw new Error("no terminal"); } });
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the end");
+	assert.deepEqual(s.shown, [fs.readFileSync(s.dir.report, "utf8")]);
+	await s.host.stop();
+	assert.equal(asked, 3);
 });
 
 test("the log window stays when the run has ended; a host that starts on the ended run does not open it again, and an order that makes the run go on does", async (t) => {
