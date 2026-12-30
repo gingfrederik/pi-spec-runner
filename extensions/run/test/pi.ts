@@ -170,6 +170,7 @@ export type Look = Heard & { run: RunState; events: RunEvent[]; owner: Owner | n
 export type Orchestrator = {
 	dir: RunDir;
 	mux: Multiplexer;
+	tmux: string[]; // the arguments of the test's own tmux server
 	readonly handle: string;
 	session_id: string;
 	look(): Look;
@@ -262,6 +263,7 @@ export async function runOrchestrator(
 	return {
 		dir,
 		mux,
+		tmux: own,
 		get handle() {
 			return handle;
 		},
