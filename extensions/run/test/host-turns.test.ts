@@ -7,6 +7,7 @@ import { newPlan } from "../core/plans.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { RunState, Setup } from "../core/state.ts";
 import { type HostOptions, type Model, RunHost } from "../host/host.ts";
+import { sessionLine } from "../host/start.ts";
 import { loadState, writeJson } from "../io/dir.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { draft as planDraft, stopAt } from "./host.ts";
@@ -58,9 +59,10 @@ function setUp<M extends Model = NotingModel>(
 	const s = simRun(t, x);
 	const sim = new Sim(t, s.dir);
 	const clock = { ahead: 0, looks: 0 };
-	const [shown, recorded]: [string[], RunEvent[]] = [[], []];
+	const [shown, told, recorded]: [string[], string[], RunEvent[]] = [[], [], []]; // told: the line about the log window
 	const host = new RunHost({
-		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model, show: (text) => shown.push(text), tick_ms: TICK,
+		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model, tick_ms: TICK,
+		show: (text) => void (text === sessionLine(s.run, s.dir) ? told : shown).push(text),
 		now: () => Date.now() + clock.ahead, draft: () => (clock.looks++, draft()), recorded: (event) => recorded.push(event), ...options,
 	});
 	const look = async () => {
@@ -70,7 +72,7 @@ function setUp<M extends Model = NotingModel>(
 	if (model instanceof NotingModel) model.host = host;
 	atEnd(t, () => host.stop());
 	return {
-		...s, sim, clock, shown, recorded, host, model, look,
+		...s, sim, clock, shown, told, recorded, host, model, look,
 		/** The host sees each minute, or it would take them for a sleep. */
 		async minutes(n: number) {
 			for (let i = 0; i < n; i++) {

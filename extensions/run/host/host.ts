@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { branchExists, runGit } from "../../worktree/git.ts";
+import { widgetLines, workLine } from "../core/activity.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
@@ -16,13 +17,14 @@ import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts
 import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, SetupPatch, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { choicesText, mergedAs, reportText } from "../core/report.ts";
 import { deliveryTarget, type Choice, type RunState, type Step, type StepReport } from "../core/state.ts";
+import { Activity } from "../io/activity.ts";
 import { endLeftovers } from "../io/command.ts";
 import {
 	lastWrite, loadState, NotJson, readIntact, readJson, type RunDir, runDir, saveEvent, writeAtomic, writeJson,
 } from "../io/dir.ts";
 import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
-import { closeStep, laneEnv, launchStep, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { closeStep, laneEnv, launchStep, LOG_WINDOW, openLog, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -31,6 +33,7 @@ import type { StepState } from "../step/session.ts";
 import type { QuestionFile } from "../step/wait.ts";
 import { askText, mergeLine } from "./ask.ts";
 import { findingsFile, findingsText, stepLaunch } from "./prompts.ts";
+import { sessionLine } from "./start.ts";
 import { awakeElapsed, careOf, type Sleep } from "./watch.ts";
 
 /** The orchestrator's model, as the host sees it. */
@@ -46,6 +49,7 @@ export type HostOptions = {
 	model: Model;
 	model_config?: () => { model: string; thinking: string };
 	show(text: string): void; // to the owner, in the orchestrator's tab
+	widget?: (lines: string[]) => void; // what is under way, for the orchestrator's session; [] for nothing
 	draft?: () => string; // what the owner is typing there
 	skills?: () => string[]; // the names of the skills this Pi has
 	stuck?: () => void; // an aborted turn does not end, and only a new process helps
@@ -82,6 +86,9 @@ export class RunHost {
 	private readonly now: () => number;
 	private readonly tick_ms: number;
 	private readonly end = new AbortController();
+	private readonly activity: Activity;
+	private log: Promise<void> = Promise.resolve(); // the last of `tendLog`
+	private widget = ""; // the lines that were set last, as one text
 
 	private unsaved: Unsent[] = [];
 	private readonly under_way = new Map<string, Promise<void>>(); // by workKey
@@ -113,6 +120,7 @@ export class RunHost {
 		if (!state) throw new Error(`there is no run in ${this.dir.root}`);
 		this.state = state;
 		this.now = options.now ?? Date.now;
+		this.activity = new Activity(this.dir.activity, { now: this.now, changed: () => this.showWidget() });
 		this.tick_ms = options.tick_ms ?? 30_000;
 		this.inherited = new Set(state.doing.map(({ work }) => workKey(work)));
 		const started = this.now();
@@ -141,13 +149,15 @@ export class RunHost {
 		this.watch(this.dir.steps, /report\.json$/);
 		this.watch(this.dir.questions, /\.json$/);
 		this.wake();
+		this.tendLog();
 	}
 
 	/** At once: nothing is recorded or begun any more. Resolves when its commands have ended. */
 	async stop(): Promise<void> {
 		this.end.abort();
+		this.showWidget();
 		this.rest();
-		await Promise.all(this.under_way.values());
+		await Promise.all([...this.under_way.values(), this.log]);
 	}
 
 	/** Looks soon; many calls are one look. */
@@ -206,6 +216,7 @@ export class RunHost {
 			this.trouble(e); // the next tick tries again
 		} finally {
 			this.looking = false;
+			this.showWidget(); // each tick: the minutes go on
 			if (this.again) this.wake(); // it came while a pass failed
 		}
 	}
@@ -289,8 +300,9 @@ export class RunHost {
 		while (!this.dead && this.unsaved.length) {
 			// Its time is that of its saving: a step that waited for room on the disk opens now.
 			const event = { at: new Date(this.now()).toISOString(), ...this.unsaved[0] } as RunEvent;
-			const next = apply(this.state, event);
-			const changed = next !== this.state; // it can have come twice, or too late
+			const before = this.state;
+			const next = apply(before, event);
+			const changed = next !== before; // it can have come twice, or too late
 			if (changed) {
 				try {
 					saveEvent(this.dir, event, next);
@@ -302,6 +314,14 @@ export class RunHost {
 			}
 			this.state = next;
 			this.unsaved.shift();
+			try {
+				const line = workLine(before, event, next);
+				if (line) this.activity.say(line.label, line.text);
+			} catch {
+				// a line that cannot be made is missing from the log, and the event is saved: what only shows the run stops none of it
+			}
+			if (changed) this.showWidget();
+			if (next.ended && !before.ended) this.tendLog();
 			if (changed) this.options.recorded?.(event);
 		}
 		return !this.dead;
@@ -320,6 +340,49 @@ export class RunHost {
 		if (this.dead || this.state.warnings.includes(text)) return;
 		this.send({ type: "warned", text });
 		this.options.show(text);
+	}
+
+	/** The window `log`: opened while the run has work to do, left alone at its end, closed once it is merged. One call at a time. Never rejects. */
+	private tendLog(): void {
+		const { mux } = this.options;
+		const tend = async () => {
+			if (this.state.ended) {
+				// Also by a host that was stopped meanwhile: nobody else closes it.
+				if (mergedAs(this.state) !== null) await closeStep(this.dir.log, mux);
+				return;
+			}
+			if (this.dead) return;
+			let handle: string | null;
+			try {
+				handle = await openLog(this.state, this.dir, { mux, signal: this.end.signal });
+			} catch (e) {
+				return this.warn(`The tab \`log\` of the run's session could not be opened: ${(e as Error).message}. The log itself: \`${this.dir.activity}\``);
+			}
+			if (handle === null) return;
+			if (!this.dead) return this.options.show(sessionLine(this.state, this.dir));
+			// Stopped while it opened: nobody was told of the window, and its record may not have come. It is closed, and
+			// the next host opens it and tells. By its handle: the record can be that of the next host's window by now.
+			try {
+				await mux.close(handle);
+			} catch (e) {
+				// A stopped host shows and records nothing. The log has its last lines too.
+				this.activity.say(LOG_WINDOW, `the tab \`log\` opened while its host stopped, and it could not be closed: ${(e as Error).message}`);
+			}
+		};
+		this.log = this.log.then(tend).catch(() => {}); // a window that stays open, or a line that is not shown, stops nothing
+	}
+
+	/** Sets the widget when its lines have changed. Nothing for a host that is stopped. Never throws. */
+	private showWidget(): void {
+		try {
+			const lines = this.dead ? [] : widgetLines(this.state, this.activity.running(), this.now());
+			const text = lines.join("\n");
+			if (text === this.widget) return;
+			this.widget = text;
+			this.options.widget?.(lines);
+		} catch {
+			// what only shows the works stops none
+		}
 	}
 
 	// The model's turns
@@ -501,7 +564,8 @@ export class RunHost {
 
 	private workOn(work: RepoWork): Promise<Unsent> {
 		const { skills } = this.options;
-		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn: (text) => this.warn(text) });
+		const warn = (text: string) => this.warn(text);
+		return doWork(work, { run: this.state, dir: this.dir, skills, signal: this.end.signal, warn, activity: this.activity });
 	}
 
 	/**
@@ -609,13 +673,13 @@ export class RunHost {
 		const files = this.dir.step(name);
 		const recorded = fs.statSync(files.process, { throwIfNoEntry: false })?.mtimeMs ?? null;
 		// The setup changed after this step was decided: there is no prompt for it, and the checks run again in its place.
-		// `apply` counts no failed launch for it.
-		const command_now = work.check !== undefined && allCommands(this.state.setup!).some((c) => c.name === work.check);
+		// `apply` counts no failed launch for it. Asked again after the window is closed: the setup can change meanwhile.
+		const command_now = () => work.check !== undefined && allCommands(this.state.setup!).some((c) => c.name === work.check);
 		// The window of an earlier opening, or one that nobody needs any more.
-		if (command_now || (recorded !== null && recorded < Date.parse(opened))) await closeStep(files, mux);
+		if (command_now() || (recorded !== null && recorded < Date.parse(opened))) await closeStep(files, mux);
 		signal.throwIfAborted();
 		if (fs.existsSync(files.report)) return this.takeReport(work); // its last act
-		if (command_now) return { type: "launch_failed", step: name, reason: `the check ${work.check} is a command now` };
+		if (command_now()) return { type: "launch_failed", step: name, reason: `the check ${work.check} is a command now` };
 
 		try {
 			const launch = this.launchOf(work);

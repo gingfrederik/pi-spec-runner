@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { type FillReport, fillWorktree, isLockFileName, NO_PARENT } from "../../worktree/fill.ts";
 import { branchExists } from "../../worktree/git.ts";
+import { placeName } from "../core/activity.ts";
 import { openDelivery } from "../core/after.ts";
 import { allCommands, askedAt, isPrompt } from "../core/checks.ts";
 import { planOf } from "../core/plans.ts";
 import type { At, Launch, RunEvent, Work } from "../core/protocol.ts";
 import { type CommandCheck, deliveryTarget, type PromptCheck, type RunState, type Setup } from "../core/state.ts";
+import type { Activity, Shown } from "./activity.ts";
 import { type Place, runBaseline, runChecks, touched } from "./checks.ts";
 import { endLeftovers, runCommand } from "./command.ts";
 import { type RunDir, writeAtomic } from "./dir.ts";
@@ -29,6 +31,7 @@ export type WorkContext = {
 	skills?: () => string[]; // the names of the skills this Pi has; left out: nothing is known about them
 	signal?: AbortSignal;
 	warn: (text: string) => void;
+	activity?: Activity; // left out: the commands are in their own logs only
 };
 
 const INSTALL_LIMIT_MIN = 60;
@@ -72,7 +75,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 	const setup = setupOf(run);
 	switch (work.do) {
 		case "baseline": {
-			const place = placeOf(at, run.integration_worktree, 0);
+			const place = placeOf(at, run.integration_worktree, 0, work);
 			const problem = (await prepare(place, at)) ?? missingSkill(setup, at.skills?.());
 			if (problem) return { type: "baseline_failed", reason: problem };
 			return { type: "baseline_done", results: await runBaseline(allCommands(setup), place) };
@@ -80,7 +83,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		case "start_plan": {
 			const opened = openPlan(run, planOf(run, work.plan));
 			if ("leftover" in opened) return { type: "start_failed", plan: work.plan, reason: opened.leftover, leftover: true };
-			const problem = await prepare(placeOf(at, opened.worktree, work.lane), at);
+			const problem = await prepare(placeOf(at, opened.worktree, work.lane, work), at);
 			if (problem) return failed(work, problem, at);
 			return { type: "plan_started", plan: work.plan, ...opened };
 		}
@@ -97,7 +100,7 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			}
 			const commit = start ? undefined : git(worktree, "rev-parse", "HEAD"); // before the checks: whatever comes meanwhile is not checked
 			// Before the first step the diff is empty, so checks with paths stay out.
-			const results = await runChecks(commands, base, placeOf(at, worktree, lane));
+			const results = await runChecks(commands, base, placeOf(at, worktree, lane, work));
 			const due = touched(prompts, worktree, base).map(({ name }) => name);
 			const applies = [...results.map((r) => r.check), ...due];
 			const left_out = [...commands, ...prompts].filter((c) => !applies.includes(c.name)).map(({ name, paths }) => ({ check: name, paths }));
@@ -105,13 +108,13 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 		}
 		case "merge": {
 			const plan = planOf(run, work.plan);
-			const merged = await mergePlan(run, plan, at);
+			const merged = await mergePlan(run, plan, { ...at, shown: shownOf(at, work) });
 			if ("reason" in merged) return merged.stale ? { type: "merge_failed", plan: plan.n, ...merged } : failed(work, merged.reason, at);
 			// The plan is merged: nothing below can change that.
 			const stayed = removePlan(run, plan);
 			if (merged.changed.some(changesInstall)) {
 				// Later worktrees are cloned from this one.
-				const problem = await install(placeOf(at, run.integration_worktree, 0), at).catch((e: Error) => {
+				const problem = await install(placeOf(at, run.integration_worktree, 0, work), at).catch((e: Error) => {
 					signal?.throwIfAborted();
 					return e.message;
 				});
@@ -120,13 +123,13 @@ async function perform(work: RepoWork, at: WorkContext): Promise<WorkEvent> {
 			return { type: "merged", plan: work.plan, commit: merged.commit, leaked_plan_files: merged.leaked_plan_files, stayed };
 		}
 		case "sync_main": {
-			const synced = await syncMain(run, at);
+			const synced = await syncMain(run, { ...at, shown: shownOf(at, work) });
 			if ("conflict" in synced) return { type: "sync_conflict", reason: synced.conflict };
 			if ("reason" in synced) return failed(work, synced.reason, at);
 			const { integration_worktree: here, base_commit } = run;
 			// Since the start, not since this sync: a session can have merged, or an install failed at an earlier order.
 			if (synced.moved && changedFiles(here, base_commit, "HEAD").some(changesInstall)) {
-				const problem = await install(placeOf(at, here, 0), at);
+				const problem = await install(placeOf(at, here, 0, work), at);
 				if (problem) return failed(work, problem, at);
 			}
 			return { type: "synced", moved: synced.moved };
@@ -214,12 +217,15 @@ async function prepare(place: Place, at: WorkContext): Promise<string | null> {
 }
 
 /** Runs the install command, if there is one. What it changes in a clean worktree is put back; ignored folders stay. */
-async function install({ dir, worktree, env, signal }: Place, { run }: WorkContext): Promise<string | null> {
+async function install({ dir, worktree, env, signal, shown }: Place, { run }: WorkContext): Promise<string | null> {
 	const { install_command } = setupOf(run);
 	if (!install_command) return null;
 	const log = path.join(dir.verify, `install-${shortId()}.log`);
 	const put_back = treeOf(worktree) !== null;
-	const { ok, ending, tail } = await runCommand(install_command, { cwd: worktree, env, log, limit_min: INSTALL_LIMIT_MIN, put_back, signal });
+	const { ok, ending, tail } = await runCommand(install_command, {
+		cwd: worktree, env, log, limit_min: INSTALL_LIMIT_MIN, put_back, signal,
+		shown: shown && { ...shown, name: "install" },
+	});
 	return ok ? null : `the install command failed (${ending}): ${install_command}\n${tail}\nlog: ${log}`;
 }
 
@@ -228,8 +234,14 @@ function changesInstall(file: string): boolean {
 	return isLockFileName(path.posix.basename(file)) || path.posix.dirname(file).split("/").includes("patches");
 }
 
-function placeOf({ run, dir, signal }: WorkContext, worktree: string, lane: number): Place {
-	return { dir, worktree, env: laneEnv(run.setup, lane), put_back: true, signal };
+function placeOf(at: WorkContext, worktree: string, lane: number, work: RepoWork): Place {
+	const { run, dir, signal } = at;
+	return { dir, worktree, env: laneEnv(run.setup, lane), put_back: true, signal, shown: shownOf(at, work) };
+}
+
+/** Where the work's commands tell the activity log what they do. */
+function shownOf({ activity }: WorkContext, work: RepoWork): Shown | undefined {
+	return activity && { activity, at: placeName(work) };
 }
 
 function setupOf({ setup }: RunState): Setup {

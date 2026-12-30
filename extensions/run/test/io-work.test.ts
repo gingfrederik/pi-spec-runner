@@ -9,6 +9,7 @@ import { apply } from "../core/apply.ts";
 import { lastRun, verdict } from "../core/checks.ts";
 import { newPlan } from "../core/plans.ts";
 import type { Check, PromptCheck, Setup } from "../core/state.ts";
+import { Activity } from "../io/activity.ts";
 import { runDir } from "../io/dir.ts";
 import { openIntegration, stale } from "../io/git.ts";
 import { doWork, isWarm, type RepoWork, type WorkContext, type WorkEvent } from "../io/work.ts";
@@ -81,6 +82,20 @@ test("a plan goes from the baseline to its merge, and the same content is checke
 	assert.equal(fs.existsSync(path.join(repo, ".worktrees/demo-1-core")), false);
 	assert.deepEqual(oks(await doWork({ do: "baseline" }, at)), [["test", true]]); // the merge has the plan's content
 	assert.equal(list().filter((line) => line.startsWith("test")).length, 2);
+});
+
+test("the activity log has the install, the checks and the merge of a work, each under its place", async (t) => {
+	const s = setUp(t);
+	s.at.activity = new Activity(s.at.dir.activity, { poll_ms: 10 });
+	const labels = () => fs.readFileSync(s.at.dir.activity, "utf8").split("\n").filter((l) => l.includes("] === started ")).map((l) => l.slice(0, l.indexOf("]") + 1));
+	await s.go({ do: "baseline" });
+	assert.deepEqual(labels(), ["[baseline install]", "[baseline test]"]);
+	await s.go({ do: "start_plan", plan: 1, lane: 0 });
+	commit(s.plan().worktree!, { "core.txt": "c\n" });
+	await s.go({ do: "verify", plan: 1, stage: "merge" });
+	await s.go({ do: "merge", plan: 1 });
+	assert.deepEqual(labels().slice(2), ["[p1 install]", "[p1 test]", "[p1 merge]"]);
+	assert.match(fs.readFileSync(s.at.dir.activity, "utf8"), /\n\[p1 merge\] === started \S+: `'git' 'merge' '--no-ff' /);
 });
 
 test("the second lane's variables reach its install command and its checks", async (t) => {

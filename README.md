@@ -83,6 +83,22 @@ final report appear here. Each running step opens as its own quiet tab in a tmux
 the spec (`2026-11-01-my-feature-design.md` gives `my-feature`; a dot in the name is a `_` in tmux),
 or a Rex session of that name when you started from a Rex terminal outside tmux.
 
+The same session has a tab `log`. It follows the run's activity log, `activity.log` in the run directory: a line when
+the baseline, a plan's start, its checks, a merge or a step starts, and one when it ends, with how it ended and how long
+it took; and the output of every command that the run itself runs (the install, each check, each merge) as it comes,
+each line with the plan and the check in front (`[p2 unit]`). The log is plain text: colours and other control sequences
+of the output are left out, and a progress bar that draws itself again is a line each time. Output that comes faster
+than the log can follow is left out of it, with a line that says how many bytes: the command's own log, which the
+command's first line names, has all of it once the command has ended. The file does not grow without end: at 32 MiB it
+becomes `activity.log.1`, in place of an earlier one, and a new `activity.log` begins with a line that says so; the tab
+reads on in the new one. A command that was stopped because this session stopped driving the run has no log of its own,
+and its last line says so; the work is done again when the run goes on. The run opens the tab when this session starts
+to drive it, and tells you so here in one line. The tab stays after the run, so that you can scroll back while you read
+the report; the run closes it when you have had it merged, and the file stays. If you close the tab yourself after the
+run, it comes back only when an order of yours makes the run go on. When the tab cannot be opened, the run says so in a
+warning and goes on. Above the editor of this session a widget shows one line for each work that is under way: the plan,
+the work, the command, and the minutes it has run. What a step runs itself shows in the step's own tab.
+
 The integration branch is the result, in `.worktrees/<slug>`. The run never merges into your base
 branch unless you order it after the report, and it never pushes on its own. A plan that could not be
 finished keeps its branch and worktree.
@@ -114,7 +130,8 @@ call `/skill:spec-runner <other-spec>` to detach the ended run and start another
 
 **The run directory** is `<agent dir>/state/spec-runner/<repo>/<slug>/`, where `<agent dir>` is
 `~/.pi/agent` unless you moved it, and `<repo>` is the checkout's folder name with a short hash. It
-holds `run.json`, the events, the spec, each step's files and `report.md`, and it stays after the run.
+holds `run.json`, the events, the spec, each step's files, `activity.log` and `report.md`, and it stays after the
+run.
 
 ## After the report
 

@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { registerHooks } from "node:module";
+import path from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { orchestratorText, statusText } from "../host/ask.ts";
 import { readIntact, runDir, runRoot, saveState, writeJson } from "../io/dir.ts";
+import type { StepProcess } from "../io/launch.ts";
 import { bootId } from "../io/lease.ts";
+import type { Multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
-import { aRun, commit, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
+import { aRun, commit, makeRepo, makeTmp, SPEC, until, write } from "./repo.ts";
 
 const PEERS = new Set(["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]);
 registerHooks({
@@ -22,8 +26,25 @@ registerHooks({
 	},
 });
 
-const { createOrchestratorSlot, modelConfigOf, offerStart, tellLeft } = await import("../host/tools.ts");
-const { default: registerExtension } = await import("../index.ts");
+const tools = await import("../host/tools.ts");
+const index = await import("../index.ts");
+const { modelConfigOf, offerStart, tellLeft } = tools;
+
+/**
+ * The hosts of these tests open their log window here, never in the developer's tmux or Rex. As a window's shell does,
+ * `open` writes its record, of a process that has ended: `openLog` waits for the record, also under a test's clock.
+ */
+const ended = spawnSync("true").pid!;
+const noMux: Multiplexer = {
+	open: async (_mux, _session, name, _cwd, launch) => {
+		const record: StepProcess = { pid: ended, boot_id: bootId(), session_id: name, handle: "@0", exit_code: null };
+		writeJson(path.join(path.dirname(launch), "process.json"), record);
+		return "@0";
+	},
+	alive: async () => false, tail: async () => "", send: async () => {}, close: async () => {}, focus: async () => {},
+};
+const createOrchestratorSlot = (pi: ExtensionAPI) => tools.createOrchestratorSlot(pi, noMux);
+const registerExtension = (pi: ExtensionAPI) => index.default(pi, noMux);
 
 const ORCHESTRATOR_TOOLS = [
 	"run_setup", "run_plans", "run_answer", "run_compare", "run_stop_check", "run_resolve", "run_finish",
@@ -43,6 +64,7 @@ function fakePi(cwd = "/tmp") {
 	const registerCounts = new Map<string, number>();
 	const entries: { customType: string; data: unknown }[] = [];
 	const notifications: { msg: string; level?: string }[] = [];
+	const widgets: [string, string[] | undefined][] = [];
 	const pi = {
 		on: (event: string, fn: (...args: unknown[]) => unknown) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
@@ -70,6 +92,7 @@ function fakePi(cwd = "/tmp") {
 		ui: {
 			notify: (msg: string, level?: string) => void notifications.push({ msg, level }),
 			getEditorText: () => "",
+			setWidget: (key: string, lines: string[] | undefined) => void widgets.push([key, lines]),
 		},
 		isIdle: () => true,
 		abort() {},
@@ -89,7 +112,7 @@ function fakePi(cwd = "/tmp") {
 		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
 	};
 	return {
-		pi, ctx, handlers, tools, registerCounts, entries, notifications,
+		pi, ctx, handlers, tools, registerCounts, entries, notifications, widgets,
 		emitBeforeAgentStart, emitSettled, emitSessionStart, shutdown,
 	};
 }
@@ -114,6 +137,18 @@ test("slot.attach injects orchestratorText via before_agent_start sections['spec
 	// After the run ends, before_agent_start still injects sections["spec-runner"] for post-report guidance.
 	slot.current.host.state.ended = "2026-01-02T00:00:00Z";
 	assert.equal(f.emitBeforeAgentStart()["spec-runner"], orchestratorText(slot.current.host.state, dir));
+});
+
+test("the host's widget is the session's widget `spec-runner`, and it is cleared when the run is detached", async (t) => {
+	const dir = runDir(makeTmp(t));
+	saveState(dir, aRun(makeTmp(t)));
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+	assert.equal(await slot.attach({ run: dir.root }, f.ctx), true);
+	await until(() => f.widgets.some(([key, lines]) => key === "spec-runner" && lines?.[0]?.startsWith("baseline · ")), "the baseline in the widget");
+	await slot.detach();
+	assert.deepEqual(f.widgets.at(-1), ["spec-runner", undefined]);
 });
 
 test("slot.attach does not set driven[LAST] or wire tools when another process holds the lease, and rejects when throwOnHeld is true", async (t) => {

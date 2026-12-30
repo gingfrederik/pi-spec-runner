@@ -110,6 +110,28 @@ test("the README says how the setup changes during a run, and nothing of an outa
 	for (const words of said) assert.ok(readme.includes(words), words);
 });
 
+test("the README and the skill say where the run's commands can be watched", () => {
+	const readme = read("README.md").replace(/\s+/g, " ");
+	const said = [
+		"a tab `log`",
+		"`activity.log` in the run directory",
+		"each line with the plan and the check in front (`[p2 unit]`)",
+		"colours and other control sequences of the output are left out, and a progress bar that draws itself again is a line each time",
+		"Output that comes faster than the log can follow is left out of it, with a line that says how many bytes",
+		"the command's own log, which the command's first line names, has all of it once the command has ended",
+		"at 32 MiB it becomes `activity.log.1`, in place of an earlier one, and a new `activity.log` begins with a line that says so; the tab reads on in the new one",
+		"A command that was stopped because this session stopped driving the run has no log of its own, and its last line says so",
+		"The tab stays after the run",
+		"the run closes it when you have had it merged",
+		"it comes back only when an order of yours makes the run go on",
+		"says so in a warning and goes on",
+		"a widget shows one line for each work that is under way",
+		"What a step runs itself shows in the step's own tab",
+	];
+	for (const words of said) assert.ok(readme.includes(words), words);
+	assert.ok(read(SKILL).replace(/\s+/g, " ").includes("a tab `log`"));
+});
+
 test("the toy's check fails once, then passes when the word is in `docs/usage.md`", async (t) => {
 	const repo = makeToy(t);
 	const lanes = ["one", "two"].map((name) => path.join(path.dirname(repo), name));

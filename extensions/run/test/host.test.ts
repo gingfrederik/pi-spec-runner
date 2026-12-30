@@ -8,6 +8,7 @@ import { newPlan, stepOf } from "../core/plans.ts";
 import type { Answer, RunEvent } from "../core/protocol.ts";
 import type { Check, RunState, Setup, StepReport } from "../core/state.ts";
 import { type HostOptions, RunHost } from "../host/host.ts";
+import { sessionLine } from "../host/start.ts";
 import { loadState, readJson, writeJson } from "../io/dir.ts";
 import type { StepProcess } from "../io/launch.ts";
 import { bootId, isAlive } from "../io/lease.ts";
@@ -26,16 +27,16 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 	const s = simRun(t, x);
 	const sim = new Sim(t, s.dir);
 	const clock = { ahead: 0, asked: 0 };
-	const [shown, recorded]: [string[], RunEvent[]] = [[], []];
+	const [shown, told, recorded]: [string[], string[], RunEvent[]] = [[], [], []]; // told: the line about the log window
 	const host = new RunHost({
 		root: s.dir.root, agent_dir: s.agent_dir, mux: sim, model: { ask() {}, abort() {}, busy: () => false },
-		show: (text) => shown.push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
+		show: (text) => void (text === sessionLine(s.run, s.dir) ? told : shown).push(text), tick_ms: TICK, now: () => (clock.asked++, Date.now() + clock.ahead),
 		recorded: (event) => recorded.push(event), ...options,
 	});
 	atEnd(t, () => host.stop());
 	const file = (step: string, name: "process" | "state" | "report") => s.dir.step(step)[name];
 	return {
-		...s, sim, clock, shown, recorded, host,
+		...s, sim, clock, shown, told, recorded, host,
 		/** The host sees each minute, or it would take them for a sleep. */
 		async minutes(n: number) {
 			for (let i = 0; i < n; i++) {
@@ -66,6 +67,54 @@ function setUp(t: T, x: Partial<RunState> = {}, options: Partial<HostOptions> = 
 const withChecks = (...commands: string[]): Setup => ({
 	install_command: null, env: {}, lane_env: [{}], pi_flags: [],
 	checks: commands.map((command, i): Check => ({ name: `c${i}`, source: "AGENTS.md", at: ["plan"], command, paths: [], fresh: false, timeout_min: 1 })),
+});
+
+test("the activity log has the commands of the works that the host does", async (t) => {
+	const s = setUp(t, { setup: withChecks("echo checked-here") });
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const log = fs.readFileSync(s.dir.activity, "utf8");
+	assert.match(log, /\n\[p1 c0\] === started \S+: `echo checked-here` in \S+demo-1-a, log \S+\.log\n\[p1 c0\] checked-here\n\[p1 c0\] === green, \d+ s\n/);
+	assert.match(log, /\n\[p1 merge\] === green, \d+ s\n/);
+});
+
+test("the activity log tells each work of the host from its start to its end", async (t) => {
+	const s = setUp(t, { setup: withChecks("true") });
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const log = fs.readFileSync(s.dir.activity, "utf8");
+	for (const line of [/^\[p1 start\] === started$/m, /^\[p1 start\] === done: \S+demo-1-a, \d+ s$/m, /^\[p1 checks\] === green, \d+ s$/m,
+		/^\[p1-plan\] === opened in @1$/m, /^\[p1-plan\] === reported done, \d+ s$/m, /^\[p1 merge\] === merged as [0-9a-f]{40}, \d+ s$/m])
+		assert.match(log, line);
+	// A work's own line comes after the lines of its commands.
+	assert.ok(log.indexOf("[p1 c0] === green") < log.indexOf("[p1 checks] === green"), log);
+});
+
+test("the widget shows the work that is under way with its command, and nothing after the host has stopped", async (t) => {
+	const flag = path.join(makeTmp(t), "go-on");
+	const widgets: string[][] = [];
+	const s = setUp(t, { setup: withChecks(`until [ -e '${flag}' ]; do sleep 0.05; done`) }, { widget: (lines) => widgets.push(lines) });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => widgets.at(-1)?.[0] === `p1 checks · c0: \`until [ -e '${flag}' ]; do sleep 0.05; done\` · 0 min`.replace(/`(.{59}).{2,}`/, "`$1…`"), "the check in the widget");
+	fs.writeFileSync(flag, "");
+	await until(() => widgets.at(-1)?.[0] === "p1-plan · 0 min", "the step in the widget");
+	const before = widgets.length;
+	await ticks(5);
+	assert.equal(widgets.length, before); // the same lines are not set again
+	await s.host.stop();
+	assert.deepEqual(widgets.at(-1), []);
+});
+
+test("a widget that cannot be set is no trouble of the run", async (t) => {
+	const s = setUp(t, {}, {
+		widget: () => {
+			throw new Error("no ui");
+		},
+	});
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	assert.deepEqual(s.shown, []);
 });
 
 test("a plan goes from its worktree to its merge", async (t) => {
@@ -346,6 +395,19 @@ test("a step whose window does not open is failed the second time", async (t) =>
 	await until(() => !!s.problem(), "the problem");
 	const failed = s.recorded.filter((e) => e.type === "launch_failed" && e.step === "p1-plan");
 	assert.deepEqual(failed.map((e) => e.type === "launch_failed" && e.reason), ["no server", "no server"]);
+});
+
+test("an event whose line for the activity log cannot be made is recorded all the same, and is no trouble of the run", async (t) => {
+	const s = setUp(t);
+	const open = s.sim.open.bind(s.sim);
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step !== "log") throw "no server"; // no Error: the event's reason is no text, and its line cannot be made
+		return open(mux, session, step, cwd);
+	};
+	s.host.start();
+	await until(() => !!s.problem(), "the problem");
+	assert.equal(s.recorded.filter((e) => e.type === "launch_failed").length, 2);
+	assert.deepEqual(s.shown.filter((text) => /Cannot read|undefined/.test(text)), []);
 });
 
 test("a planner whose plan file is gone is a problem", async (t) => {
@@ -667,6 +729,26 @@ test("a host that is stopped while a window opens leaves it to the next one", as
 	assert.ok(fs.existsSync(path.join(pause, session_id)));
 });
 
+test("the next host on the run goes on in the same activity log", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step) => (step === "p1-plan" ? "silent" : {});
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	await s.host.stop();
+	const first = fs.readFileSync(s.dir.activity, "utf8");
+	assert.ok(first.endsWith("[p1-plan] === opened in @1\n"), first);
+
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {}, tick_ms: TICK,
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	s.say("p1-plan"); // a report without a plan's path: the line names the problem too
+	await until(() => stepOf(next.state, "p1-plan")!.step.report !== null, "its report");
+	const log = fs.readFileSync(s.dir.activity, "utf8");
+	assert.ok(log.startsWith(first) && /^\[p1-plan\] === reported done, \d+ s — problem P1\n/.test(log.slice(first.length)), log);
+});
+
 test("a host needs a run", (t) => {
 	const s = setUp(t);
 	fs.rmSync(s.dir.state);
@@ -726,6 +808,31 @@ test("a check's session that the host before had opened is closed when the check
 	next.start();
 	await until(() => next.state.plans[0].status === "merged", "the merge");
 	assert.deepEqual([isOpen(s.sim, "p1-check1"), s.openings("p1-check1")], [false, 1]);
+});
+
+test("a check that became a command while its old window was closed gets no session", async (t) => {
+	const look: Check = { name: "look", source: "AGENTS.md", at: ["plan"], paths: [], prompt: "/skill:look" };
+	const s = setUp(t, { setup: { ...withChecks(), checks: [look] } });
+	s.sim.play = (step, time) => {
+		if (step !== "p1-check1" || time !== 1) return {};
+		fs.rmSync(readJson<StepState>(s.dir.step(step).state)!.session_file!); // it had no conversation yet
+		return "gone"; // so it is opened again, and its old window is closed first
+	};
+	const close = s.sim.close.bind(s.sim);
+	let noted = false;
+	s.sim.close = async (handle) => {
+		if (!noted && s.sim.windows.get(handle)?.step === "p1-check1") {
+			noted = true;
+			const setup = { checks: [{ name: "look", source: "AGENTS.md", command: "true" }] };
+			assert.deepEqual(s.host.note({ notes: ["look is a command now"], changes: [], choices: [], setup }), []);
+		}
+		return close(handle);
+	};
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const failed = s.recorded.flatMap((e) => (e.type === "launch_failed" ? [[e.step, e.reason]] : []));
+	assert.deepEqual(failed, [["p1-check1", "the check look is a command now"]]);
+	assert.equal(s.openings("p1-check1"), 1);
 });
 
 test("host.order validates target_branch existence and records ordered.target", async (t) => {
@@ -862,4 +969,148 @@ test("a restarted RunHost does not count pre-startup downtime against running st
 	assert.equal(stepOf(next.state, "p1-plan")!.step.reopened, 0);
 	await s.minutes(1);
 	await until(() => stepOf(next.state, "p1-plan")!.step.reopened === 1, "reopened after 30 awake minutes post-restart");
+});
+
+test("the log window opens once when a host starts on the run, and the conversation gets one line", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => s.told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.told], [1, [sessionLine(s.run, s.dir)]]);
+	assert.equal(
+		s.told[0],
+		"The run's session is open: `tmux attach -t '=demo:'`. Its tab `log` follows what the run does, and every step gets a tab there. " +
+			`The tab stays after the run, until the run is merged. The log itself: \`${s.dir.activity}\``,
+	);
+	s.host.start(); // as an order does
+	await s.host.stop();
+
+	const told: string[] = [];
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show: (text) => told.push(text), tick_ms: TICK,
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await ticks(10);
+	assert.deepEqual([s.sim.logs, told, s.sim.log !== null], [1, [], true]); // it is there: not opened again, and no line
+});
+
+test("a log window that cannot be opened is a warning, and the run goes on", async (t) => {
+	const s = setUp(t);
+	const open = s.sim.open.bind(s.sim);
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step === "log") throw new Error("no server");
+		return open(mux, session, step, cwd);
+	};
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const warning = `The tab \`log\` of the run's session could not be opened: no server. The log itself: \`${s.dir.activity}\``;
+	assert.deepEqual([s.host.state.warnings, s.shown, s.told], [[warning], [warning], []]);
+});
+
+/** A host that starts on the run of `s` after its first one, and the lines about the log window that it shows. */
+function nextHost(t: T, s: ReturnType<typeof setUp>) {
+	const told: string[] = [];
+	const host = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, tick_ms: TICK,
+		show: (text) => void (text === sessionLine(s.run, s.dir) && told.push(text)),
+	});
+	atEnd(t, () => host.stop());
+	return { host, told };
+}
+
+test("a host that is stopped before the log window's shell has written its record does not wait for it: it closes the window, and the next host opens it and tells", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	const open = s.sim.open.bind(s.sim);
+	s.sim.open = async (mux, session, step, cwd) => {
+		const handle = await open(mux, session, step, cwd);
+		if (step === "log") fs.rmSync(s.dir.log.process); // its shell is not that far yet
+		return handle;
+	};
+	s.host.start();
+	await until(() => s.sim.logs === 1, "the window");
+	const from = Date.now();
+	await s.host.stop();
+	assert.ok(Date.now() - from < 2000, `stopped after ${Date.now() - from} ms`);
+	assert.deepEqual([s.sim.log, s.told], [null, []]);
+
+	s.sim.open = open;
+	const next = nextHost(t, s);
+	next.host.start();
+	await until(() => next.told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.sim.log !== null], [2, true]); // one window, and a line about it
+});
+
+test("a host that is stopped while the multiplexer opens the log window closes it by its handle, so that the next host tells of the window it opens", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	const open = s.sim.open.bind(s.sim);
+	let opening = false;
+	let go = () => {};
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step === "log") await new Promise<void>((resolve) => ([opening, go] = [true, resolve]));
+		return open(mux, session, step, cwd);
+	};
+	s.host.start();
+	await until(() => opening, "the call that opens it");
+	const stopped = s.host.stop();
+	go();
+	await stopped;
+	assert.deepEqual([s.sim.logs, s.sim.log, s.told], [1, null, []]); // its record was there: closed all the same, nobody was told of it
+
+	s.sim.open = open;
+	const next = nextHost(t, s);
+	next.host.start();
+	await until(() => next.told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.sim.log !== null], [2, true]);
+});
+
+test("a log window that a stopped host cannot close stays, and the activity log says so", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	const open = s.sim.open.bind(s.sim);
+	let opening = false;
+	let go = () => {};
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step === "log") await new Promise<void>((resolve) => ([opening, go] = [true, resolve]));
+		return open(mux, session, step, cwd);
+	};
+	const close = s.sim.close.bind(s.sim);
+	s.sim.close = async (handle) => {
+		if (handle === "@log1") throw new Error("no server");
+		return close(handle);
+	};
+	s.host.start();
+	await until(() => opening, "the call that opens it");
+	const stopped = s.host.stop();
+	go();
+	await stopped;
+	assert.deepEqual([s.sim.log !== null, s.told, s.shown, s.host.state.warnings], [true, [], [], []]); // a stopped host shows and records nothing
+	const lines = fs.readFileSync(s.dir.activity, "utf8").split("\n");
+	assert.ok(lines.includes("[log] === the tab `log` opened while its host stopped, and it could not be closed: no server"), lines.join("\n"));
+});
+
+test("the log window stays when the run has ended; a host that starts on the ended run does not open it again, and an order that makes the run go on does", async (t) => {
+	const s = setUp(t, { opening: { text: "Look at a.txt." } });
+	s.host.start();
+	await until(() => s.host.state.ended !== null, "the end");
+	await s.host.stop();
+	assert.deepEqual([s.sim.logs, s.sim.log !== null, s.told.length], [1, true, 1]);
+
+	await s.sim.close(readJson<StepProcess>(s.dir.log.process)!.handle); // the owner closes it
+	const told: string[] = [];
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, tick_ms: TICK,
+		show: (text) => void (text === sessionLine(s.run, s.dir) && told.push(text)),
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	await ticks(10);
+	assert.deepEqual([s.sim.logs, s.sim.log, told], [1, null, []]);
+
+	next.ownerSpoke();
+	assert.deepEqual(next.order({ do: "feedback", scope: "Make it blue.", paths: ["."] }), []);
+	await until(() => told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.sim.log !== null], [2, true]);
 });
