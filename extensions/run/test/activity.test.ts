@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { placeName, workLine, workName } from "../core/activity.ts";
+import { placeName, widgetLines, workLine, workName } from "../core/activity.ts";
 import type { RunEvent, Work } from "../core/protocol.ts";
 import { draft, Host } from "./host.ts";
 
@@ -84,4 +84,26 @@ test("checks that could not be done, and checks that a session each follows, say
 	end.holdProblems();
 	end.finish();
 	assert.ok(at_end.includes("[end checks] not done: files that are not committed:, 1 s"), at_end.join("\n"));
+});
+
+test("the widget has one line for each work under way: the plan, the work, the command, its minutes", () => {
+	const h = new Host({ plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })], lanes: 2 });
+	h.go();
+	const [first, second] = h.running(); // a step of each plan
+	const at = Date.parse(h.now());
+	assert.deepEqual(widgetLines(h.state, [], at + 125_000), [`${first} · 2 min`, `${second} · 2 min`]);
+
+	const checking = new Host({ plans: [draft("a")] });
+	checking.answer = () => "wait";
+	checking.go();
+	checking.send({ type: "decided", decision: { kind: "setup" }, answer: checking.answerDefault({ kind: "setup" }) });
+	const [baseline] = checking.decide();
+	checking.send({ type: "intended", work: baseline as Work, session_id: null });
+	const now = Date.parse(checking.now());
+	const long = `npm test -- ${"x".repeat(80)}`;
+	assert.deepEqual(widgetLines(checking.state, [], now), ["baseline · 0 min"]);
+	assert.deepEqual(widgetLines(checking.state, [{ at: "baseline", name: "unit", command: "npm\n  test", since: now }], now + 60_000), ["baseline · unit: `npm test` · 1 min"]);
+	assert.deepEqual(widgetLines(checking.state, [{ at: "p9", name: "unit", command: "npm test", since: now }], now), ["baseline · 0 min"]); // another work's command
+	assert.deepEqual(widgetLines(checking.state, [{ at: "baseline", name: "unit", command: long, since: now }], now), [`baseline · unit: \`${long.slice(0, 59)}…\` · 0 min`]);
+	assert.deepEqual(widgetLines({ ...checking.state, ended: checking.now() }, [], now), []);
 });

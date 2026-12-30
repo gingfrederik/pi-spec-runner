@@ -1,4 +1,5 @@
 /** What the run's activity log and widget say. Texts only. */
+import { oneLine } from "./markdown.ts";
 import { workKey } from "./plans.ts";
 import type { RunEvent, Work } from "./protocol.ts";
 import type { CheckResult, RunState } from "./state.ts";
@@ -92,4 +93,15 @@ export function workLine(before: RunState, event: RunEvent, after: RunState): { 
 	}
 	for (const { id } of after.problems) if (!before.problems.some((p) => p.id === id)) text += ` — problem ${id}`;
 	return { label: workName(work), text };
+}
+
+/** One line for each work that is under way, in the order of `run.doing`. None when the run has ended. now: ms. */
+export function widgetLines(run: RunState, running: LiveCommand[], now: number): string[] {
+	if (run.ended) return [];
+	return run.doing.map(({ work, since }) => {
+		const live = running.find(({ at }) => at === placeName(work));
+		// At most 60 characters of the command. `u`: no character is cut in half.
+		const command = live ? ` · ${live.name}: \`${oneLine(live.command).replace(/^(.{59}).{2,}$/su, "$1…")}\`` : "";
+		return `${workName(work)}${command} · ${Math.floor((now - Date.parse(since)) / 60_000)} min`;
+	});
 }

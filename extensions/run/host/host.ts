@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { branchExists, runGit } from "../../worktree/git.ts";
-import { workLine } from "../core/activity.ts";
+import { widgetLines, workLine } from "../core/activity.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
@@ -49,6 +49,7 @@ export type HostOptions = {
 	model: Model;
 	model_config?: () => { model: string; thinking: string };
 	show(text: string): void; // to the owner, in the orchestrator's tab
+	widget?: (lines: string[]) => void; // what is under way, for the orchestrator's session; [] for nothing
 	draft?: () => string; // what the owner is typing there
 	skills?: () => string[]; // the names of the skills this Pi has
 	stuck?: () => void; // an aborted turn does not end, and only a new process helps
@@ -87,6 +88,7 @@ export class RunHost {
 	private readonly end = new AbortController();
 	private readonly activity: Activity;
 	private log: Promise<void> = Promise.resolve(); // the last of `tendLog`
+	private widget = ""; // the lines that were set last, as one text
 
 	private unsaved: Unsent[] = [];
 	private readonly under_way = new Map<string, Promise<void>>(); // by workKey
@@ -118,7 +120,7 @@ export class RunHost {
 		if (!state) throw new Error(`there is no run in ${this.dir.root}`);
 		this.state = state;
 		this.now = options.now ?? Date.now;
-		this.activity = new Activity(this.dir.activity, { now: this.now });
+		this.activity = new Activity(this.dir.activity, { now: this.now, changed: () => this.showWidget() });
 		this.tick_ms = options.tick_ms ?? 30_000;
 		this.inherited = new Set(state.doing.map(({ work }) => workKey(work)));
 		const started = this.now();
@@ -153,6 +155,7 @@ export class RunHost {
 	/** At once: nothing is recorded or begun any more. Resolves when its commands have ended. */
 	async stop(): Promise<void> {
 		this.end.abort();
+		this.showWidget();
 		this.rest();
 		await Promise.all([...this.under_way.values(), this.log]);
 	}
@@ -213,6 +216,7 @@ export class RunHost {
 			this.trouble(e); // the next tick tries again
 		} finally {
 			this.looking = false;
+			this.showWidget(); // each tick: the minutes go on
 			if (this.again) this.wake(); // it came while a pass failed
 		}
 	}
@@ -312,6 +316,7 @@ export class RunHost {
 			this.unsaved.shift();
 			const line = workLine(before, event, next);
 			if (line) this.activity.say(line.label, line.text);
+			if (changed) this.showWidget();
 			if (next.ended && !before.ended) this.tendLog();
 			if (changed) this.options.recorded?.(event);
 		}
@@ -352,6 +357,19 @@ export class RunHost {
 			if (handle !== null && !this.dead) this.options.show(sessionLine(this.state, this.dir));
 		};
 		this.log = this.log.then(tend).catch(() => {}); // a window that stays open, or a line that is not shown, stops nothing
+	}
+
+	/** Sets the widget when its lines have changed. Nothing for a host that is stopped. Never throws. */
+	private showWidget(): void {
+		try {
+			const lines = this.dead ? [] : widgetLines(this.state, this.activity.running(), this.now());
+			const text = lines.join("\n");
+			if (text === this.widget) return;
+			this.widget = text;
+			this.options.widget?.(lines);
+		} catch {
+			// what only shows the works stops none
+		}
 	}
 
 	// The model's turns

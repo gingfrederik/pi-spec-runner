@@ -8,7 +8,7 @@ import { readIntact, runDir, runRoot, saveState, writeJson } from "../io/dir.ts"
 import { bootId } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { ROLE_ENTRY } from "../role.ts";
-import { aRun, commit, makeRepo, makeTmp, SPEC, write } from "./repo.ts";
+import { aRun, commit, makeRepo, makeTmp, SPEC, until, write } from "./repo.ts";
 
 const PEERS = new Set(["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox"]);
 registerHooks({
@@ -50,6 +50,7 @@ function fakePi(cwd = "/tmp") {
 	const registerCounts = new Map<string, number>();
 	const entries: { customType: string; data: unknown }[] = [];
 	const notifications: { msg: string; level?: string }[] = [];
+	const widgets: [string, string[] | undefined][] = [];
 	const pi = {
 		on: (event: string, fn: (...args: unknown[]) => unknown) => {
 			handlers.set(event, [...(handlers.get(event) ?? []), fn]);
@@ -77,6 +78,7 @@ function fakePi(cwd = "/tmp") {
 		ui: {
 			notify: (msg: string, level?: string) => void notifications.push({ msg, level }),
 			getEditorText: () => "",
+			setWidget: (key: string, lines: string[] | undefined) => void widgets.push([key, lines]),
 		},
 		isIdle: () => true,
 		abort() {},
@@ -96,7 +98,7 @@ function fakePi(cwd = "/tmp") {
 		for (const fn of handlers.get("session_shutdown") ?? []) await fn({}, ctx);
 	};
 	return {
-		pi, ctx, handlers, tools, registerCounts, entries, notifications,
+		pi, ctx, handlers, tools, registerCounts, entries, notifications, widgets,
 		emitBeforeAgentStart, emitSettled, emitSessionStart, shutdown,
 	};
 }
@@ -121,6 +123,18 @@ test("slot.attach injects orchestratorText via before_agent_start sections['spec
 	// After the run ends, before_agent_start still injects sections["spec-runner"] for post-report guidance.
 	slot.current.host.state.ended = "2026-01-02T00:00:00Z";
 	assert.equal(f.emitBeforeAgentStart()["spec-runner"], orchestratorText(slot.current.host.state, dir));
+});
+
+test("the host's widget is the session's widget `spec-runner`, and it is cleared when the run is detached", async (t) => {
+	const dir = runDir(makeTmp(t));
+	saveState(dir, aRun(makeTmp(t)));
+	const f = fakePi();
+	const slot = createOrchestratorSlot(f.pi);
+	t.after(() => f.shutdown());
+	assert.equal(await slot.attach({ run: dir.root }, f.ctx), true);
+	await until(() => f.widgets.some(([key, lines]) => key === "spec-runner" && lines?.[0]?.startsWith("baseline · ")), "the baseline in the widget");
+	await slot.detach();
+	assert.deepEqual(f.widgets.at(-1), ["spec-runner", undefined]);
 });
 
 test("slot.attach does not set driven[LAST] or wire tools when another process holds the lease, and rejects when throwOnHeld is true", async (t) => {

@@ -90,6 +90,33 @@ test("the activity log tells each work of the host from its start to its end", a
 	assert.ok(log.indexOf("[p1 c0] === green") < log.indexOf("[p1 checks] === green"), log);
 });
 
+test("the widget shows the work that is under way with its command, and nothing after the host has stopped", async (t) => {
+	const flag = path.join(makeTmp(t), "go-on");
+	const widgets: string[][] = [];
+	const s = setUp(t, { setup: withChecks(`until [ -e '${flag}' ]; do sleep 0.05; done`) }, { widget: (lines) => widgets.push(lines) });
+	s.sim.play = () => "silent";
+	s.host.start();
+	await until(() => widgets.at(-1)?.[0] === `p1 checks · c0: \`until [ -e '${flag}' ]; do sleep 0.05; done\` · 0 min`.replace(/`(.{59}).*`/, "`$1…`"), "the check in the widget");
+	fs.writeFileSync(flag, "");
+	await until(() => widgets.at(-1)?.[0] === "p1-plan · 0 min", "the step in the widget");
+	const before = widgets.length;
+	await ticks(5);
+	assert.equal(widgets.length, before); // the same lines are not set again
+	await s.host.stop();
+	assert.deepEqual(widgets.at(-1), []);
+});
+
+test("a widget that cannot be set is no trouble of the run", async (t) => {
+	const s = setUp(t, {}, {
+		widget: () => {
+			throw new Error("no ui");
+		},
+	});
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	assert.deepEqual(s.shown, []);
+});
+
 test("a plan goes from its worktree to its merge", async (t) => {
 	const s = setUp(t);
 	s.host.start();

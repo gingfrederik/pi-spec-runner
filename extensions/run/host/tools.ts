@@ -265,6 +265,7 @@ function createHost(pi: ExtensionAPI, ctx: ExtensionContext, dir: RunDir, mux: M
 		model: { ask: (text) => say(text, true), abort: () => ctx.abort(), busy: () => !ctx.isIdle() },
 		model_config: modelConfigOf(pi, ctx, () => host.state.model),
 		show: (text) => say(text, false),
+		widget: (lines) => ctx.ui.setWidget("spec-runner", lines.length ? lines : undefined),
 		draft: () => ctx.ui.getEditorText(),
 		stuck,
 		// A skill's command is named `skill:<name>`.
