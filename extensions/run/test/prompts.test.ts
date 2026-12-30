@@ -399,7 +399,10 @@ test("the repairer of a red check gets each failing command with its log, fenced
 	after(["p1-plan", "p1-execute"], h);
 	const green = h.results.bind(h);
 	h.results = (key): CheckResult[] =>
-		green(key).map((r) => ({ ...r, ok: key !== "p1 merge" || r.check === "types", log: path.join(tmp, `${r.check}.log`) }));
+		green(key).map((r) => {
+			const ok = key !== "p1 merge" || r.check === "types";
+			return { ...r, ok, ending: ok ? "exit 0" : "exit 1", log: path.join(tmp, `${r.check}.log`) };
+		});
 	h.report("p1-review1");
 	const { prompt } = launchOf(h, "p1-repair");
 	const tail = [...lines.slice(22), "```", "after"].join("\n"); // the last 80
@@ -407,8 +410,8 @@ test("the repairer of a red check gets each failing command with its log, fenced
 		prompt,
 		[
 			`${REPAIR}red before its merge: test, lint`,
-			`- \`test\`: \`test\`, log \`${path.join(tmp, "test.log")}\``,
-			`- \`lint\`: \`lint\`, log \`${path.join(tmp, "lint.log")}\``,
+			`- \`test\`: \`test\`, exit 1, log \`${path.join(tmp, "test.log")}\``,
+			`- \`lint\`: \`lint\`, exit 1, log \`${path.join(tmp, "lint.log")}\``,
 			`Verification fails: test\nLog: ${path.join(tmp, "test.log")}\n\`\`\`\`\n${tail}\n\`\`\`\``,
 			`Verification fails: lint\nLog: ${path.join(tmp, "lint.log")}\n\`\`\`\nlint says no\n\`\`\``,
 		].join("\n"),
@@ -422,7 +425,7 @@ test("a repair for a prompt check that could not be done gets the check's name a
 	const work = h.work.bind(h);
 	h.work = (w) => {
 		if (w.do !== "verify" || !("stage" in w) || w.stage === "start") return work(w);
-		const result = { check: "look", ok: false, timed_out: false, log, limit_min: null };
+		const result = { check: "look", ok: false, timed_out: false, ending: "", log };
 		h.send({ type: "checked", plan: w.plan, results: [result], prompts: ["look"] });
 	};
 	after(["p1-plan", "p1-execute", "p1-review1"], started(h));
@@ -497,6 +500,27 @@ test("a repair of a red prompt check gets what the check found", () => {
 	assert.ok(role.includes(`\`${file}\` lists the open findings.`), role);
 	const plain = textOf(atRepair(), "p1-repair").role;
 	assert.ok(plain.endsWith("without weakening tests."), plain);
+});
+
+test("a repair whose answer also replaced the red check gets what that check said", () => {
+	const setup = { checks: [{ name: "test", source: "AGENTS.md", command: "npm test" }, { name: "look", source: "AGENTS.md", command: "sh look.sh" }] };
+	const atMerge = () => {
+		const h = new Host({ plans: [draft("a")], prompts: ["look"] });
+		h.holdProblems();
+		return after(["p1-plan", "p1-execute"], started(h));
+	};
+	const command = atMerge();
+	command.red["p1 merge"] = ["test"];
+	command.report("p1-review1");
+	assert.deepEqual(command.resolve("repair", { setup }), ["p1-repair"]);
+	const { prompt } = textOf(command, "p1-repair");
+	assert.ok(prompt.includes("\nVerification fails: test\nLog: p1 merge.log\n"), prompt);
+
+	const session = atMerge();
+	session.report("p1-review1");
+	session.report("p1-check1", blockers(1));
+	assert.deepEqual(session.resolve("repair", { setup }), ["p1-repair"]);
+	assert.ok(textOf(session, "p1-repair").prompt.endsWith(`\nVerification fails: look\nWhat it found: ${findingsFile(dir, "p1-repair")}`));
 });
 
 test("the auditor is told to leave out the blocked and skipped plans, when there are some", () => {

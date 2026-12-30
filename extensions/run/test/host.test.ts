@@ -553,7 +553,7 @@ function mergingMain(t: T, retry_ms: number) {
 	const s = setUp(t, {
 		plans: [{ ...newPlan(1, "split", draft("a")), status: "merged" }],
 		resumed: [{ ended: at, at, by: "merge", text: "" }],
-		deliveries: [{ d: 1, moved: false, conflict: null, steps: [], checks: { stage: "main", results: [], prompts: [], compared: [], after: null }, result: null }],
+		deliveries: [{ d: 1, moved: false, conflict: null, steps: [], checks: { stage: "main", results: [], prompts: [], compared: [], changes: 0, after: null }, result: null }],
 		doing: [{ work: { do: "merge_main" }, since: at }],
 	}, { retry_ms });
 	const head = commit(s.run.integration_worktree, { "a.txt": "run" });
@@ -674,12 +674,12 @@ test("a host needs a run", (t) => {
 	assert.throws(() => new RunHost(options), /there is no run in/);
 });
 
-test("host.note updates setup.env for subsequent step launches", async (t) => {
+test("host.note updates the variables of the setup for subsequent step launches", async (t) => {
 	const s = setUp(t, { setup: { ...withChecks(), env: { OLD: "1", KEEP: "a" } } });
 	s.sim.play = (step) => (step === "p1-plan" ? "silent" : {});
 	s.host.start();
 	await until(() => !!s.step("p1-plan")?.handle, "p1-plan launched");
-	assert.deepEqual(s.host.note({ notes: [], changes: [], choices: [], env: { DOCKER_HOST: "unix:///orb", OLD: null, KEEP: "b" } }), []);
+	assert.deepEqual(s.host.note({ notes: ["Docker moved."], changes: [], choices: [], setup: { env: { DOCKER_HOST: "unix:///orb", OLD: null, KEEP: "b" } } }), []);
 	assert.deepEqual(loadState(s.dir)!.setup!.env, { DOCKER_HOST: "unix:///orb", KEEP: "b" });
 	const planFile = path.join(s.host.state.plans[0].worktree!, "docs/superpowers/plans/p1-plan.md");
 	write(s.host.state.plans[0].worktree!, { "docs/superpowers/plans/p1-plan.md": "# plan\n" });
@@ -689,6 +689,43 @@ test("host.note updates setup.env for subsequent step launches", async (t) => {
 	assert.match(launch, /export DOCKER_HOST='unix:\/\/\/orb'/);
 	assert.match(launch, /export KEEP='b'/);
 	assert.doesNotMatch(launch, /export OLD=/);
+});
+
+/** The check `look`, first as a prompt, then as a command. */
+const look = { name: "look", source: "AGENTS.md" };
+const asPrompt: Setup = { ...withChecks(), checks: [{ ...look, at: ["plan"], paths: [], prompt: "/skill:look" }] };
+const asCommand = { notes: ["A script looks now."], changes: [], choices: [], setup: { checks: [{ ...look, command: "true" }] } };
+
+test("a check's session is not opened again once the check is a command: the command runs in its place", async (t) => {
+	const s = setUp(t, { setup: asPrompt });
+	s.sim.play = (step) => {
+		if (step !== "p1-check1") return {};
+		fs.rmSync(readJson<StepState>(s.dir.step(step).state)!.session_file!); // it had no conversation yet
+		assert.deepEqual(s.host.note(asCommand), []);
+		return "gone";
+	};
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	assert.doesNotMatch(fs.readFileSync(s.dir.step("p1-check1").launch, "utf8"), /undefined/);
+	assert.deepEqual([s.openings("p1-check1"), s.problem()], [1, undefined]);
+	assert.deepEqual(s.host.state.plans[0].check_runs.at(-1)!.results.map((r) => [r.command, r.ok]), [["true", true]]);
+});
+
+test("a check's session that the host before had opened is closed when the check is a command by now", async (t) => {
+	const s = setUp(t, { setup: asPrompt });
+	s.sim.play = (step) => (step === "p1-check1" ? "silent" : {});
+	s.sim.onOpen = (step) => void (step === "p1-check1" && s.host.stop());
+	s.host.start();
+	await until(() => s.sim.opened.includes("p1-check1"), "the window");
+	await s.host.stop();
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {}, tick_ms: TICK,
+	});
+	atEnd(t, () => next.stop());
+	assert.deepEqual(next.note(asCommand), []);
+	next.start();
+	await until(() => next.state.plans[0].status === "merged", "the merge");
+	assert.deepEqual([isOpen(s.sim, "p1-check1"), s.openings("p1-check1")], [false, 1]);
 });
 
 test("host.order validates target_branch existence and records ordered.target", async (t) => {

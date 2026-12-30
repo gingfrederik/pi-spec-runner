@@ -23,7 +23,6 @@ export type StepState = {
 	tools: { id: string; name: string; since: Time }[]; // running now
 	ending: "completed" | "aborted" | "error" | null; // of the last turn; null before the first ended
 	error: string | null; // the last response's error message
-	answered: Time | null; // when the model last gave a response without an error
 	refusals: number;
 	problems: string | null; // why the last refused report was refused
 	reminders: number;
@@ -44,7 +43,7 @@ export class StepSession {
 		this.name = name;
 		const { worktree, step } = this.place();
 		const old = readIntact<StepState>(this.dir.step(name).state);
-		const fresh = { ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, told: [] };
+		const fresh = { ending: null, error: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, told: [] };
 		const done = this.reported || step.ended !== null;
 		if (!done && step.kind === "check") fs.mkdirSync(this.dir.step(name).evidence, { recursive: true }); // its prompt sends the model there
 		const start = old?.start ?? (done ? { head: "", dirty: "" } : snapshot(worktree));

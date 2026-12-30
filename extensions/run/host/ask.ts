@@ -2,15 +2,16 @@
 import fs from "node:fs";
 import { tailOf } from "../../jobs/jobs.ts";
 import { lastSyncDelivery, type Order } from "../core/after.ts";
-import { allCommands, lastRun, verdict } from "../core/checks.ts";
+import { failingThen, lastRun } from "../core/checks.ts";
 import { MAX_REMINDERS } from "../core/decisions.ts";
 import { fenced, oneLine } from "../core/markdown.ts";
 import { type ChoiceItem, choiceItems, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "../core/outcome.ts";
 import { changedBy, didNotOpen, isFinishedReview, openAuditStop, openStop, planOf, stepOf } from "../core/plans.ts";
 import { allowed, MAX_TRIES, openProblems, problemOf, toReopen, triedFor, tries, whereOf } from "../core/problems.ts";
-import type { Decision } from "../core/protocol.ts";
+import type { Decision, SetupPatch } from "../core/protocol.ts";
 import { cut, endPlace, isEnglish, LABELS, whyOpen } from "../core/report.ts";
-import { allowsParallel, deliveryTarget, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
+import { doneAgain, endsProblem, isEmptyPatch, whatChanges } from "../core/setup.ts";
+import { allowsParallel, deliveryTarget, type Check, type CommandCheck, type Delivery, type Plan, type Problem, type Resolve, type RunInfo, type RunState, type Step, type Time } from "../core/state.ts";
 import type { RunDir } from "../io/dir.ts";
 import { contractText } from "../io/launch.ts";
 import { bullets, findingLine, laterPlans, planName } from "./prompts.ts";
@@ -208,10 +209,11 @@ function compareFacts(run: RunState, { plan: at, run: index, check }: DecisionOf
 function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">): string {
 	const problem = problemOf(run, id)!;
 	const { kind, plan, step, what } = problem;
-	const earlier = run.problems!.filter((p) => p.plan === plan && p.id !== id && p.resolution);
+	const earlier = run.problems.filter((p) => p.plan === plan && p.id !== id && p.resolution);
 	const where = plan === null ? "before the first plan" : `of plan ${plan}`;
 	const taken = tries(run, problem);
 	const left = taken < MAX_TRIES ? "" : " So only the other answers are left.";
+	const takes = allowed(run, problem);
 	return [
 		`Problem \`${id}\`: ${whereOf(problem)}.`,
 		fenced(what),
@@ -222,23 +224,54 @@ function problemFacts(run: RunState, dir: RunDir, { id }: DecisionOf<"problem">)
 		...(run.notes.length ? ["", "The owner's notes:", bullets(run.notes)] : []),
 		"",
 		"Say what happens now. This problem takes as `do`:",
-		...allowed(run, problem).map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
+		...takes.map((answer) => `- \`${answer}\`: ${meaning(answer, problem)}`),
+		...(takes.includes("again") ? ["", setupText(takes), ...redChecks(run, problem)] : []),
 		"",
 		`\`again\` and \`repair\` were taken ${taken} of ${MAX_TRIES} times for ${triedFor(problem)}.${left}`,
 	].join("\n");
 }
 
+/** Only work that is done again sees such a change, so there is none with the other answers. */
+function setupText(takes: Resolve[]): string {
+	const answers = takes.includes("repair") ? "`again` or `repair`" : "`again`";
+	return (
+		`With ${answers}, \`setup\` changes the setup first, and the failed work is done again with it. Give only what changes: ` +
+		"`install_command`, `env`, `checks`, `max_lanes` or `pi_flags`. A check that you name replaces the one of its name or is added, so " +
+		"give all its fields: one that you leave out gets its default, not what the check has now. `run_status` shows every check as " +
+		"the setup has it. None is removed. The variables that `env` does not name stay. A check that was stopped at its limit gets a " +
+		"longer `timeout_min` this way."
+	);
+}
+
+/** The checks that are red in this problem, as the setup has them now. Every check when the baseline brought no result at all. */
+function redChecks(run: RunState, { kind, plan }: Problem): string[] {
+	const { checks } = run.setup!;
+	if (kind === "baseline" && !run.baseline) return checksNow(checks, "The");
+	const checked = kind === "checks" ? lastRun(planOf(run, plan!)) : null;
+	const red = checked ? failingThen(run, checked) : kind === "baseline" ? run.baseline!.results.filter((r) => !r.ok) : [];
+	return checksNow(checks.filter(({ name }) => red.some((r) => r.check === name)), "The red");
+}
+
+/** Each check in the shape that `setup` takes, so that one field can change and the others stay. which: "The", or "The red". */
+function checksNow(checks: Check[], which: string): string[] {
+	if (!checks.length) return [];
+	const named = checks.length > 1 ? `${which} checks as the setup has them now` : `${which} check as the setup has it now`;
+	return [`${named}. To change one with \`setup\`, give it like this, with what you change:`, fenced(checks.map((c) => JSON.stringify(c)).join("\n"))];
+}
+
 /** The end of the log of each red command. The other kinds have what their command said in `what` already. */
 function redLogs(run: RunState, { kind, plan }: Problem): string[] {
 	const checked = kind === "checks" ? lastRun(planOf(run, plan!)) : null;
-	const failing = checked ? verdict(run, checked).failing : [];
 	const inBaseline = kind === "baseline" ? (run.baseline?.results ?? []).filter((r) => !r.ok) : [];
-	const red = checked ? checked.results.filter((r) => failing.includes(r.check)) : inBaseline;
-	const commands = run.setup ? allCommands(run.setup).map((c) => c.name) : [];
-	return red.filter((r) => commands.includes(r.check)).flatMap(({ check, log }) => {
+	const red = checked ? failingThen(run, checked) : inBaseline;
+	// By the result, not by the setup of now: that can have another check of this name.
+	const logged = red.filter((r) => !r.step && r.log);
+	// When the checks could not be done, all of them have one log.
+	return [...new Set(logged.map((r) => r.log))].flatMap((log) => {
+		const checks = logged.filter((r) => r.log === log).map((r) => `\`${r.check}\``).join(" and ");
 		const tail = tailOf(log, LOG_LINES);
-		if (!tail) return [`The log of \`${check}\`, \`${log}\`, is empty or could not be read.`];
-		return [`The end of the log of \`${check}\`, \`${log}\`:`, fenced(tail)];
+		if (!tail) return [`The log of ${checks}, \`${log}\`, is empty or could not be read.`];
+		return [`The end of the log of ${checks}, \`${log}\`:`, fenced(tail)];
 	});
 }
 
@@ -247,8 +280,7 @@ function redFindings(run: RunState, dir: RunDir, { kind, plan: n }: Problem): st
 	if (kind !== "checks") return [];
 	const plan = planOf(run, n!);
 	const checked = lastRun(plan);
-	const failing = checked ? verdict(run, checked).failing : [];
-	return (checked?.results ?? []).filter((r) => r.step && failing.includes(r.check)).flatMap(({ check, step }) => [
+	return (checked ? failingThen(run, checked) : []).filter((r) => r.step).flatMap(({ check, step }) => [
 		`What \`${step}\` found for \`${check}\`, with its report in \`${dir.step(step!).report}\`:`,
 		...plan.findings.filter((f) => f.by === step && f.blocking).map(findingLine),
 	]);
@@ -420,14 +452,23 @@ export function orderedText(run: RunState, order: Order): string {
 	const end = "Tell the owner so, and end your turn.";
 	const only = (rest: string) => `One message is one order. If the owner asked for more, say that it ${rest}.`;
 	switch (order.do) {
-		case "rule":
+		case "rule": {
+			const patch = changeOf(run, order.setup);
+			// The ruling opens them again, and the change ends them at once: what they are about is done again, and nobody is asked.
+			const ends = (p: Problem) => endsProblem(run, patch, p);
+			const again = [...toReopen(run), ...openProblems(run)].filter((p) => p.kind === "checks" && ends(p));
+			const other = again.length ? "other " : "";
 			return [
 				"Recorded: the run goes on with the ruling, and a new report comes into this tab.",
-				...(toReopen(run).length ? ["You are asked again about each problem that ended in `halt` or `drop`."] : []),
-				...(openProblems(run).length ? ["You are asked now about each problem that is still open."] : []),
+				...setupLine(run, order.setup),
+				...baselineLines(run, patch, false),
+				...again.map((p) => `${capital(doneAgain(p))} again with it: that is none of the tries, and you are not asked about their problem.`),
+				...(toReopen(run).some((p) => !ends(p)) ? [`You are asked again about each ${other}problem that ended in \`halt\` or \`drop\`.`] : []),
+				...(openProblems(run).some((p) => !ends(p)) ? [`You are asked now about each ${other}problem that is still open.`] : []),
 				only("waits for the next report"),
 				end,
 			].join("\n");
+		}
 		case "feedback":
 			return `Recorded: the feedback becomes a plan of this run, and a new report comes into this tab.\n${only("waits for the next report")}\n${end}`;
 		case "integrate": {
@@ -445,6 +486,42 @@ export function orderedText(run: RunState, order: Order): string {
 	}
 }
 
+const capital = (text: string) => text[0].toUpperCase() + text.slice(1);
+
+/** What of the `setup` that came with the owner's word differs from the setup. `run`: as it was before. */
+const changeOf = (run: RunState, setup?: SetupPatch): SetupPatch => (run.setup ? whatChanges(run.setup, setup) : {});
+
+/** Whether that `setup` changed the setup. Nothing when none came. */
+function setupLine(run: RunState, setup?: SetupPatch): string[] {
+	if (isEmptyPatch(setup)) return [];
+	return [isEmptyPatch(changeOf(run, setup)) ? "The setup stays as it is: what you gave is what it has." : "The setup is changed as you gave it."];
+}
+
+/** Before the first plan any change discards the baseline. halted: the run does nothing until the owner rules. */
+function baselineLines(run: RunState, patch: SetupPatch, halted: boolean): string[] {
+	if (isEmptyPatch(patch) || run.plans.length) return [];
+	if (!halted) return ["The baseline runs again with it."];
+	const now = "The run has halted, so the baseline does not run again with it now";
+	// The ruling opens the problem that halted the run again, and the baseline it was about is gone.
+	if (!toReopen(run).some((p) => p.kind === "baseline")) return [`${now}: it does after the owner's ruling.`];
+	return [`${now}. After the owner's ruling you are asked about the problem of the baseline again: \`again\` runs it then, and there is nothing to \`accept\` before that.`];
+}
+
+/** The answer to a note that was recorded. `run`: as it was before the note. */
+export function notedText(run: RunState, setup?: SetupPatch): string {
+	const patch = changeOf(run, setup);
+	const halted = run.halt !== null;
+	const open = isEmptyPatch(patch) ? [] : openProblems(run);
+	const ended = open.filter((p) => endsProblem(run, patch, p));
+	const gone = ended.map((p) => {
+		const why = p.kind === "baseline" ? "it was about the baseline before" : `${doneAgain(p)} again with it${halted ? " after the owner's ruling" : ""}, and that is none of the tries`;
+		return `Problem \`${p.id}\` has ended with that: ${why}. Do not answer it.`;
+	});
+	const left = open.filter((p) => !ended.includes(p)).map((p) => `\`${p.id}\` (${whereOf(p)})`);
+	const waiting = left.length ? [`The change answers no other problem. Still open, and each waits for your answer with \`${TOOLS.problem}\`: ${left.join(", ")}.`] : [];
+	return ["Recorded.", ...setupLine(run, setup), ...baselineLines(run, patch, halted), ...gone, ...waiting].join("\n");
+}
+
 /** What came of the last order to merge, in one line for the owner. */
 export function mergeLine(run: RunState): string {
 	const last = run.deliveries.at(-1)!;
@@ -454,7 +531,8 @@ export function mergeLine(run: RunState): string {
 		const left = result.stayed.length ? ` Still there: ${oneLine(result.stayed.join("; "))}` : "";
 		return `Merged into \`${target}\` as \`${result.commit}\`.${left}`;
 	}
-	const repair = run.halt ? "rule on what halted the run" : "give feedback that repairs it";
+	const dropped = toReopen(run).length ? "rule on what was dropped, or " : "";
+	const repair = run.halt ? "rule on what halted the run" : `${dropped}give feedback that repairs it`;
 	return `Not merged into \`${target}\`: ${oneLine(result.refused)}. Set that right and order the merge again, or ${repair}.`;
 }
 
@@ -474,14 +552,17 @@ export function statusText(run: RunState, now: Time, dir: RunDir): string {
 		work.do === "launch" ? [`- ${work.step}: ${Math.floor((Date.parse(now) - Date.parse(since)) / 60_000)} min`] : [],
 	);
 	const open = openProblems(run).map((problem) => `- ${problem.id}: ${whereOf(problem)}`);
-	const { decision, outage, halt, ended } = run;
+	const { decision, halt, ended } = run;
 	return [
 		`Run \`${run.slug}\`.`,
 		...(plans.length ? ["Plans:", ...plans] : ["No plans yet."]),
 		...(running.length ? ["Running steps:", ...running] : []),
+		...checksNow(run.setup?.checks ?? [], "The"),
 		...(open.length ? ["Open problems:", ...open] : []),
 		...(decision ? [`Open decision: ${decisionName(run, decision.decision)}, with \`${TOOLS[decision.decision.kind]}\`.`] : []),
-		...(outage ? [`The model cannot be reached since ${outage.since}; next try at ${outage.retry_at}.`] : []),
+		...(decision?.errored
+			? ["Its last turn ended with an error. It is asked again after the next turn of this session that ends without one."]
+			: []),
 		...(halt ? [haltText(run)] : []),
 		...deliveryStatus(run),
 		...(ended ? [`The run ended at ${ended}. Its report: \`${dir.report}\``] : []),

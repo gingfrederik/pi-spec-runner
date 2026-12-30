@@ -26,26 +26,26 @@ for (const met of [true, "none"] as const)
 		assert.deepEqual([h.state.halt?.why, h.state.halt?.plan, h.state.audits[0].steps.length], ["stop_point", null, 1]);
 	});
 
-test("a reopening keeps the session, waits for its window, and counts only when it should", () => {
+test("a reopening keeps the session, waits for its window, and counts", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
 	const step = () => h.plan(1).steps[0];
 	const { session_id, started } = step();
-	h.send({ type: "reopening", step: "p1-plan", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "p1-plan", why: "gone" });
 	assert.deepEqual([step().handle, step().session_id, step().started, step().reopened], [null, session_id, started, 1]);
 	assert.ok(step().opened > started);
 	h.send({ type: "launched", step: "p1-plan", handle: "@p1-plan" }); // a window can get the same handle again
-	h.send({ type: "reopening", step: "p1-plan", counts: false, why: "outage" });
-	assert.equal(step().reopened, 1);
+	h.send({ type: "reopening", step: "p1-plan", why: "the computer slept" });
+	assert.equal(step().reopened, 2);
 	const before = h.state;
-	h.send({ type: "reopening", step: "p1-execute", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "p1-execute", why: "gone" });
 	assert.equal(h.state, before);
 });
 
 test("a step that ended and is launched again is open again", () => {
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
-	h.send({ type: "reopening", step: "p1-plan", counts: true, why: "gone" });
+	h.send({ type: "reopening", step: "p1-plan", why: "gone" });
 	h.report("p1-plan");
 	h.send({ type: "intended", work: { do: "launch", step: "p1-plan", kind: "plan", plan: 1, round: null }, session_id: "s2" });
 	const { ended, report, reopened, launch_failures } = h.plan(1).steps[0];
@@ -89,28 +89,29 @@ test("the report's own words in the owner's language are kept with the opening l
 	assert.deepEqual(h.state.opening, { text: "Fertig.", labels });
 });
 
-test("run_note can add, overwrite, and delete setup.env entries, and validates keys and setup presence", () => {
+test("run_note can add, overwrite, and delete variables of the setup, and validates names and that there is a setup", () => {
+	const notes = ["Docker moved."];
+	const problems = (h: Host, env: Record<string, string | null>, said = notes) => noteProblems(h.state, { notes: said, changes: [], setup: { env } }, "");
+	const note = (h: Host, env: Record<string, string | null>) => h.send({ type: "noted", notes, changes: [], choices: [], setup: { env } });
 	const before = new Host({ plans: [draft("a")] });
-	// Before setup: non-empty env is refused; empty env: {} alongside a note is allowed; empty env: {} alone is refused.
-	assert.match(noteProblems(before.state, { notes: [], changes: [], env: { DOCKER_HOST: "unix:///orb" } }, "").join(), /before setup/);
-	assert.deepEqual(noteProblems(before.state, { notes: ["ok"], changes: [], env: {} }, ""), []);
-	assert.equal(noteProblems(before.state, { notes: [], changes: [], env: {} }, "").length, 1);
-	// Direct apply with env before setup is a no-op.
+	// Before there is a setup a variable is refused; an empty env counts as left out.
+	assert.match(problems(before, { DOCKER_HOST: "unix:///orb" }).join(), /^There is no setup yet/);
+	assert.deepEqual(problems(before, {}), []);
+	assert.equal(problems(before, {}, []).length, 1);
 	const unchanged = before.state;
-	before.send({ type: "noted", notes: ["x"], changes: [], choices: [], env: { A: "1" } });
+	note(before, { A: "1" });
 	assert.equal(before.state, unchanged);
 
 	const h = new Host({ plans: [draft("a")] });
 	h.go();
-	assert.deepEqual(noteProblems(h.state, { notes: [], changes: [], env: { DOCKER_HOST: "unix:///orb", KEEP: "1" } }, ""), []);
-	assert.match(
-		noteProblems(h.state, { notes: [], changes: [], env: { "BAD-NAME": "1" } }, "").join(),
-		/^The variable name "BAD-NAME" cannot be exported/,
-	);
-	h.send({ type: "noted", notes: [], changes: [], choices: [], env: { DOCKER_HOST: "unix:///orb", KEEP: "1" } });
+	assert.deepEqual(problems(h, { DOCKER_HOST: "unix:///orb", KEEP: "1" }), []);
+	assert.match(problems(h, { "BAD-NAME": "1" }).join(), /^The variable name "BAD-NAME" cannot be exported/);
+	note(h, { DOCKER_HOST: "unix:///orb", KEEP: "1" });
 	assert.deepEqual(h.state.setup!.env, { DOCKER_HOST: "unix:///orb", KEEP: "1" });
 	// Overwrite existing, delete existing, delete absent (idempotent no-op).
-	assert.deepEqual(noteProblems(h.state, { notes: [], changes: [], env: { DOCKER_HOST: "tcp://127.0.0.1", KEEP: null, ABSENT: null } }, ""), []);
-	h.send({ type: "noted", notes: [], changes: [], choices: [], env: { DOCKER_HOST: "tcp://127.0.0.1", KEEP: null, ABSENT: null } });
+	const later = { DOCKER_HOST: "tcp://127.0.0.1", KEEP: null, ABSENT: null };
+	assert.deepEqual(problems(h, later), []);
+	note(h, later);
 	assert.deepEqual(h.state.setup!.env, { DOCKER_HOST: "tcp://127.0.0.1" });
+	assert.equal(h.state.setup_changes.length, 2);
 });

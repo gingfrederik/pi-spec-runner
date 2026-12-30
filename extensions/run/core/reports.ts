@@ -63,7 +63,7 @@ function takeRechecks(plan: Plan, by: string, rechecked: NonNullable<StepReport[
 /** Changes `run`: adds the result of a prompt check. Says whether it is green. */
 function addResult(run: CheckRun, { name, check }: Step, findings: Filed[], not_checked: string[] | undefined): boolean {
 	const ok = !findings.some((f) => f.blocking);
-	run.results.push({ check: check!, ok, timed_out: false, log: "", limit_min: null, step: name, ...(not_checked && { not_checked }) });
+	run.results.push({ check: check!, ok, timed_out: false, ending: "", log: "", step: name, ...(not_checked && { not_checked }) });
 	return ok;
 }
 

@@ -31,14 +31,6 @@ test("without a recommendation the plan runs with executing-plans and the choice
 	assert.deepEqual([h.plan(1).executor, h.state.choices.length], ["executing-plans", 1]);
 });
 
-test("a longer limit found in the baseline becomes the check's limit", () => {
-	const h = one();
-	h.send({ type: "decided", decision: { kind: "setup" }, answer: h.answerDefault({ kind: "setup" }) });
-	h.send({ type: "intended", work: { do: "baseline" }, session_id: null });
-	h.send({ type: "baseline_done", results: [{ check: "test", ok: true, timed_out: false, log: "l", limit_min: 240 }] });
-	assert.equal(h.state.setup?.checks[0].timeout_min, 240);
-});
-
 test("an event the state does not wait for changes nothing", () => {
 	const h = one();
 	h.go();

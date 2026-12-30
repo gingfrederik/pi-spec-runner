@@ -7,12 +7,13 @@ import { branchExists, runGit } from "../../worktree/git.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
+import { allCommands } from "../core/checks.ts";
 import { decide } from "../core/decide.ts";
 import { MAX_REFUSED, QUIET_MIN } from "../core/decisions.ts";
 import { fenced } from "../core/markdown.ts";
 import { outcome, tipCounts } from "../core/outcome.ts";
 import { isDoing, openFindings, planOf, stepOf, workKey } from "../core/plans.ts";
-import type { Action, Answer, Decision, EnvPatch, Facts, Launch, PlanChange, RunEvent, Talk, TurnEnding, Work } from "../core/protocol.ts";
+import type { Action, Answer, Decision, Facts, Launch, PlanChange, RunEvent, SetupPatch, Talk, TurnEnding, Work } from "../core/protocol.ts";
 import { choicesText, mergedAs, reportText } from "../core/report.ts";
 import { deliveryTarget, type Choice, type RunState, type Step, type StepReport } from "../core/state.ts";
 import { endLeftovers } from "../io/command.ts";
@@ -123,6 +124,7 @@ export class RunHost {
 		this.draft = this.options.draft?.() ?? "";
 		const { decision } = this.state;
 		if (decision?.turn) this.send({ type: "turn_ended", decision: decision.decision, ending: "restart" }); // of the host before
+		this.send({ type: "turn_ok" }); // a decision that waits after an error is asked again now
 		this.drive();
 	}
 
@@ -341,12 +343,12 @@ export class RunHost {
 	}
 
 	/** What the owner decided in a message. [] when it is recorded. */
-	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[]; env?: EnvPatch }): string[] {
+	note(note: { notes: string[]; changes: PlanChange[]; choices: Choice[]; setup?: SetupPatch }): string[] {
 		if (this.dead || this.state.ended) return ["This is not recorded: the run has ended, or another process drives it."];
 		const problems = noteProblems(this.coming, note, this.spec());
 		if (problems.length) return problems;
-		const { notes, changes, choices, env } = note;
-		this.send({ type: "noted", notes, changes, choices, ...(env && Object.keys(env).length ? { env } : {}) });
+		const { notes, changes, choices, setup } = note;
+		this.send({ type: "noted", notes, changes, choices, ...(setup && { setup }) });
 		this.wake();
 		return [];
 	}
@@ -379,13 +381,17 @@ export class RunHost {
 		this.ran_at = this.quiet_from = this.clock();
 	}
 
-	/** Can come for any turn, also for one from before the host's question, which has not started then. */
-	turnEnded(how: "completed" | "outage" | "other"): void {
+	/**
+	 * Can come for any turn, also for one from before the host's question, which has not started then.
+	 * One that completes and is not the host's shows that the model answers again.
+	 */
+	turnEnded(how: "completed" | "error" | "other"): void {
 		const { owner_spoke } = this;
 		this.owner_spoke = false;
 		this.aborted = null;
 		this.quiet_from = this.clock(); // the model can be busy a moment longer
 		if (this.turn?.started) this.endTurn(how !== "completed" ? how : owner_spoke ? "restart" : "no_call");
+		else if (how === "completed") this.send({ type: "turn_ok" });
 		this.wake();
 	}
 
@@ -460,11 +466,10 @@ export class RunHost {
 		this.options.stuck?.();
 	}
 
-	private turnFacts(): Pick<Facts, "now" | "turn_quiet_min" | "owner_present"> {
+	private turnFacts(): Pick<Facts, "turn_quiet_min" | "owner_present"> {
 		const now = this.clock();
 		const quiet_ms = awakeElapsed(this.quiet_from, now, this.sleeps);
 		return {
-			now: new Date(now).toISOString(),
 			turn_quiet_min: this.options.model.busy() ? quiet_ms / MIN_MS : null,
 			owner_present: now - this.owner_at < OWNER_STAYS_MS,
 		};
@@ -569,14 +574,14 @@ export class RunHost {
 		if (care.do === "wait") return null;
 		if (care.do === "reopen") {
 			this.closed_because.set(step.name, care.why);
-			return { type: "reopening", step: step.name, counts: care.counts, why: care.why }; // the next look opens it
+			return { type: "reopening", step: step.name, why: care.why }; // the next look opens it
 		}
 		await this.giveUp(step, care.why);
 		return this.takeReport(work);
 	}
 
 	/** runs: null while its launch file has written no record. Without an `await`: what it looks at is from one moment. */
-	private careFor({ name, session_id, started, opened, reopened }: Step, lane: number, runs: boolean | null) {
+	private careFor({ name, session_id, opened, reopened }: Step, lane: number, runs: boolean | null) {
 		const now = this.clock();
 		const state = readIntact<StepState>(this.dir.step(name).state);
 		const env = { ...process.env, ...this.options.env, ...laneEnv(this.state.setup, lane), ...runnerEnv(this.options.env) }; // as the step's launch file sets it
@@ -584,7 +589,6 @@ export class RunHost {
 		return careOf({
 			now,
 			sleeps: this.sleeps,
-			started: Date.parse(started),
 			opened: Date.parse(opened),
 			reopened,
 			runs: runs ?? awakeElapsed(Date.parse(opened), now, this.sleeps) < STARTING_MS,
@@ -604,9 +608,14 @@ export class RunHost {
 		const { signal } = this.end;
 		const files = this.dir.step(name);
 		const recorded = fs.statSync(files.process, { throwIfNoEntry: false })?.mtimeMs ?? null;
-		if (recorded !== null && recorded < Date.parse(opened)) await closeStep(files, mux); // the window of an earlier opening
+		// The setup changed after this step was decided: there is no prompt for it, and the checks run again in its place.
+		// `apply` counts no failed launch for it.
+		const command_now = work.check !== undefined && allCommands(this.state.setup!).some((c) => c.name === work.check);
+		// The window of an earlier opening, or one that nobody needs any more.
+		if (command_now || (recorded !== null && recorded < Date.parse(opened))) await closeStep(files, mux);
 		signal.throwIfAborted();
 		if (fs.existsSync(files.report)) return this.takeReport(work); // its last act
+		if (command_now) return { type: "launch_failed", step: name, reason: `the check ${work.check} is a command now` };
 
 		try {
 			const launch = this.launchOf(work);
@@ -724,7 +733,7 @@ export class RunHost {
 
 function eventOf(order: Order, choices: Choice[]): Unsent {
 	switch (order.do) {
-		case "rule": return { type: "ruled", ruling: order.ruling, choices };
+		case "rule": return { type: "ruled", ruling: order.ruling, choices, ...(order.setup && { setup: order.setup }) };
 		case "feedback": return { type: "fed_back", scope: order.scope, paths: order.paths, choices };
 		case "integrate": {
 			const target = order.target_branch?.trim();

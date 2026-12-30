@@ -28,32 +28,33 @@ function isRunning(pid: number): boolean {
 test("a command runs in its folder with its variables, and both streams go to the log", async (t) => {
 	const { cwd, log, o, logged } = setUp(t);
 	const result = await runCommand('pwd; echo "[$A]" >&2', o);
-	assert.deepEqual(result, { ok: true, timed_out: false, cannot_run: false, ending: "exit 0", tail: `${cwd}\n[1 2]` });
+	assert.deepEqual(result, { ok: true, timed_out: false, ending: "exit 0", tail: `${cwd}\n[1 2]` });
 	assert.equal(logged(), `${cwd}\n[1 2]\n\n[exit 0]\n`);
 	assert.deepEqual(fs.readdirSync(path.dirname(log)), ["x.log"]);
 });
 
-for (const [command, ending, cannot_run] of [
-	["exit 3", "exit 3", false], ["kill -9 $$", "killed by SIGKILL", false], ["no-such-command-x", "exit 127", true],
+for (const [command, ending] of [
+	["exit 3", "exit 3"], ["kill -9 $$", "killed by SIGKILL"], ["no-such-command-x", "exit 127"],
 ] as const)
 	test(`red: ${command}`, async (t) => {
 		const { o, logged } = setUp(t);
 		const result = await runCommand(command, o);
-		assert.deepEqual([result.ok, result.timed_out, result.cannot_run, result.ending], [false, false, cannot_run, ending]);
+		assert.deepEqual([result.ok, result.timed_out, result.ending], [false, false, ending]);
 		assert.ok(logged().endsWith(`\n[${ending}]\n`));
 	});
 
 test("a folder that is gone cannot run a command", async (t) => {
 	const { o, logged } = setUp(t);
 	const result = await runCommand("true", { ...o, cwd: "/no/such" });
-	assert.deepEqual([result.ok, result.cannot_run], [false, true]);
+	assert.equal(result.ok, false);
+	assert.match(result.ending, /^did not start: /);
 	assert.match(logged(), /\/no\/such/);
 });
 
 test("at its limit a command ends with everything it started", async (t) => {
 	const { o, logged } = setUp(t);
 	const result = await runCommand("sleep 60 & echo $!; wait", { ...o, limit_min: 0.01 });
-	assert.deepEqual([result.ok, result.timed_out, result.cannot_run], [false, true, false]);
+	assert.deepEqual([result.ok, result.timed_out], [false, true]);
 	assert.ok(logged().endsWith("[stopped after 0.01 minutes]\n"));
 	assert.equal(isRunning(Number(logged().split("\n")[0])), false);
 });

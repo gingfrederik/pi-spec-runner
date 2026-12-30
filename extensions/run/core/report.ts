@@ -1,10 +1,10 @@
 /** The text of report.md, from the state of the run. Code writes all of it but the opening lines. */
 import { badSync, lastSyncDelivery } from "./after.ts";
-import { isPrompt } from "./checks.ts";
+import { isPrompt, newCheck } from "./checks.ts";
 import { bold, fenced, inlineCode, oneLine, utc } from "./markdown.ts";
 import { allSteps, choiceItems, lastResults, type LastResult, type OpenItem, outcome, ownerItems, ownResults } from "./outcome.ts";
 import { changedBy, didNotOpen, isFinishedReview, lastEndStep, planOf } from "./plans.ts";
-import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type Problem, type RunState, type Step, type Time } from "./state.ts";
+import { deliveryTarget, type Check, type CheckResult, type Choice, type Delivery, type Filed, type Finding, type Plan, type Problem, type RunState, type SetupChange, type Step, type Time } from "./state.ts";
 
 /** Every heading and fixed word of the report, in English. The model translates them for another language. */
 export const LABELS = [
@@ -12,7 +12,7 @@ export const LABELS = [
 	"complete", "halted", "complete with open items", "The run stopped", "Stop point met at", "the audit", "the end check",
 	"Nothing is open.", "Red in the baseline",
 	// Headings
-	"Open items", "Why the run halted", "Problems", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
+	"Open items", "Why the run halted", "Problems", "Setup changes", "Checks", "Result", "Plans", "Audit", "Choices made for you", "Only you can do",
 	"Findings not fixed", "After the report", "Also",
 	// Plans and open items
 	"Plan", "pending", "running", "merged", "blocked", "skipped", "not finished", "Gap", "the audit did not finish",
@@ -54,7 +54,8 @@ export function reportText(run: RunState, facts: Facts): string {
 		run.opening?.text?.trim() ?? "",
 		section(say("Open items"), items.map((item) => `- ${openItem(run, item, facts, say)}`)),
 		section(say("Why the run halted"), run.halt ? [fenced(run.halt.evidence)] : []),
-		section(say("Problems"), (run.problems ?? []).map((problem) => problemLine(run, problem, say))),
+		section(say("Problems"), run.problems.map((problem) => problemLine(run, problem, say))),
+		section(say("Setup changes"), run.setup_changes.map((change) => setupLine(change, say))),
 		section(say("Checks"), checkLines(run, facts, say)),
 		section(say("Result"), resultLines(run, facts, say)),
 		section(say("After the report"), orderLines(run, say)),
@@ -87,7 +88,11 @@ function lastMergeOf(run: RunState, check: string, say: Say): string {
 
 export function cut(text: string): string {
 	const whole = oneLine(text);
-	return whole.length > MAX_AT_TOP ? `${whole.slice(0, MAX_AT_TOP)}…` : whole;
+	if (whole.length <= MAX_AT_TOP) return whole;
+	const top = whole.slice(0, MAX_AT_TOP);
+	// With an odd number of backticks the cut is inside a code span, which would break what follows on the line.
+	const inSpan = top.split("`").length % 2 === 0;
+	return `${inSpan ? top.slice(0, top.lastIndexOf("`")) : top}…`;
 }
 
 /** The last merge delivery, unless the owner ordered something else since. */
@@ -150,6 +155,38 @@ function problemLine(run: RunState, { id, plan, kind, what, reopens, resolution 
 	const where = plan === null ? say("before the first plan") : planName(planOf(run, plan), say);
 	const ended = resolution ? `\`${resolution.do}\`: ${oneLine(resolution.why)}` : say("open");
 	return `- ${id}${again}, ${where}, \`${kind}\`: ${cut(what)} — ${ended}`;
+}
+
+/** What one change of the setup changed, and why. Of the variables only the names: a value can be a secret. */
+function setupLine({ at, problem, why, patch, was }: SetupChange, say: Say): string {
+	const { install_command, checks = [], env = {}, max_lanes, pi_flags } = patch;
+	const names = Object.keys(env).map((name) => `\`${name}\``);
+	const parts = [
+		...(install_command === undefined ? [] : [`\`install_command\`: ${install_command === null ? say("none") : inlineCode(install_command)}`]),
+		...checks.map(newCheck).map((check) => checkPart(check, was.find((c) => c.name === check.name), say)),
+		...(names.length ? [`\`env\`: ${names.join(", ")}`] : []),
+		...(max_lanes === undefined ? [] : [`\`max_lanes\`: ${max_lanes ?? say("none")}`]),
+		...(pi_flags === undefined ? [] : [`\`pi_flags\`: ${pi_flags.length ? inlineCode(pi_flags.join(" ")) : say("none")}`]),
+	];
+	return `- ${utc(at)}${problem === null ? "" : `, ${problem}`}: ${parts.join("; ")} — ${say("Reason")}: ${oneLine(why)}`;
+}
+
+/**
+ * What a change of the setup gave a check. Its command or prompt when that is new; of the rest what differs from the check
+ * before, as `timeout_min` 60 → 240, and of a check that the change added what is not the default.
+ */
+function checkPart(check: Check, before: Check | undefined, say: Say): string {
+	const textOf = (c: Check) => (isPrompt(c) ? c.prompt : c.command);
+	const old: Record<string, unknown> = { ...newCheck({ name: check.name, source: check.source, command: "" }), ...before };
+	const now: Record<string, unknown> = check;
+	const shown = (value: unknown) =>
+		Array.isArray(value) ? (value.length ? inlineCode(value.join(" ")) : say("none")) : typeof value === "string" ? inlineCode(value) : String(value);
+	const fields = ["source", "at", "paths", "fresh", "timeout_min"].filter((f) => f in now && JSON.stringify(now[f]) !== JSON.stringify(old[f]));
+	const parts = [
+		...(before && isPrompt(before) === isPrompt(check) && textOf(before) === textOf(check) ? [] : [inlineCode(textOf(check))]),
+		...fields.map((f) => `\`${f}\` ${before && f in before ? `${shown(old[f])} → ` : ""}${shown(now[f])}`),
+	];
+	return `${say("Check")} \`${check.name}\`: ${parts.join(", ")}`;
 }
 
 const resultWord = ({ ok, timed_out }: CheckResult) => (timed_out ? "timed out" : ok ? "green" : "red");
@@ -229,15 +266,26 @@ function checkLines(run: RunState, facts: Facts, say: Say): string[] {
 	return [...table(head, rows), "", ...(left.length ? [...new Set(left), ""] : []), say("Nothing else was checked.")];
 }
 
+/**
+ * What gave the last result: the setup can have something else for the check since. Empty for a session of a check that is a
+ * command now: its prompt is not kept.
+ */
+function whatRan(check: Check, { result }: LastResult): string {
+	if (result?.command !== undefined) return result.command;
+	if (isPrompt(check)) return check.prompt;
+	return result?.step ? "" : check.command;
+}
+
 /** The last result can be the one of the merge into the main branch, which is no part of the outcome. */
 function checkRow(run: RunState, check: Check, last: LastResult, facts: Facts, say: Say): string[] {
 	const { name, source } = check;
 	const before = run.baseline?.results.find((r) => r.check === name);
 	const log = logOf(last, facts);
+	const ran = whatRan(check, last);
 	return [
 		name,
 		source,
-		inlineCode(isPrompt(check) ? check.prompt : check.command),
+		ran && inlineCode(ran),
 		before ? say(resultWord(before)) : "",
 		lastTime(run, name, last, say),
 		log && `\`${log}\``,

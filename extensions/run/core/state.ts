@@ -19,7 +19,7 @@
  * be ordered: the integration worktree is gone. After a refused one, everything can.
  */
 import { MAX_GAP_PLANS } from "./end.ts";
-import type { Decision, Work } from "./protocol.ts";
+import type { Decision, SetupPatch, Work } from "./protocol.ts";
 
 /** ISO 8601 UTC. */
 export type Time = string;
@@ -40,10 +40,11 @@ export type PromptCheck = Asked & { prompt: string }; // runs as a step session 
 export type Check = CommandCheck | PromptCheck;
 export type CheckResult = {
 	check: string; // Check.name
+	command?: string; // the one that ran: the setup can have another one by now. Left out for a prompt check, and when the checks could not be done
 	ok: boolean; // false after a timeout too
 	timed_out: boolean;
+	ending: string; // of a command: "exit 127", "stopped after 60 minutes", "did not start: …"; "exit 0" for a green result that is used again. "" for a prompt check, and when the checks could not be done
 	log: string; // path of its output; "" for a prompt check
-	limit_min: number | null; // only in the baseline: the longer limit the command turned out to need
 	step?: string; // the step that did a prompt check
 	not_checked?: string[]; // what it could not check
 };
@@ -107,7 +108,7 @@ export type Step = {
 	opened: Time; // the last start or reopening of its session
 	ended: Time | null;
 	launch_failures: number; // in a row
-	reopened: number; // the reopenings that count
+	reopened: number; // how often its session was opened again
 	report: StepReport | null;
 	ruling: string | null; // the owner's, on what this step stopped for
 	problem?: string; // kind repair: the problem it works on
@@ -131,6 +132,8 @@ export type CheckRun = {
 	prompts: string[]; // the prompt checks this run needs, by name
 	compared: { check: string; new_reason: boolean; why: string }[]; // red now and red in the baseline
 	after: string | null; // the last step of its plan, round or delivery when the checks ran
+	changes: number; // how many changes the setup had when the checks were begun: what a later one brought is not in them
+	left_out?: { check: string; paths: string[] }[]; // the checks that the host left out, because the diff touched none of these paths
 	commit?: string; // what was checked, and nothing else may be merged
 	not_done?: string; // why the checks could not be done at all; of a plan every result is red then, and at the end there may be none
 };
@@ -211,6 +214,12 @@ export type Problem = {
 	resolution: Resolution | null; // null: open
 	reopens?: string; // the id of the problem that ended in `halt` or `drop`, and that a ruling opened again as this one
 };
+/**
+ * problem: whose answer brought it; null: the owner's word. patch: only what differs from the setup before. was: the checks
+ * that it replaced, as they were. ended: the open problems that the owner's change ended, by id, because the baseline or the
+ * checks of their plan run again with it (`endsProblem`).
+ */
+export type SetupChange = { at: Time; problem: string | null; why: string; patch: SetupPatch; was: Check[]; ended?: string[] };
 export type Halt = {
 	why: "stop_point" | "setup" | "split" | "problem";
 	plan: number | null; // null for a stop point too, when an audit or an end check met it
@@ -223,6 +232,7 @@ export type OpenDecision = {
 	turn: boolean; // the model is working on it now
 	missed: number; // turns that ended without an answer
 	refused: number; // answers that could not be applied
+	errored?: true; // its last turn ended with an error: asked again after a turn of this session that ends without one, or when a host starts
 };
 
 export type RunInfo = {
@@ -244,7 +254,8 @@ export type RunInfo = {
 };
 export type RunState = RunInfo & {
 	version: 2;
-	setup: Setup | null;
+	setup: Setup | null; // as it is now
+	setup_changes: SetupChange[]; // since it was settled
 	baseline: { results: CheckResult[]; at: Time } | null;
 	head: string; // the integration branch after the last plan merged
 	tip?: string; // the same branch at the end of the run, once someone committed there after that merge
@@ -253,13 +264,13 @@ export type RunState = RunInfo & {
 	audits: Audit[];
 	deliveries: Delivery[]; // the last one counts
 	gap_plans_left: number; // since the start, or since the owner's last ruling or feedback
-	doing: { work: Work; since: Time }[]; // intended and not finished; a running step stays here until its report
+	// intended and not finished; a running step stays here until its report. changes: of a `verify`, see `CheckRun`
+	doing: { work: Work; since: Time; changes?: number }[];
 	decision: OpenDecision | null; // the one the model was asked for
-	outage: { since: Time; retry_at: Time } | null; // the model cannot be reached
 	questions: Question[];
 	choices: Choice[]; // made for the owner
 	warnings: string[]; // for the owner to read in the report
-	problems?: Problem[]; // missing in a `run.json` from before: nothing is open
+	problems: Problem[];
 	halt: Halt | null;
 	// The model's share of the report. text: its first lines, null when it wrote none. owner_tasks: what is left to the owner, in
 	// short; without it the report has what the steps wrote. key_choices: curated choices for the report; without it all choices show
@@ -273,6 +284,7 @@ export function newRun(info: RunInfo): RunState {
 		...info,
 		version: 2,
 		setup: null,
+		setup_changes: [],
 		baseline: null,
 		head: info.base_commit,
 		plans: [],
@@ -282,7 +294,6 @@ export function newRun(info: RunInfo): RunState {
 		gap_plans_left: MAX_GAP_PLANS,
 		doing: [],
 		decision: null,
-		outage: null,
 		questions: [],
 		choices: [],
 		warnings: [],

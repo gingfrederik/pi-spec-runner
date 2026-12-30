@@ -6,13 +6,13 @@ import { test } from "node:test";
 import { apply } from "../core/apply.ts";
 import { planOf, stepOf } from "../core/plans.ts";
 import { openProblems } from "../core/problems.ts";
-import type { Answer, RunEvent } from "../core/protocol.ts";
+import type { Answer, Decision, RunEvent } from "../core/protocol.ts";
 import { FALLBACK_ANSWER } from "../core/settle.ts";
 import type { Problem, RunState } from "../core/state.ts";
 import { writeJson } from "../io/dir.ts";
 import { draft, stopAt } from "./host.ts";
-import { aRun, commit, git, makeTmp, write } from "./repo.ts";
-import { aCheck, type Play, type Sim, simulate, type SimModel, type Simulated } from "./sim.ts";
+import { aRun, commit, git, makeTmp, until, write } from "./repo.ts";
+import { aCheck, LONG_MS, type Play, type Sim, simulate, type SimModel, type Simulated } from "./sim.ts";
 
 type ProblemAnswer = Extract<Answer, { kind: "problem" }>;
 
@@ -80,6 +80,12 @@ for (const { name, run: x, what, before } of cannotRun)
 test("a check that is red in the baseline is asked about; accepted, the run goes on with it", async (t) => {
 	const { run } = await simulate(t, { plans: [draft("a")], checks: [aCheck({ command: "false" })], answer: resolved({ do: "accept" }) });
 	assert.match(run.problems![0].what, /^red in the baseline: health\n/);
+	assert.deepEqual([resolutions(run), run.plans[0].status], [["accept"], "merged"]);
+});
+
+test("a check whose command does not exist is red in the baseline with exit 127, and accepted the run goes on", async (t) => {
+	const { run } = await simulate(t, { plans: [draft("a")], checks: [aCheck({ command: "no-such-command" })], answer: resolved({ do: "accept" }) });
+	assert.match(run.problems![0].what, /^red in the baseline: health\n- `health`: `no-such-command`, exit 127, log /);
 	assert.deepEqual([resolutions(run), run.plans[0].status], [["accept"], "merged"]);
 });
 
@@ -270,4 +276,69 @@ test("a ruling after a drop: the dropped plan and what was skipped for it are bu
 	assert.deepEqual([run.halt, run.plans.map((p) => p.status)], [null, ["merged", "merged"]]);
 	assert.deepEqual(summed(run), [["P1", "drop", undefined], ["P2", "again", "P1"]]);
 	heldOnly(events, 1);
+});
+
+const health = (command: string) => ({ name: "health", source: "AGENTS.md", command });
+
+test("a setup change before the baseline is done again: the new command runs, and the run completes", async (t) => {
+	const setup = { checks: [health("sh check.sh")] };
+	const { run } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "no-such-command" })],
+		answer: resolved({ do: "again", why: "the command had a typo", setup }),
+	});
+	assert.match(run.problems[0].what, /^red in the baseline: health\n- `health`: `no-such-command`, exit 127, log `[^`\n]+`$/);
+	assert.deepEqual([resolutions(run), run.baseline!.results.map((r) => r.ok), run.plans[0].status], [["again"], [true], "merged"]);
+	assert.deepEqual(run.setup_changes.map((c) => [c.problem, c.why, c.patch]), [["P1", "the command had a typo", setup]]);
+});
+
+test("a ruling with a setup change after a halt: the run goes on with the new command and completes", async (t) => {
+	const { run, shown, report } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "no-such-command" })],
+		answer: resolved({ do: "halt", why: "the command is wrong" }, { do: "again" }),
+		then: [{ do: "rule", ruling: "Use the script.", setup: { checks: [health("sh check.sh")] } }],
+	});
+	assert.match(shown[0], /^# demo: halted\n/);
+	assert.deepEqual([run.halt, planOf(run, 1).status], [null, "merged"]);
+	assert.deepEqual(summed(run), [["P1", "halt", undefined], ["P2", "again", "P1"]]);
+	assert.deepEqual(run.setup_changes.map((c) => [c.problem, c.why]), [[null, "Use the script."]]);
+	assert.match(report, /^# demo: complete\n/);
+});
+
+test("a setup change after the baseline: the changed check has no baseline result, and red it is a problem", async (t) => {
+	const { run, events } = await simulate(t, {
+		plans: [draft("a")],
+		checks: [aCheck({ command: "false" })],
+		play: failsOnce,
+		answer: resolved({ do: "accept" }, { do: "again", setup: { checks: [health("false; exit 3")] } }, { do: "again", setup: { checks: [health("sh check.sh")] } }),
+	});
+	assert.deepEqual(run.problems.map((p) => [p.kind, p.resolution!.do]), [["baseline", "accept"], ["step", "again"], ["checks", "again"]]);
+	assert.match(run.problems[2].what, /^red before its merge: health\n- `health`: `false; exit 3`, exit 3, log `[^`\n]+`$/);
+	const compared = events.flatMap((e): Decision[] => (e.type === "decided" && e.decision.kind === "compare" ? [e.decision] : []));
+	assert.deepEqual(compared, [{ kind: "compare", plan: 1, run: 1, check: "health" }]);
+	assert.deepEqual([run.baseline!.results, planOf(run, 1).status], [[], "merged"]);
+});
+
+test("a setup change while another plan's checks run: it does not merge on their result, and they run again with the new command", async (t) => {
+	const flag = path.join(makeTmp(t), "changed");
+	const slow = `if [ -f p2-execute.txt ]; then while [ ! -f '${flag}' ]; do sleep 0.05; done; fi`; // green, once the setup has changed
+	const { run, events } = await simulate(t, {
+		plans: [draft("a", { paths: ["a"] }), draft("b", { paths: ["b"] })],
+		lanes: 2,
+		checks: [aCheck({ command: slow })],
+		play: async (step, _, sim) => {
+			if (step === "p1-execute-2") write(path.dirname(flag), { changed: "" });
+			if (step !== "p1-execute") return {};
+			await until(() => sim.run.doing.some(({ work }) => "stage" in work && work.plan === 2 && work.stage === "merge"), "the checks of plan 2", LONG_MS);
+			return { status: "failed", summary: "no token" };
+		},
+		answer: resolved({ do: "again", setup: { checks: [health("sh check.sh")] } }),
+	});
+	const runs = planOf(run, 2).check_runs.filter((r) => r.stage === "merge");
+	assert.deepEqual(runs.map((r) => r.results.map(({ command, ok }) => [command, ok])), [[[slow, true]], [["sh check.sh", true]]]);
+	const merged = events.findIndex((e) => e.type === "intended" && e.work.do === "merge" && e.work.plan === 2);
+	const checked = events.findLastIndex((e) => e.type === "checked" && e.plan === 2);
+	assert.ok(checked < merged);
+	assert.deepEqual([resolutions(run), run.plans.map((p) => p.status)], [["again"], ["merged", "merged"]]);
 });

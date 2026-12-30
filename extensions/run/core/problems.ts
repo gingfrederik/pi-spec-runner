@@ -1,6 +1,6 @@
 /**
  * What did not end in a success that code recognises. An open problem holds its plan until the orchestrator says what
- * happens. Functions that take `s` change it. A `run.json` from before has no list: nothing is open then.
+ * happens. Functions that take `s` change it.
  */
 import { block, haltAt, planOf } from "./plans.ts";
 import type { Problem, Resolution, Resolve, RunState, Time } from "./state.ts";
@@ -9,16 +9,16 @@ import type { Problem, Resolution, Resolve, RunState, Time } from "./state.ts";
 export const MAX_TRIES = 3;
 
 export function problemOf(s: RunState, id: string): Problem | undefined {
-	return s.problems?.find((p) => p.id === id);
+	return s.problems.find((p) => p.id === id);
 }
 
 export function openProblems(s: RunState): Problem[] {
-	return (s.problems ?? []).filter((p) => !p.resolution);
+	return s.problems.filter((p) => !p.resolution);
 }
 
 /** The last one of this plan; `null`: of the run before its first plan. */
 export function lastProblem(s: RunState, plan: number | null): Problem | null {
-	return s.problems?.findLast((p) => p.plan === plan) ?? null;
+	return s.problems.findLast((p) => p.plan === plan) ?? null;
 }
 
 /** Its last problem is open. */
@@ -28,21 +28,25 @@ export function isHeld(s: RunState, plan: number | null): boolean {
 
 /** The last problem of kind step about this step. */
 export function aboutStep(s: RunState, step: string): Problem | null {
-	return s.problems?.findLast((p) => p.kind === "step" && p.step === step) ?? null;
+	return s.problems.findLast((p) => p.kind === "step" && p.step === step) ?? null;
 }
 
 export function addProblem(s: RunState, { plan, kind, step, what }: Pick<Problem, "plan" | "kind" | "step" | "what">, at: Time): Problem {
-	const problems = (s.problems ??= []);
-	const problem: Problem = { id: `P${problems.length + 1}`, at, plan, kind, step, what, resolution: null };
-	problems.push(problem);
+	const problem: Problem = { id: `P${s.problems.length + 1}`, at, plan, kind, step, what, resolution: null };
+	s.problems.push(problem);
 	return problem;
 }
 
-/** How often `again` and `repair` were taken for this plan and kind since the start, or since the last ruling. */
+/**
+ * How often `again` and `repair` were taken for this plan and kind since the start, or since the last ruling. A problem that
+ * the owner's change of the setup ended is none: nobody answered it.
+ */
 export function tries(s: RunState, p: Pick<Problem, "plan" | "kind">): number {
 	const since = s.resumed.findLast((r) => r.by === "ruling")?.at ?? s.started;
-	return (s.problems ?? []).filter(({ plan, kind, resolution }) =>
-		plan === p.plan && kind === p.kind && (resolution?.do === "again" || resolution?.do === "repair") && resolution.at >= since).length;
+	const unanswered = s.setup_changes.flatMap((change) => change.ended ?? []);
+	return s.problems.filter(({ id, plan, kind, resolution }) =>
+		plan === p.plan && kind === p.kind && (resolution?.do === "again" || resolution?.do === "repair") && resolution.at >= since &&
+		!unanswered.includes(id)).length;
 }
 
 export function allowed(s: RunState, p: Problem): Resolve[] {
@@ -81,9 +85,8 @@ export function resolve(s: RunState, id: string, answer: Omit<Resolution, "at">,
 
 /** Ended in `halt` or `drop`, and no later problem reopens it. */
 export function toReopen(s: RunState): Problem[] {
-	const problems = s.problems ?? [];
-	return problems.filter((p) =>
-		(p.resolution?.do === "halt" || p.resolution?.do === "drop") && !problems.some((x) => x.reopens === p.id));
+	return s.problems.filter((p) =>
+		(p.resolution?.do === "halt" || p.resolution?.do === "drop") && !s.problems.some((x) => x.reopens === p.id));
 }
 
 /** Adds an open copy of each of those, with `reopens`. Returns the copies. */

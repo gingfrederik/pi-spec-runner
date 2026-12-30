@@ -79,7 +79,7 @@ export class Sim implements Multiplexer {
 		writeJson(files.process, record);
 		const session_file = path.join(files.root, "session.jsonl");
 		const state: StepState = {
-			ending: null, error: null, answered: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, told: [], start: { head: "", dirty: "" },
+			ending: null, error: null, refusals: 0, problems: null, reminders: 0, refused_stop: null, told: [], start: { head: "", dirty: "" },
 			...readIntact<StepState>(files.state), session_id, session_file, at: new Date().toISOString(), busy: true, tools: [],
 		};
 		writeJson(files.state, state);

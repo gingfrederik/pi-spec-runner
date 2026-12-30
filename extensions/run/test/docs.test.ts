@@ -93,6 +93,23 @@ test("the README names every tool that the owner's word can start, and both kind
 	assert.match(example, /`\/skill:[a-z-]+`/);
 });
 
+test("the README says how the setup changes during a run, and nothing of an outage that is waited out", () => {
+	const readme = read("README.md").replace(/\s+/g, " ");
+	const gone = ["only a new run helps", "waited out", "for up to 8 days", "(`env`)", "because a ruling on that does not change the command"];
+	for (const words of gone) assert.ok(!readme.includes(words), words);
+	for (const words of ["`setup`", "ends with an error", "`timeout_min`", "`auto-resume` has paused"]) assert.ok(readme.includes(words), words);
+	// What a change of a check means for the checks that ran before it, and for an open question about the baseline.
+	const said = [
+		"when a change adds a check, replaces a check's command or prompt, or brings a check to a place where it did not run",
+		"run again before it merges, the sessions of its prompt checks too",
+		"also when the orchestrator was asked about a red baseline and had not answered yet",
+		"So they do when a change sets or removes a variable",
+		"stays out while it is for the same files",
+		"a plan whose red checks the orchestrator was asked about: they run again with it, and that is none of the 3 tries",
+	];
+	for (const words of said) assert.ok(readme.includes(words), words);
+});
+
 test("the toy's check fails once, then passes when the word is in `docs/usage.md`", async (t) => {
 	const repo = makeToy(t);
 	const lanes = ["one", "two"].map((name) => path.join(path.dirname(repo), name));

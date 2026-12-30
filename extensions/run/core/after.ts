@@ -6,18 +6,18 @@
  * merges, or it is refused with a reason. Nothing is repaired here: the owner reads why, and can give
  * feedback and order the merge again.
  */
-import { pathProblems } from "./answers.ts";
-import { promptDue, redNow, verdict } from "./checks.ts";
+import { pathProblems, setupPatchProblems } from "./answers.ts";
+import { outdatedIn, promptDue, redNow, verdict } from "./checks.ts";
 import { isBusy, launchOutside, MAX_GAP_PLANS, sessionDue } from "./end.ts";
 import { working } from "./lanes.ts";
 import { addPlan, haltAt, inTail, lastEndStep, planOf, stopOf } from "./plans.ts";
 import { reopen, toReopen } from "./problems.ts";
-import type { Work } from "./protocol.ts";
+import type { SetupPatch, Work } from "./protocol.ts";
 import { allowsParallel, deliveryTarget, type Delivery, type Plan, type RunState, type Step, type Time } from "./state.ts";
 import { sameStopPoint } from "./stop.ts";
 
 export type Order =
-	| { do: "rule"; ruling: string }
+	| { do: "rule"; ruling: string; setup?: SetupPatch }
 	| { do: "feedback"; scope: string; paths: string[] }
 	| { do: "integrate"; target_branch?: string };
 
@@ -34,6 +34,7 @@ export function orderProblems(state: RunState, order: Order): string[] {
 					? []
 					: ["The run did not halt and no plan was dropped, so there is nothing to rule on: take it as feedback."]),
 				...(order.ruling.trim() ? [] : ["The ruling is empty: write what the owner decided."]),
+				...setupPatchProblems(state, order.setup),
 			];
 		case "feedback":
 			return [
@@ -80,6 +81,10 @@ export function rule(s: RunState, ruling: string, at: Time): void {
 	}
 	if (halt?.why === "stop_point" && halt.plan === null) lastEndStep(s).ruling = ruling;
 
+	// A plan that was skipped for a dropped one was in no revision since: what merged meanwhile can change it. One that the halt
+	// skipped needs none: it was pending at every merge, so it was in that revision, or that one is still due.
+	const lastMerged = s.plans.filter((p) => p.merged).sort((a, b) => Date.parse(a.merged!.at) - Date.parse(b.merged!.at)).at(-1);
+	if (lastMerged && s.plans.some((p) => p.status === "skipped" && p.why?.by === "dependency")) lastMerged.revision = "due";
 	for (const plan of s.plans) {
 		if (plan.status === "skipped") Object.assign(plan, { status: "pending", why: null });
 		else if (goesOn(plan)) Object.assign(plan, { status: "running", why: null });
@@ -104,10 +109,10 @@ export function feedBack(s: RunState, scope: string, paths: string[], at: Time):
 	addPlan(s, "feedback", { slug: `feedback-${k}`, scope, paths });
 }
 
-/** Changes `s`. The model has just passed the order on, so it can be reached. */
+/** Changes `s`: the run goes on. */
 function resume(s: RunState, by: RunState["resumed"][number]["by"], text: string, at: Time): void {
 	s.resumed.push({ ended: s.ended!, at, by, text });
-	Object.assign(s, { ended: null, outage: null });
+	s.ended = null;
 }
 
 /** Changes `s`: there is work on the plans again. */
@@ -166,6 +171,7 @@ export function deliveryWork(state: RunState): Work | null {
 	const delivery = openDelivery(state);
 	if (!delivery || isBusy(state, delivery.checks)) return null;
 	const { d, moved, conflict, steps, checks } = delivery;
+	if (checks && outdatedIn(state, checks).length) return { do: "verify", plan: "main" };
 	const session = sessionDue(`main${d}`, d, delivery);
 	if (session) return session;
 	// Git goes first: it also ends what an earlier session left unfinished.
@@ -191,7 +197,7 @@ export function refuse(delivery: Delivery, reason: string): void {
 /** Changes `s`: refuses the delivery when its checks are not green. `apply` calls it after every event. */
 export function refuseWhenRed(s: RunState): void {
 	const delivery = openDelivery(s);
-	if (!delivery?.checks || s.doing.length) return;
+	if (!delivery?.checks || s.doing.length || outdatedIn(s, delivery.checks).length) return; // outdated: they run again first
 	const { checks, steps } = delivery;
 	const red = redNow(s, checks, steps);
 	const lost = promptDue(checks, steps) === null ? verdict(s, checks).missing : [];

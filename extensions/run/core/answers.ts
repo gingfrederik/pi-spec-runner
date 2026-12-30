@@ -2,8 +2,9 @@
 import { changed, newPlan } from "./plans.ts";
 import { choiceItems, ownerItems } from "./outcome.ts";
 import { allowed, MAX_TRIES, problemOf, triedFor, tries } from "./problems.ts";
-import type { Answer, CheckDraft, Decision, EnvPatch, PlanChange, PlanDraft } from "./protocol.ts";
+import type { Answer, CheckDraft, Decision, PlanChange, PlanDraft, SetupPatch } from "./protocol.ts";
 import { isEnglish, LABELS } from "./report.ts";
+import { isEmptyPatch } from "./setup.ts";
 import { allowsParallel, hasLaneSlots, type Plan, type Problem, type Resolve, type RunState, type Setup } from "./state.ts";
 import { inSpec } from "./stop.ts";
 
@@ -44,7 +45,7 @@ export function answerProblems(state: RunState, decision: Decision, answer: Answ
 }
 
 /** What is wrong with the answer to an open problem. */
-function resolveProblems(state: RunState, problem: Problem, { do: what, why, note = "", instructions = "" }: Extract<Answer, { kind: "problem" }>): string[] {
+function resolveProblems(state: RunState, problem: Problem, { do: what, why, note = "", instructions = "", setup }: Extract<Answer, { kind: "problem" }>): string[] {
 	const takes = allowed(state, problem);
 	const problems = blank(why) ? ["why is empty: say what the answer rests on. The owner reads it in the report."] : [];
 	if (!takes.includes(what)) {
@@ -57,7 +58,18 @@ function resolveProblems(state: RunState, problem: Problem, { do: what, why, not
 	}
 	if (what === "repair" && blank(instructions))
 		problems.push("instructions is empty: say what the repair step has to do. It does not see your session.");
-	return [...problems, ...unreadProblems(problem, what, takes.includes("repair"), { note, instructions })];
+	return [
+		...problems,
+		...unreadProblems(problem, what, takes.includes("repair"), { note, instructions }),
+		...(setup && !isEmptyPatch(setup) ? patchProblems(state, what, takes.includes("again"), setup) : []),
+	];
+}
+
+/** Only work that is done again sees the change. With another answer it would look applied, and nothing would run with it. */
+function patchProblems(state: RunState, what: Resolve, mayAgain: boolean, setup: SetupPatch): string[] {
+	if (what === "again" || what === "repair") return setupPatchProblems(state, setup);
+	const instead = mayAgain ? ", or answer `again`" : "";
+	return [`setup is not applied with \`${what}\`: it changes the setup before the failed work is done again. Leave it out${instead}.`];
 }
 
 /**
@@ -69,7 +81,8 @@ function unreadProblems({ kind }: Problem, what: Resolve, mayRepair: boolean, { 
 	const redone = what === "again" || what === "repair";
 	if (!blank(note) && kind !== "step") {
 		const instead = what === "repair" ? ", and say it in `instructions`" : mayRepair && redone ? ", or answer `repair` and say it in `instructions`" : "";
-		problems.push(`note is not read for this problem: it goes into the prompt of a step that is done again, and no step failed here. Leave it out${instead}.`);
+		const bySetup = redone ? " What a command or a check needs, change with `setup`." : "";
+		problems.push(`note is not read for this problem: it goes into the prompt of a step that is done again, and no step failed here. Leave it out${instead}.${bySetup}`);
 	} else if (!blank(note) && !redone)
 		problems.push(`note is not read with \`${what}\`: it goes into the prompt of the step that is done again. Leave it out.`);
 	if (!blank(instructions) && what !== "repair") {
@@ -82,16 +95,16 @@ function unreadProblems({ kind }: Problem, what: Resolve, mayRepair: boolean, { 
 /** What is wrong with what the owner said during the run, as `noted` would record it. */
 export function noteProblems(
 	state: RunState,
-	{ notes, changes, env }: { notes: string[]; changes: PlanChange[]; env?: EnvPatch },
+	{ notes, changes, setup }: { notes: string[]; changes: PlanChange[]; setup?: SetupPatch },
 	spec: string,
 ): string[] {
-	const envKeys = Object.keys(env ?? {});
-	if (!notes.length && !changes.length && !envKeys.length)
-		return ["There is nothing to record: give a note, a change of a plan, or an env update."];
+	const unchanged = isEmptyPatch(setup);
+	if (!notes.length && !changes.length && unchanged)
+		return ["There is nothing to record: give a note, a change of a plan, or a change of the setup."];
 	return [
 		...(notes.some(blank) ? ["A note is empty: write what the owner said, or leave it out."] : []),
-		...(envKeys.length && !state.setup ? ["Cannot update env before setup is settled."] : []),
-		...envNameProblems(envKeys),
+		...(!unchanged && notes.every(blank) ? ["A change of the setup needs its reason: say in a note what the owner decided."] : []),
+		...setupPatchProblems(state, setup),
 		...reviseProblems(state, changes, spec),
 	];
 }
@@ -157,7 +170,32 @@ function choiceProblems(state: RunState, { key_choices }: Extract<Answer, { kind
 	];
 }
 
+/** What is wrong with a change of the setup; [] when it can be applied, or when it changes nothing. */
+export function setupPatchProblems(state: RunState, patch: SetupPatch = {}): string[] {
+	if (isEmptyPatch(patch)) return [];
+	if (!state.setup) return ["There is no setup yet that could change. Leave `setup` out: the answer to the decision `setup` settles it."];
+	const { env = {}, checks = [], max_lanes } = patch;
+	// Its result would be of the setup before, and pass for one of the setup after.
+	const running = state.doing.some(({ work }) => work.do === "baseline");
+	return [
+		...(running ? ["The baseline runs with the setup as it was. Send the change again when it has ended."] : []),
+		...checkProblems(checks),
+		...maxLanesProblems(max_lanes, state.setup.lane_env),
+		...envNameProblems(Object.keys(env)),
+	];
+}
+
 function setupProblems({ checks, env, lane_env, max_lanes }: Pick<Setup, "env" | "lane_env" | "max_lanes"> & { checks: CheckDraft[] }): string[] {
+	const noLane = "lane_env needs one object per lane, at least one (use [{}] when lanes need no extra variables).";
+	return [
+		...checkProblems(checks),
+		...(lane_env.length < 1 ? [noLane] : []),
+		...maxLanesProblems(max_lanes, lane_env),
+		...envNameProblems([env, ...lane_env].flatMap(Object.keys)),
+	];
+}
+
+function checkProblems(checks: CheckDraft[]): string[] {
 	const problems: string[] = [];
 	if (new Set(checks.map((c) => c.name)).size < checks.length) problems.push("Check names must be unique.");
 	for (const { name, source, command = "", prompt = "", at, timeout_min } of checks) {
@@ -168,16 +206,15 @@ function setupProblems({ checks, env, lane_env, max_lanes }: Pick<Setup, "env" |
 		if (blank(source)) problems.push(`Check ${name} has no source: name the file that asks for it, and drop a check no file asks for.`);
 		if (!blank(command) && timeout_min !== undefined && !(timeout_min > 0)) problems.push(`Check ${name} needs a timeout of more than 0 minutes.`);
 	}
-	if (lane_env.length < 1)
-		problems.push("lane_env needs one object per lane, at least one (use [{}] when lanes need no extra variables).");
-	if (max_lanes !== undefined && max_lanes !== null) {
-		if (!Number.isInteger(max_lanes) || max_lanes < 1)
-			problems.push("max_lanes must be a positive integer, or null for unlimited.");
-		else if (hasLaneSlots(lane_env) && max_lanes > lane_env.length)
-			problems.push(`max_lanes (${max_lanes}) cannot exceed the number of lane_env entries (${lane_env.length}).`);
-	}
-	problems.push(...envNameProblems([env, ...lane_env].flatMap(Object.keys)));
 	return problems;
+}
+
+function maxLanesProblems(max_lanes: Setup["max_lanes"], lane_env: Setup["lane_env"]): string[] {
+	if (max_lanes === undefined || max_lanes === null) return [];
+	if (!Number.isInteger(max_lanes) || max_lanes < 1) return ["max_lanes must be a positive integer, or null for unlimited."];
+	return hasLaneSlots(lane_env) && max_lanes > lane_env.length
+		? [`max_lanes (${max_lanes}) cannot exceed the number of lane_env entries (${lane_env.length}).`]
+		: [];
 }
 
 function splitProblems(state: RunState, drafts: PlanDraft[], spec: string): string[] {

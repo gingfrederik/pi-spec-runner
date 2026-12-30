@@ -1,7 +1,8 @@
 /** What an event means for the state. The only place that changes it. */
 import { deliver, feedBack, openDelivery, orderProblems, refuse, refuseWhenRed, rule, takeConflict } from "./after.ts";
-import { isPrompt, mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
-import { isDue, retryAt, sameDecision } from "./decisions.ts";
+import { setupPatchProblems } from "./answers.ts";
+import { allCommands, mayCheckAgain, problemWhenRed, redLines } from "./checks.ts";
+import { isDue, sameDecision } from "./decisions.ts";
 import { closeRound } from "./end.ts";
 import { tipCounts } from "./outcome.ts";
 import {
@@ -11,6 +12,7 @@ import { addProblem } from "./problems.ts";
 import type { Launch, RunEvent, Work } from "./protocol.ts";
 import { takeReport } from "./reports.ts";
 import { settle } from "./settle.ts";
+import { changeSetup } from "./setup.ts";
 import type { Audit, CheckRun, RunState, Step, Time } from "./state.ts";
 
 /** What the owner orders after the end. */
@@ -25,11 +27,7 @@ export function apply(state: RunState, event: RunEvent): RunState {
 	endPlansOfHalt(s);
 	closeRound(s);
 	refuseWhenRed(s);
-	if (s.decision && !isDue(s, s.decision.decision)) {
-		s.decision = null;
-		// Nobody tries to reach the model any more. After a fallback the outage still counts for the next decision.
-		if (event.type !== "fell_back") s.outage = null;
-	}
+	if (s.decision && !isDue(s, s.decision.decision)) s.decision = null;
 	return s;
 }
 
@@ -42,11 +40,6 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "baseline_done": {
 			if (!finished(s, "baseline")) return false;
 			s.baseline = { results: e.results, at: e.at };
-			for (const { check: name, timed_out, limit_min } of e.results) {
-				const check = s.setup?.checks.find((c) => c.name === name);
-				// Green or red, it finished within the longer limit. One that ran out of that too keeps its own: `again` would multiply it each time.
-				if (!timed_out && check && !isPrompt(check) && limit_min !== null) check.timeout_min = limit_min;
-			}
 			const red = e.results.filter((r) => !r.ok).map((r) => r.check);
 			if (red.length) {
 				const what = [`red in the baseline: ${red.join(", ")}`, ...redLines(s.setup!, e.results)].join("\n");
@@ -71,11 +64,13 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 
 		case "checked": {
-			const work = s.doing.map((d) => d.work).find((w) => w.do === "verify" && w.plan === e.plan);
-			if (!work || !finished(s, workKey(work))) return false;
+			const begun = s.doing.find(({ work }) => work.do === "verify" && work.plan === e.plan);
+			if (!begun || !finished(s, workKey(begun.work))) return false;
+			const { work, changes = 0 } = begun;
 			const { results, prompts } = e;
 			const checked = (stage: CheckRun["stage"], steps: Step[]): CheckRun => ({
-				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null,
+				stage, results, prompts, compared: [], after: steps.at(-1)?.name ?? null, changes,
+				...(e.left_out?.length ? { left_out: e.left_out } : {}),
 				...(e.commit !== undefined && { commit: e.commit }), ...(e.not_done !== undefined && { not_done: e.not_done }),
 			});
 			if ("stage" in work) {
@@ -105,6 +100,8 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "launch_failed": {
 			const step = stepOf(s, e.step)?.step;
 			if (!step || !finished(s, e.step)) return false;
+			// Nobody needs the session of a check that is a command now: the checks run again in its place, and that is no failure.
+			if (step.kind === "check" && allCommands(s.setup!).some((c) => c.name === step.check)) return true;
 			step.launch_failures++;
 			if (didNotOpen(step))
 				takeReport(s, e.step, {
@@ -116,8 +113,6 @@ function change(s: RunState, e: RunEvent): boolean {
 		case "reported":
 			if (!finished(s, e.step)) return false;
 			takeReport(s, e.step, e.report, e.at);
-			// Steps use the same model, so it is back. Code reports `failed` for a step whose model said nothing.
-			if (e.report.status !== "failed") s.outage = null;
 			return true;
 
 		case "merged":
@@ -135,7 +130,7 @@ function change(s: RunState, e: RunEvent): boolean {
 
 		case "merge_failed":
 			if (!finished(s, `merge ${e.plan}`)) return false;
-			if (e.stale && mayCheckAgain(planOf(s, e.plan))) return true; // the checks come first
+			if (e.stale && mayCheckAgain(s, planOf(s, e.plan))) return true; // the checks come first
 			addProblem(s, { plan: e.plan, kind: "merge", step: null, what: e.reason }, e.at);
 			return true;
 
@@ -154,7 +149,6 @@ function change(s: RunState, e: RunEvent): boolean {
 			const { id, step, text } = e;
 			if (!isDoing(s, step) || s.questions.some((q) => q.id === id)) return false;
 			s.questions.push({ id, step, text, asked: e.at, answer: null, delivered: false });
-			s.outage = null; // the step's model answers, and it is the same one
 			return true;
 		}
 
@@ -170,6 +164,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			if (!due || s.decision?.turn) return false;
 			s.decision ??= { decision: e.decision, turn: true, missed: 0, refused: 0 };
 			s.decision.turn = true;
+			delete s.decision.errored;
 			return true;
 		}
 
@@ -177,24 +172,24 @@ function change(s: RunState, e: RunEvent): boolean {
 			const open = s.decision;
 			if (!open?.turn || !sameDecision(open.decision, e.decision)) return false;
 			open.turn = false;
-			if (e.ending === "outage") s.outage = { since: s.outage?.since ?? e.at, retry_at: retryAt(e.at) };
-			if (e.ending === "no_call" || e.ending === "other") {
-				open.missed++;
-				s.outage = null;
-			}
+			if (e.ending === "error") open.errored = true;
+			if (e.ending === "no_call" || e.ending === "other") open.missed++;
 			return true;
 		}
+
+		case "turn_ok":
+			if (!s.decision?.errored) return false;
+			delete s.decision.errored;
+			return true;
 
 		case "call_refused":
 			if (!s.decision || !sameDecision(s.decision.decision, e.decision)) return false;
 			s.decision.refused++;
-			s.outage = null; // the model answers
 			return true;
 
 		case "decided":
 			if (!isDue(s, e.decision)) return false;
 			settle(s, e.decision, e.answer, e.at);
-			s.outage = null;
 			return true;
 
 		case "fell_back":
@@ -202,20 +197,13 @@ function change(s: RunState, e: RunEvent): boolean {
 			settle(s, e.decision, null, e.at);
 			return true;
 
-		case "noted": {
-			const envEntries = e.env ? Object.entries(e.env) : [];
-			if (envEntries.length) {
-				if (!s.setup) return false;
-				for (const [key, value] of envEntries) {
-					if (value === null) delete s.setup.env[key];
-					else s.setup.env[key] = value;
-				}
-			}
+		case "noted":
+			if (setupPatchProblems(s, e.setup).length) return false;
 			s.notes.push(...e.notes);
 			s.choices.push(...e.choices);
 			changePlans(s, e.changes);
+			if (e.setup) changeSetup(s, e.setup, { problem: null, why: e.notes.join(" ") }, e.at);
 			return true;
-		}
 
 		case "warned":
 			if (s.warnings.includes(e.text)) return false;
@@ -223,9 +211,10 @@ function change(s: RunState, e: RunEvent): boolean {
 			return true;
 
 		case "ruled":
-			if (orderProblems(s, { do: "rule", ruling: e.ruling }).length) return false;
+			if (orderProblems(s, { do: "rule", ruling: e.ruling, setup: e.setup }).length) return false;
 			s.choices.push(...e.choices);
 			rule(s, e.ruling, e.at);
+			if (e.setup) changeSetup(s, e.setup, { problem: null, why: e.ruling }, e.at);
 			return true;
 
 		case "fed_back":
@@ -263,7 +252,7 @@ function change(s: RunState, e: RunEvent): boolean {
 			const step = isDoing(s, e.step) ? stepOf(s, e.step)?.step : null;
 			if (!step) return false;
 			Object.assign(step, { handle: null, opened: e.at });
-			if (e.counts) step.reopened++;
+			step.reopened++;
 			return true;
 		}
 	}
@@ -279,7 +268,8 @@ function finished(s: RunState, key: string): boolean {
 
 function intend(s: RunState, work: Work, session_id: string | null, at: Time): boolean {
 	if (isDoing(s, workKey(work))) return false;
-	s.doing.push({ work, since: at });
+	// The host reads the setup when it does the work, so what a change brings before that can be in the checks: `outdatedIn` looks at what ran.
+	s.doing.push({ work, since: at, ...(work.do === "verify" && { changes: s.setup_changes.length }) });
 	if (work.do === "start_plan") Object.assign(planOf(s, work.plan), { status: "running", lane: work.lane });
 	if (work.do === "launch") openStep(s, work, session_id ?? "", at);
 	if (isTail(work) && "plan" in work && typeof work.plan === "number") s.integrating = work.plan;

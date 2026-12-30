@@ -10,7 +10,7 @@ import { stepOf } from "../core/plans.ts";
 import {
 	aboutStep, addProblem, allowed, isHeld, lastProblem, openProblems, problemOf, reopen, resolve, toReopen, tries, whereOf,
 } from "../core/problems.ts";
-import type { Answer } from "../core/protocol.ts";
+import type { Answer, PlanDraft } from "../core/protocol.ts";
 import type { CheckResult, Problem, Resolve, RunState } from "../core/state.ts";
 import { blockers, draft, Host, stopAt } from "./host.ts";
 
@@ -42,11 +42,10 @@ function atReview(): Host {
 	return h;
 }
 
-test("a run.json from before has no list: nothing is open, and the first problem makes it", () => {
-	const s = two();
-	delete s.problems;
-	assert.deepEqual([openProblems(s), lastProblem(s, 1), isHeld(s, null), toReopen(s), aboutStep(s, "p1-plan")], [[], null, false, [], null]);
-	assert.deepEqual(addProblem(s, checks, AT), { id: "P1", at: AT, ...checks, resolution: null });
+test("an answer that the engine would refuse fails the test that sends it", () => {
+	const h = started();
+	h.report("p1-plan", { status: "failed" });
+	assert.throws(() => h.resolve("accept"), /is not for this problem/);
 });
 
 test("problems are numbered, and an open one holds its plan and no other", () => {
@@ -221,8 +220,9 @@ test("a note or instructions that nothing would read is refused, and says where 
 		answerProblems(s, { kind: "problem", id }, { kind: "problem", why: "w", ...answer }, "");
 	const red = addProblem(s, checks, AT);
 	const noStep = "note is not read for this problem: it goes into the prompt of a step that is done again, and no step failed here. Leave it out";
-	assert.deepEqual(refused(red, { do: "again", note: "run it with PATH=/opt/bin:$PATH" }), [`${noStep}, or answer \`repair\` and say it in \`instructions\`.`]);
-	assert.deepEqual(refused(red, { do: "repair", instructions: "pin it", note: "use node 24" }), [`${noStep}, and say it in \`instructions\`.`]);
+	const bySetup = "What a command or a check needs, change with `setup`.";
+	assert.deepEqual(refused(red, { do: "again", note: "run it with PATH=/opt/bin:$PATH" }), [`${noStep}, or answer \`repair\` and say it in \`instructions\`. ${bySetup}`]);
+	assert.deepEqual(refused(red, { do: "repair", instructions: "pin it", note: "use node 24" }), [`${noStep}, and say it in \`instructions\`. ${bySetup}`]);
 	assert.deepEqual(refused(red, { do: "again", instructions: "pin it" }), [
 		"instructions is not read with `again`: only the step of a `repair` gets it. Leave it out, or answer `repair`.",
 	]);
@@ -232,7 +232,7 @@ test("a note or instructions that nothing would read is refused, and says where 
 	assert.deepEqual(refused(red, { do: "again", note: " ", instructions: "" }), []);
 	const start = addProblem(s, { plan: 2, kind: "start", step: null, what: "no worktree" }, AT);
 	assert.deepEqual(refused(start, { do: "again", note: "x", instructions: "y" }), [
-		`${noStep}.`, "instructions is not read with `again`: only the step of a `repair` gets it. Leave it out.",
+		`${noStep}. ${bySetup}`, "instructions is not read with `again`: only the step of a `repair` gets it. Leave it out.",
 	]);
 
 	const failed = addProblem(s, { plan: 1, kind: "step", step: "p1-plan", what: "p1-plan failed" }, AT);
@@ -265,7 +265,7 @@ function redBaseline(): Host {
 
 test("a red baseline is a problem that names each red check; accepted, it is the baseline", () => {
 	const h = redBaseline();
-	assert.equal(h.state.problems![0].what, "red in the baseline: lint\n- `lint`: `lint`, log `baseline.log`");
+	assert.equal(h.state.problems![0].what, "red in the baseline: lint\n- `lint`: `lint`, exit 1, log `baseline.log`");
 	assert.deepEqual(h.next(), []); // no split yet
 	assert.equal(h.resolve("accept")[0], "ask split");
 	assert.equal(h.state.baseline!.results.find((r) => r.check === "lint")!.ok, false);
@@ -277,42 +277,35 @@ test("a red baseline that is done again runs again, and is asked about again", (
 	assert.deepEqual(h.state.problems!.map((p) => [p.id, p.resolution?.do ?? null]), [["P1", "again"], ["P2", null]]);
 });
 
-test("a check that hangs in the baseline keeps its time limit, also when the baseline is done again", () => {
-	const h = new Host({ plans: [draft("a")] });
-	const limit = () => h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min);
-	const work = h.work.bind(h);
-	// As `runBaseline` does it: the second try has 4 times the limit, and here it hangs too.
-	h.work = (w) => (w.do === "baseline"
-		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: true, log: "l", limit_min: 4 * Number(limit()[0]) }] })
-		: work(w));
-	h.holdProblems();
-	h.go();
-	assert.deepEqual([h.state.baseline!.results[0].limit_min, limit()], [240, [60]]);
-	h.resolve("again");
-	assert.deepEqual([h.state.problems!.length, h.state.baseline!.results[0].limit_min, limit()], [2, 240, [60]]);
-});
-
-test("a check that is red in the baseline, but finished within the longer limit, keeps that limit", () => {
+test("a check that ran out of time in the baseline keeps its limit, and its problem says how it ended", () => {
 	const h = new Host({ plans: [draft("a")] });
 	const work = h.work.bind(h);
 	h.work = (w) => (w.do === "baseline"
-		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: false, log: "l", limit_min: 240 }] })
+		? h.send({ type: "baseline_done", results: [{ check: "test", ok: false, timed_out: true, ending: "stopped after 60 minutes", log: "l" }] })
 		: work(w));
 	h.holdProblems();
 	h.go();
-	assert.deepEqual(h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min), [240]);
+	assert.deepEqual(h.state.setup!.checks.map((c) => "timeout_min" in c && c.timeout_min), [60]);
+	assert.equal(h.state.problems[0].what, "red in the baseline: test\n- `test`: `test`, stopped after 60 minutes, log `l`");
 });
 
-test("a red check is named with its command and its log, and a prompt check with its session", () => {
+test("a red check is named with its command, its ending and its log, and a prompt check with its session", () => {
 	const h = new Host({ plans: [draft("a")], checks: ["test", "lint", "types"], prompts: ["look", "call"] });
 	h.go();
-	const red = (check: string, x: Partial<CheckResult> = {}): CheckResult => ({ check, ok: false, timed_out: false, log: `${check}.log`, limit_min: null, ...x });
-	const results = [red("test"), red("lint", { timed_out: true }), red("types", { ok: true }), red("look", { log: "", step: "p1-check1" }), red("call")];
+	const red = (check: string, x: Partial<CheckResult> = {}): CheckResult => ({ check, ok: false, timed_out: false, ending: "exit 1", log: `${check}.log`, ...x });
+	const results = [
+		red("test"), red("lint", { timed_out: true, ending: "stopped after 60 minutes" }), red("types", { ok: true, ending: "exit 0" }),
+		red("look", { ending: "", log: "", step: "p1-check1" }), red("call", { ending: "" }),
+	];
 	assert.deepEqual(redLines(h.state.setup!, results), [
-		"- `test`: `test`, log `test.log`",
-		"- `lint`: `lint`, timed out, log `lint.log`",
+		"- `test`: `test`, exit 1, log `test.log`",
+		"- `lint`: `lint`, stopped after 60 minutes, log `lint.log`",
 		"- `look`: its session `p1-check1` found what must not merge",
 		"- `call`, log `call.log`", // the checks could not be done, so it had no session
+	]);
+	// The command that ran, also when the setup has another one now, or a prompt.
+	assert.deepEqual(redLines(h.state.setup!, [red("test", { command: "npm tset", ending: "exit 127" }), red("look", { command: "sh look.sh" })]), [
+		"- `test`: `npm tset`, exit 127, log `test.log`", "- `look`: `sh look.sh`, exit 1, log `look.log`",
 	]);
 });
 
@@ -323,7 +316,7 @@ test("a repair works on the problem, and the checks run after it", () => {
 	h.alwaysRed["p1 merge"] = ["test"];
 	assert.deepEqual(h.report("p1-review1"), ["verify p1 merge", "ask problem"]);
 	assert.deepEqual([h.plan(1).status, h.plan(1).lane, h.next()], ["running", 0, []]);
-	assert.equal(h.state.problems![0].what, "red before its merge: test\n- `test`: `test`, log `p1 merge.log`");
+	assert.equal(h.state.problems![0].what, "red before its merge: test\n- `test`: `test`, exit 1, log `p1 merge.log`");
 	assert.deepEqual(h.resolve("repair", { instructions: "Mend the parser." }), ["p1-repair"]);
 	assert.deepEqual([stepOf(h.state, "p1-repair")!.step.problem, h.state.integrating], ["P1", 1]);
 	assert.deepEqual(h.report("p1-repair"), ["verify p1 merge", "ask problem"]); // red again: P2
@@ -391,7 +384,7 @@ test("a problem of red checks names only what counts as red", () => {
 	h.red["p1 start"] = ["test", "lint"];
 	h.go();
 	assert.deepEqual(h.state.problems!.map((p) => p.what.split("\n").slice(0, 2)).at(-1), [
-		"red before its first step: test", "- `test`: `test`, log `p1 start.log`",
+		"red before its first step: test", "- `test`: `test`, exit 1, log `p1 start.log`",
 	]);
 	assert.doesNotMatch(h.state.problems!.at(-1)!.what, /lint/);
 });
@@ -689,6 +682,34 @@ test("a ruling after a drop: the plan runs again, its dependent is pending, and 
 	assert.deepEqual(h.resolve("again"), ["p1-execute-2"]);
 	h.finish();
 	assert.deepEqual(h.state.plans.map((p) => p.status), ["merged", "merged"]);
+});
+
+test("a plan that a ruling makes pending again is revised for what merged while it was skipped", () => {
+	const h = new Host({ plans: [draft("a"), draft("b"), draft("c", { depends_on: [1] })] });
+	h.finish({ "p1-execute": noBrowser });
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["blocked", "merged", "skipped"]);
+	assert.ok(!h.log.includes("ask revise p2"));
+	h.holdProblems();
+	h.rule();
+	assert.deepEqual(h.state.plans.map((p) => p.status), ["running", "merged", "pending"]);
+	assert.ok(dueDecisions(h.state).some((d) => d.kind === "revise" && d.plan === 2), JSON.stringify(dueDecisions(h.state)));
+	assert.deepEqual(h.resolve("again"), ["ask revise p2", "p1-execute-2"]);
+});
+
+test("a ruling asks for the revision only after the plan that merged last, and for none when it makes no plan pending or nothing has merged", () => {
+	const revisions = (h: Host) => dueDecisions(h.state).filter((d) => d.kind === "revise");
+	const ruled = (plans: PlanDraft[], failed: string) => {
+		const h = new Host({ plans });
+		h.finish({ [failed]: noBrowser });
+		h.holdProblems();
+		h.rule();
+		return h;
+	};
+	const waits = draft("d", { depends_on: [1] });
+	// Plan 3 merges before plan 2, which waits for it.
+	assert.deepEqual(revisions(ruled([draft("a"), draft("b", { depends_on: [3] }), draft("c"), waits], "p1-execute")), [{ kind: "revise", plan: 2 }]);
+	assert.deepEqual(revisions(ruled([draft("a"), draft("b")], "p1-execute")), []);
+	assert.deepEqual(revisions(ruled([draft("a"), waits], "p1-execute")), []);
 });
 
 test("a ruling after a halt for a problem: asked again, and the limit counts anew", () => {

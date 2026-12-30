@@ -2,8 +2,9 @@
  * The round at the end of a run: the audit, then the checks that the repo wants at the end, then one
  * gap plan for what both found. One after the other, because they share the integration worktree.
  */
-import { commandsAt, promptDue, promptsAt, verdict } from "./checks.ts";
+import { askedAt, outdatedIn, promptDue, verdict } from "./checks.ts";
 import { oneLine } from "./markdown.ts";
+import { auditsDone, tipCounts } from "./outcome.ts";
 import { addPlan, nextName, openAuditStop } from "./plans.ts";
 import type { Facts, Launch, Work } from "./protocol.ts";
 import type { Audit, CheckRun, RunState, Step, StepKind } from "./state.ts";
@@ -21,11 +22,15 @@ export function endWork(state: RunState, { stale }: Pick<Facts, "stale">): Work 
 	return launchOutside(g, `audit${g}`, "audit");
 }
 
-/** Changes `s`: closes the round when it is over, and adds the gap plan. `apply` calls it after every event. */
+/** Changes `s`: closes the round when it is over, and adds the gap plan. Or opens it again (`checksAgain`). `apply` calls it after every event. */
 export function closeRound(s: RunState): void {
 	const round = s.audits.at(-1);
 	if (!round || s.halt || waits(s)) return;
 	if (isOvertaken(s, round)) return void Object.assign(round, { closed: true, overtaken: true });
+	if (checksAgain(s, round)) {
+		round.closed = false;
+		s.opening = null; // it was about the old result
+	}
 	if (round.closed || roundWork(s, round)) return;
 	round.closed = true;
 	const red = round.checks && round.checks.not_done === undefined ? verdict(s, round.checks).failing : [];
@@ -35,11 +40,35 @@ export function closeRound(s: RunState): void {
 }
 
 /**
+ * The setup got or changed one of its checks or a variable since the round was closed (`outdatedIn`), or got the first check for
+ * the end, and only the report was left to do.
+ */
+function checksAgain(s: RunState, round: Audit): boolean {
+	const { closed, checks } = round;
+	if (!closed || !auditsDone(s) || !tipCounts(s)) return false;
+	return checks ? outdatedIn(s, checks).length > 0 : asksForChecks(s, round);
+}
+
+/** The setup has a check that this round has to run. */
+function asksForChecks({ setup }: RunState, { every_check }: Audit): boolean {
+	const { commands, prompts } = askedAt(setup!, "end", every_check);
+	return commands.length + prompts.length > 0;
+}
+
+/** The last step, while its session did not open and has to be opened again. A check's is given up when the checks ran again after it. */
+function toOpenAgain({ steps, checks }: { steps: Step[]; checks: CheckRun | null }): Step | null {
+	const latest = steps.at(-1);
+	const settled = latest?.kind === "check" && checks?.after === latest.name;
+	return latest && !latest.report && !settled ? latest : null;
+}
+
+/**
  * The branch is at another commit than the one that this round's audit saw, also after the round was closed. An audit that
  * did not finish is repeated within its round, and a session that did not open is opened again first.
  */
-function isOvertaken(s: RunState, { commit, steps, gaps, incomplete, gap_plan }: Audit): boolean {
-	if (s.tip === undefined || commit === s.tip || gap_plan !== null || !(gaps || incomplete) || steps.some((x) => !x.report)) return false;
+function isOvertaken(s: RunState, round: Audit): boolean {
+	const { commit, gaps, incomplete, gap_plan } = round;
+	if (s.tip === undefined || commit === s.tip || gap_plan !== null || !(gaps || incomplete) || toOpenAgain(round)) return false;
 	const since = s.resumed.findLast(({ by }) => by !== "merge")?.at ?? s.started;
 	return s.audits.filter((a) => a.overtaken && a.steps[0].started >= since).length < MAX_OVERTAKEN;
 }
@@ -66,22 +95,23 @@ export function launchOutside(round: number, step: string, kind: StepKind, check
 }
 
 /** The step to launch again because its session did not open, or else the session for the next prompt check: `<name>-check<k>`. */
-export function sessionDue(name: string, round: number, { steps, checks }: { steps: Step[]; checks: CheckRun | null }): Launch | null {
-	const latest = steps.at(-1);
-	if (latest && !latest.report) return launchOutside(round, latest.name, latest.kind, latest.check);
+export function sessionDue(name: string, round: number, place: { steps: Step[]; checks: CheckRun | null }): Launch | null {
+	const { steps, checks } = place;
+	const unopened = toOpenAgain(place);
+	if (unopened) return launchOutside(round, unopened.name, unopened.kind, unopened.check);
 	const due = checks && promptDue(checks, steps);
 	return due === null ? null : launchOutside(round, `${name}-check${steps.filter((s) => s.kind === "check").length + 1}`, "check", due);
 }
 
 /** What is left to do in a round. Null: nothing. */
 function roundWork(state: RunState, round: Audit): Work | null {
-	const { g, steps, gaps, incomplete, checks, every_check } = round;
+	const { g, steps, gaps, incomplete, checks } = round;
+	if (checks && outdatedIn(state, checks).length) return { do: "verify", plan: "end" };
 	const session = sessionDue(`end${g}`, g, round);
 	if (session) return session;
 	if (!gaps && !incomplete) return launchOutside(g, nextName(`audit${g}`, steps, "audit", g), "audit");
 	if (checks) return null;
-	const asked = commandsAt(state.setup!, "end", every_check).length + promptsAt(state.setup!, "end", every_check).length;
-	return asked ? { do: "verify", plan: "end" } : null;
+	return asksForChecks(state, round) ? { do: "verify", plan: "end" } : null;
 }
 
 /** red: the end checks that are, by name. */

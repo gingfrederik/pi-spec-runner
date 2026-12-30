@@ -2,7 +2,7 @@
  * Which plan may start next, and in which lane.
  *
  * 1. Candidates are the pending plans whose dependencies are all merged, lowest number first.
- * 2. Without a free lane, none.
+ * 2. Without a free lane, none. A lane above a cap that was lowered counts as long as a plan runs in it.
  * 3. While no plan runs, the first candidate starts in lane 0.
  * 4. None while a running plan must run alone or has no paths.
  * 5. Otherwise the first candidate that has paths, need not run alone, and writes nowhere a running
@@ -33,7 +33,7 @@ export function nextPlan(state: RunState): { plan: number; lane: number } | null
 	const cap = maxLanes(state.setup);
 	let lane = 0;
 	while (taken.has(lane)) lane++;
-	if (cap !== null && lane >= cap) return null;
+	if (cap !== null && taken.size >= cap) return null;
 
 	const merged = new Set(state.plans.filter((p) => p.status === "merged").map((p) => p.n));
 	const candidates = state.plans

@@ -6,6 +6,7 @@ import { changePlans, haltAt, newPlan, openAuditStop, openStop, planOf, stopRun 
 import { addProblem, resolve } from "./problems.ts";
 import type { Answer, Decision } from "./protocol.ts";
 import { leaveUnfinished } from "./reports.ts";
+import { changeSetup } from "./setup.ts";
 import type { RunState, Time } from "./state.ts";
 
 type AnswerTo<K extends Decision["kind"]> = Extract<Answer, { kind: K }>;
@@ -55,8 +56,11 @@ export function settle(s: RunState, decision: Decision, answer: Answer | null, a
 			if (typeof decision.plan === "number") problemWhenRed(s, planOf(s, decision.plan), at);
 			return;
 		}
-		case "problem":
-			return resolve(s, decision.id, answer as AnswerTo<"problem">, at);
+		case "problem": {
+			const { setup, ...resolution } = answer as AnswerTo<"problem">;
+			if (setup) changeSetup(s, setup, { problem: decision.id, why: resolution.why }, at); // first: the failed work is done again with it
+			return resolve(s, decision.id, resolution, at);
+		}
 		case "revise":
 			changePlans(s, (answer as AnswerTo<"revise">).changes);
 			planOf(s, decision.plan).revision = "done";
@@ -103,20 +107,20 @@ function fallBack(s: RunState, decision: Decision, at: Time): void {
 		record(choice);
 		settle(s, decision, answer, at);
 	};
+	const haltBeforePlans = (why: "setup" | "split", evidence: string) => {
+		// With its time: it can go on after a ruling.
+		record(`At ${utc(at)} the run ended before its first plan.`);
+		haltAt(s, { why, plan: null, words: null, evidence, at });
+	};
 	switch (decision.kind) {
 		case "answer":
 			return settled(`Question ${decision.question} got no answer: its step was told to report \`blocked\`.`, {
 				kind: "answer", text: FALLBACK_ANSWER, choices: [],
 			});
 		case "setup":
-			// With its time, as below: it can go on after a ruling.
-			record(`At ${utc(at)} the run ended before its first plan.`);
-			return haltAt(s, {
-				why: "setup", plan: null, words: null, evidence: "it is not known what the repo checks, so nothing can be verified", at,
-			});
+			return haltBeforePlans("setup", "it is not known what the repo checks, so nothing can be verified");
 		case "split":
-			record(`At ${utc(at)} the run ended before its first plan.`);
-			return haltAt(s, { why: "split", plan: null, words: null, evidence: "the spec was not split into plans, so no plan can start", at });
+			return haltBeforePlans("split", "the spec was not split into plans, so no plan can start");
 		case "stop_check": // settling it records the choice
 			return settle(s, decision, { kind: "stop_check", met: true, evidence: "nobody could say whether it is met" }, at);
 		case "compare": {
