@@ -77,6 +77,18 @@ test("the activity log has the commands of the works that the host does", async 
 	assert.match(log, /\n\[p1 merge\] === green, \d+ s\n/);
 });
 
+test("the activity log tells each work of the host from its start to its end", async (t) => {
+	const s = setUp(t, { setup: withChecks("true") });
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const log = fs.readFileSync(s.dir.activity, "utf8");
+	for (const line of [/^\[p1 start\] === started$/m, /^\[p1 start\] === done: \S+demo-1-a, \d+ s$/m, /^\[p1 checks\] === green, \d+ s$/m,
+		/^\[p1-plan\] === opened in @1$/m, /^\[p1-plan\] === reported done, \d+ s$/m, /^\[p1 merge\] === merged as [0-9a-f]{40}, \d+ s$/m])
+		assert.match(log, line);
+	// A work's own line comes after the lines of its commands.
+	assert.ok(log.indexOf("[p1 c0] === green") < log.indexOf("[p1 checks] === green"), log);
+});
+
 test("a plan goes from its worktree to its merge", async (t) => {
 	const s = setUp(t);
 	s.host.start();
@@ -674,6 +686,26 @@ test("a host that is stopped while a window opens leaves it to the next one", as
 	await until(() => next.state.plans[0].steps[1].handle !== null, "the takeover");
 	assert.deepEqual([next.state.plans[0].steps[1].handle, s.sim.opened.length], ["@2", 2]);
 	assert.ok(fs.existsSync(path.join(pause, session_id)));
+});
+
+test("the next host on the run goes on in the same activity log", async (t) => {
+	const s = setUp(t);
+	s.sim.play = (step) => (step === "p1-plan" ? "silent" : {});
+	s.host.start();
+	await until(() => !!s.step("p1-plan")?.handle, "the step");
+	await s.host.stop();
+	const first = fs.readFileSync(s.dir.activity, "utf8");
+	assert.ok(first.endsWith("[p1-plan] === opened in @1\n"), first);
+
+	const next = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, show() {}, tick_ms: TICK,
+	});
+	atEnd(t, () => next.stop());
+	next.start();
+	s.say("p1-plan"); // a report without a plan's path: the line names the problem too
+	await until(() => stepOf(next.state, "p1-plan")!.step.report !== null, "its report");
+	const log = fs.readFileSync(s.dir.activity, "utf8");
+	assert.ok(log.startsWith(first) && /^\[p1-plan\] === reported done, \d+ s — problem P1\n/.test(log.slice(first.length)), log);
 });
 
 test("a host needs a run", (t) => {

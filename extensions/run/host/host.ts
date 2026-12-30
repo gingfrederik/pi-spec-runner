@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { branchExists, runGit } from "../../worktree/git.ts";
+import { workLine } from "../core/activity.ts";
 import { type Order, orderProblems } from "../core/after.ts";
 import { answerProblems, noteProblems } from "../core/answers.ts";
 import { apply } from "../core/apply.ts";
@@ -292,8 +293,9 @@ export class RunHost {
 		while (!this.dead && this.unsaved.length) {
 			// Its time is that of its saving: a step that waited for room on the disk opens now.
 			const event = { at: new Date(this.now()).toISOString(), ...this.unsaved[0] } as RunEvent;
-			const next = apply(this.state, event);
-			const changed = next !== this.state; // it can have come twice, or too late
+			const before = this.state;
+			const next = apply(before, event);
+			const changed = next !== before; // it can have come twice, or too late
 			if (changed) {
 				try {
 					saveEvent(this.dir, event, next);
@@ -305,6 +307,8 @@ export class RunHost {
 			}
 			this.state = next;
 			this.unsaved.shift();
+			const line = workLine(before, event, next);
+			if (line) this.activity.say(line.label, line.text);
 			if (changed) this.options.recorded?.(event);
 		}
 		return !this.dead;
