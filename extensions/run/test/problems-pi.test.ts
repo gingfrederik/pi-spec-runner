@@ -180,7 +180,7 @@ test("the log window opens once, and shows the baseline's output while the basel
 	assert.deepEqual(windows(), ["log"]);
 
 	fs.writeFileSync(flag, "");
-	await o.until(({ run }) => run.baseline !== null, "the end of the baseline");
+	await o.until(({ run, seen }) => run.baseline !== null && seen.length >= 1, "the end of the baseline, and the question about the split");
 	assert.match(fs.readFileSync(o.dir.activity, "utf8"), /\n\[baseline health\] === green, \d+ s\n\[baseline\] === green, \d+ s\n/);
 
 	// The next host on the run finds the window there.
