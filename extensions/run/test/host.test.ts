@@ -397,6 +397,19 @@ test("a step whose window does not open is failed the second time", async (t) =>
 	assert.deepEqual(failed.map((e) => e.type === "launch_failed" && e.reason), ["no server", "no server"]);
 });
 
+test("an event whose line for the activity log cannot be made is recorded all the same, and is no trouble of the run", async (t) => {
+	const s = setUp(t);
+	const open = s.sim.open.bind(s.sim);
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step !== "log") throw "no server"; // no Error: the event's reason is no text, and its line cannot be made
+		return open(mux, session, step, cwd);
+	};
+	s.host.start();
+	await until(() => !!s.problem(), "the problem");
+	assert.equal(s.recorded.filter((e) => e.type === "launch_failed").length, 2);
+	assert.deepEqual(s.shown.filter((text) => /Cannot read|undefined/.test(text)), []);
+});
+
 test("a planner whose plan file is gone is a problem", async (t) => {
 	const s = setUp(t);
 	s.sim.play = () => ({ plan_path: path.join(s.repo, "gone.md") });

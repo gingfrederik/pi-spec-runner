@@ -314,8 +314,12 @@ export class RunHost {
 			}
 			this.state = next;
 			this.unsaved.shift();
-			const line = workLine(before, event, next);
-			if (line) this.activity.say(line.label, line.text);
+			try {
+				const line = workLine(before, event, next);
+				if (line) this.activity.say(line.label, line.text);
+			} catch {
+				// a line that cannot be made is missing from the log, and the event is saved: what only shows the run stops none of it
+			}
 			if (changed) this.showWidget();
 			if (next.ended && !before.ended) this.tendLog();
 			if (changed) this.options.recorded?.(event);
