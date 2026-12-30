@@ -194,6 +194,35 @@ test("a \\r at the end of a look: dropped before the line's end, kept in the mid
 	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["x".repeat(4096), "next", "50%\r60%"]);
 });
 
+test("a look at a command that wrote nothing since the last one opens no file", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	const end = s.begin();
+	const opened = t.mock.method(fs, "openSync");
+	const made = t.mock.method(fs, "mkdirSync");
+	const reads = () => opened.mock.calls.filter(({ arguments: [file, flags] }) => file === s.out && flags === "r").length;
+	t.mock.timers.tick(10); // the command's shell has not made the file yet
+	assert.equal(reads(), 0);
+	fs.writeFileSync(s.out, "one\n");
+	t.mock.timers.tick(10);
+	assert.deepEqual([reads(), s.own("p1 unit").slice(1)], [1, ["one"]]);
+	for (let i = 0; i < 5; i++) t.mock.timers.tick(10);
+	assert.equal(reads(), 1);
+	fs.appendFileSync(s.out, "two\n");
+	t.mock.timers.tick(10);
+	assert.deepEqual([reads(), s.own("p1 unit").slice(1)], [2, ["one", "two"]]);
+	end("exit 0", true);
+	assert.equal(reads(), 2);
+	assert.equal(made.mock.callCount(), 0); // the log's folder is there: nothing makes it again
+});
+
+test("the log's folder is made when it is not there", (t) => {
+	const s = setUp(t);
+	const file = path.join(s.tmp, "not/yet/activity.log");
+	new Activity(file).say("baseline", "started");
+	assert.equal(fs.readFileSync(file, "utf8"), "[baseline] === started\n");
+});
+
 test("after a skip, a begun line of 4096 characters and its mark … are two lines", (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const s = setUp(t);

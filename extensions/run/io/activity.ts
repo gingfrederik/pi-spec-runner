@@ -44,6 +44,7 @@ export class Activity {
 
 		let [offset, rest] = [0, ""]; // rest: of a line that has no end yet
 		let decoder = new StringDecoder("utf8"); // keeps the bytes of a character that is not whole yet
+		const buffer = Buffer.allocUnsafe(READ); // one for all looks: each has done with it when it returns
 		/** The lines of `rest` and `text` that go out now. What has no end stays in `rest`, unless nothing comes after (`last`). */
 		const split = (text: string, last = false): string[] => {
 			const lines = (rest + text).split("\n");
@@ -63,10 +64,11 @@ export class Activity {
 		const look = (last = false) => {
 			const lines: string[] = []; // not in the log yet
 			try {
-				const fd = fs.openSync(output, "r"); // by its path each time: there is none before the command's shell made it
+				// By its path each time: there is none before the command's shell made it. With nothing new it is not opened.
+				const { size } = fs.statSync(output);
+				if (size <= offset) return this.write(label, last ? split(decoder.end(), true) : []);
+				const fd = fs.openSync(output, "r");
 				try {
-					const { size } = fs.fstatSync(fd);
-					const buffer = Buffer.alloc(READ);
 					const readAt = (from: number) => buffer.subarray(0, fs.readSync(fd, buffer, 0, Math.min(READ, size - from), from));
 					if (size - offset > BEHIND) {
 						const bytes = readAt(size - READ);
@@ -127,9 +129,15 @@ export class Activity {
 	/** One append for all of them: no other line gets between them. */
 	private write(label: string, lines: string[]): void {
 		if (!lines.length) return;
+		const text = lines.map((line) => `[${label}] ${line}\n`).join("");
 		try {
-			fs.mkdirSync(path.dirname(this.file), { recursive: true });
-			fs.appendFileSync(this.file, lines.map((line) => `[${label}] ${line}\n`).join(""));
+			try {
+				fs.appendFileSync(this.file, text);
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+				fs.mkdirSync(path.dirname(this.file), { recursive: true }); // only when it is not there: not for every line
+				fs.appendFileSync(this.file, text);
+			}
 		} catch {
 			// a log that cannot be written stops nothing
 		}
