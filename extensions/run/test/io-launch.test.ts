@@ -48,7 +48,7 @@ function setUp(t: T, run: Partial<RunState> = {}, setup: Partial<Setup> = {}) {
 	return {
 		bin, seen, dir, files, launch, calls, gone,
 		run: { ...base, setup: { ...base.setup!, ...setup } },
-		tools: { mux, agent_dir: "/agent", PATH: `${bin}:/usr/bin:/bin`, wait_ms: 1 },
+		tools: { mux, agent_dir: "/agent", PATH: `${bin}:/usr/bin:/bin`, wait_ms: 1, record_ms: 1 },
 		start: () => spawnSync("/bin/bash", [files.launch], {
 			env: { PATH: "/usr/bin:/bin", OSC7577_TOKEN: "secret", TMUX_PANE: "%1", REX_BLOCK: "block:b" },
 		}).stdout.toString(),
@@ -529,6 +529,28 @@ test("the log window is opened by its launch file in the run's session, and not 
 	assert.equal(await openLog(s.run, s.dir, s.tools), "@7");
 	assert.equal(s.calls.length, 2);
 	assert.equal(fs.existsSync(s.dir.log.process), false); // the new window writes its own
+});
+
+test("the log window is not opened twice by a call that comes before its shell has written its record", async (t) => {
+	const s = setUp(t);
+	const shell = spawn("sleep", ["60"], { stdio: "ignore" });
+	t.after(() => void shell.kill());
+	const record: StepProcess = { pid: shell.pid!, boot_id: bootId(), session_id: LOG_WINDOW, handle: "@7", exit_code: null };
+	const open = async (...args: string[]) => {
+		s.calls.push(["open", ...args]);
+		setTimeout(() => writeJson(s.dir.log.process, record), 100); // as the launch file does, a moment after the window is there
+		return "@7";
+	};
+	const tools = { ...s.tools, mux: { ...s.tools.mux, open } as unknown as Multiplexer, record_ms: 5000 };
+	assert.equal(await openLog(s.run, s.dir, tools), "@7");
+	assert.equal(await openLog(s.run, s.dir, tools), null); // as the next host does, right after the first one stopped
+	assert.equal(s.calls.length, 1);
+
+	// A window whose shell never writes one: the call does not wait for ever.
+	fs.rmSync(s.dir.log.process);
+	const silent = { ...s.tools, record_ms: 50 };
+	assert.equal(await openLog(s.run, s.dir, silent), "@7");
+	assert.equal(fs.existsSync(s.dir.log.process), false);
 });
 
 test("a log window that cannot be opened rejects, and leaves no launch file for a tab that comes late", async (t) => {

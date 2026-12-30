@@ -176,18 +176,26 @@ exec tail -n 200 -F ${q(dir.activity)}
 `;
 }
 
-/** Opens the window `log` in the run's session. Null: it is there already. Rejects when it cannot be opened. */
+/**
+ * Opens the window `log` in the run's session. Null: it is there already. Rejects when it cannot be opened.
+ * Returns when the window's shell has written its record, or after `record_ms` without one: only the record
+ * tells the next call, of this process or another, that the window is there.
+ */
 export async function openLog(
 	run: RunInfo,
 	dir: RunDir,
-	{ mux, PATH = process.env.PATH ?? "", wait_ms = 1000 }: { mux: Multiplexer; PATH?: string; wait_ms?: number },
+	{ mux, PATH = process.env.PATH ?? "", wait_ms = 1000, record_ms = 5000 }: { mux: Multiplexer; PATH?: string; wait_ms?: number; record_ms?: number },
 ): Promise<string | null> {
 	const files = dir.log;
 	const old = shellOf(files);
 	if (old && (await mux.alive(old.handle))) return null;
 	if (!old) await closeRestored(files, mux); // before the record goes: nothing else names the tab
 	fs.rmSync(files.process, { force: true });
-	return openWindow(run, LOG_WINDOW, dir.root, files, logLaunch(run, dir, PATH), { mux, wait_ms });
+	const handle = await openWindow(run, LOG_WINDOW, dir.root, files, logLaunch(run, dir, PATH), { mux, wait_ms });
+	for (const end = Date.now() + record_ms; !readIntact<StepProcess>(files.process) && Date.now() < end; ) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	return handle;
 }
 
 const RUNNER_ENV_KEYS = new Set(["PI_CODING_AGENT_DIR", "SPEC_RUNNER_HOME", "SPEC_RUNNER_FLAGS"]);
