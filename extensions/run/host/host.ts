@@ -24,7 +24,7 @@ import {
 } from "../io/dir.ts";
 import { behind, branchRef, git, lacks, movedTip, stale, takePlan } from "../io/git.ts";
 import { beforeMerge } from "../io/integrate.ts";
-import { closeStep, laneEnv, launchStep, openLog, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
+import { closeStep, laneEnv, launchStep, LOG_WINDOW, openLog, pauseDir, runnerEnv, sessionRuns, shellOf, type StepLaunch, type StepProcess } from "../io/launch.ts";
 import { isAlive } from "../io/lease.ts";
 import type { Multiplexer } from "../io/mux.ts";
 import { liveSubagents } from "../io/subagents.ts";
@@ -354,11 +354,20 @@ export class RunHost {
 			if (this.dead) return;
 			let handle: string | null;
 			try {
-				handle = await openLog(this.state, this.dir, { mux });
+				handle = await openLog(this.state, this.dir, { mux, signal: this.end.signal });
 			} catch (e) {
 				return this.warn(`The tab \`log\` of the run's session could not be opened: ${(e as Error).message}. The log itself: \`${this.dir.activity}\``);
 			}
-			if (handle !== null && !this.dead) this.options.show(sessionLine(this.state, this.dir));
+			if (handle === null) return;
+			if (!this.dead) return this.options.show(sessionLine(this.state, this.dir));
+			// Stopped while it opened: nobody was told of the window, and its record may not have come. It is closed, and
+			// the next host opens it and tells. By its handle: the record can be that of the next host's window by now.
+			try {
+				await mux.close(handle);
+			} catch (e) {
+				// A stopped host shows and records nothing. The log has its last lines too.
+				this.activity.say(LOG_WINDOW, `the tab \`log\` opened while its host stopped, and it could not be closed: ${(e as Error).message}`);
+			}
 		};
 		this.log = this.log.then(tend).catch(() => {}); // a window that stays open, or a line that is not shown, stops nothing
 	}

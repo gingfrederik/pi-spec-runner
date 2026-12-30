@@ -553,6 +553,16 @@ test("the log window is not opened twice by a call that comes before its shell h
 	assert.equal(fs.existsSync(s.dir.log.process), false);
 });
 
+test("the wait for the log window's record ends when the host stops, and the call returns the handle of the window", async (t) => {
+	const s = setUp(t);
+	const end = new AbortController();
+	setTimeout(() => end.abort(), 50);
+	const from = Date.now();
+	assert.equal(await openLog(s.run, s.dir, { ...s.tools, record_ms: 5000, signal: end.signal }), "@7");
+	assert.ok(Date.now() - from < 2000, `${Date.now() - from} ms`);
+	assert.deepEqual([fs.existsSync(s.dir.log.process), s.calls.length], [false, 1]); // nothing is closed here: the caller has the handle
+});
+
 test("a log window that cannot be opened rejects, and leaves no launch file for a tab that comes late", async (t) => {
 	const s = setUp(t);
 	const open = async () => {

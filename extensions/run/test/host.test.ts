@@ -1008,6 +1008,89 @@ test("a log window that cannot be opened is a warning, and the run goes on", asy
 	assert.deepEqual([s.host.state.warnings, s.shown, s.told], [[warning], [warning], []]);
 });
 
+/** A host that starts on the run of `s` after its first one, and the lines about the log window that it shows. */
+function nextHost(t: T, s: ReturnType<typeof setUp>) {
+	const told: string[] = [];
+	const host = new RunHost({
+		root: s.dir.root, agent_dir: s.agent_dir, mux: s.sim, model: { ask() {}, abort() {}, busy: () => false }, tick_ms: TICK,
+		show: (text) => void (text === sessionLine(s.run, s.dir) && told.push(text)),
+	});
+	atEnd(t, () => host.stop());
+	return { host, told };
+}
+
+test("a host that is stopped before the log window's shell has written its record does not wait for it: it closes the window, and the next host opens it and tells", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	const open = s.sim.open.bind(s.sim);
+	s.sim.open = async (mux, session, step, cwd) => {
+		const handle = await open(mux, session, step, cwd);
+		if (step === "log") fs.rmSync(s.dir.log.process); // its shell is not that far yet
+		return handle;
+	};
+	s.host.start();
+	await until(() => s.sim.logs === 1, "the window");
+	const from = Date.now();
+	await s.host.stop();
+	assert.ok(Date.now() - from < 2000, `stopped after ${Date.now() - from} ms`);
+	assert.deepEqual([s.sim.log, s.told], [null, []]);
+
+	s.sim.open = open;
+	const next = nextHost(t, s);
+	next.host.start();
+	await until(() => next.told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.sim.log !== null], [2, true]); // one window, and a line about it
+});
+
+test("a host that is stopped while the multiplexer opens the log window closes it by its handle, so that the next host tells of the window it opens", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	const open = s.sim.open.bind(s.sim);
+	let opening = false;
+	let go = () => {};
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step === "log") await new Promise<void>((resolve) => ([opening, go] = [true, resolve]));
+		return open(mux, session, step, cwd);
+	};
+	s.host.start();
+	await until(() => opening, "the call that opens it");
+	const stopped = s.host.stop();
+	go();
+	await stopped;
+	assert.deepEqual([s.sim.logs, s.sim.log, s.told], [1, null, []]); // its record was there: closed all the same, nobody was told of it
+
+	s.sim.open = open;
+	const next = nextHost(t, s);
+	next.host.start();
+	await until(() => next.told.length === 1, "the line");
+	assert.deepEqual([s.sim.logs, s.sim.log !== null], [2, true]);
+});
+
+test("a log window that a stopped host cannot close stays, and the activity log says so", async (t) => {
+	const s = setUp(t);
+	s.sim.play = () => "silent";
+	const open = s.sim.open.bind(s.sim);
+	let opening = false;
+	let go = () => {};
+	s.sim.open = async (mux, session, step, cwd) => {
+		if (step === "log") await new Promise<void>((resolve) => ([opening, go] = [true, resolve]));
+		return open(mux, session, step, cwd);
+	};
+	const close = s.sim.close.bind(s.sim);
+	s.sim.close = async (handle) => {
+		if (handle === "@log1") throw new Error("no server");
+		return close(handle);
+	};
+	s.host.start();
+	await until(() => opening, "the call that opens it");
+	const stopped = s.host.stop();
+	go();
+	await stopped;
+	assert.deepEqual([s.sim.log !== null, s.told, s.shown, s.host.state.warnings], [true, [], [], []]); // a stopped host shows and records nothing
+	const lines = fs.readFileSync(s.dir.activity, "utf8").split("\n");
+	assert.ok(lines.includes("[log] === the tab `log` opened while its host stopped, and it could not be closed: no server"), lines.join("\n"));
+});
+
 test("the log window stays when the run has ended; a host that starts on the ended run does not open it again, and an order that makes the run go on does", async (t) => {
 	const s = setUp(t, { opening: { text: "Look at a.txt." } });
 	s.host.start();

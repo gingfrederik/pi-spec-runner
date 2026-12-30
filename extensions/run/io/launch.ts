@@ -180,11 +180,13 @@ exec tail -n 200 -F ${q(dir.activity)}
  * Opens the window `log` in the run's session. Null: it is there already. Rejects when it cannot be opened.
  * Returns when the window's shell has written its record, or after `record_ms` without one: only the record
  * tells the next call, of this process or another, that the window is there.
+ * signal: of a caller that stops. The wait for the record ends with it, not a call of the multiplexer. The
+ * caller then closes the window by the handle that it gets: without its record, the next call would open a second one.
  */
 export async function openLog(
 	run: RunInfo,
 	dir: RunDir,
-	{ mux, PATH = process.env.PATH ?? "", wait_ms = 1000, record_ms = 5000 }: { mux: Multiplexer; PATH?: string; wait_ms?: number; record_ms?: number },
+	{ mux, PATH = process.env.PATH ?? "", wait_ms = 1000, record_ms = 5000, signal }: { mux: Multiplexer; PATH?: string; wait_ms?: number; record_ms?: number; signal?: AbortSignal },
 ): Promise<string | null> {
 	const files = dir.log;
 	const old = shellOf(files);
@@ -192,7 +194,7 @@ export async function openLog(
 	if (!old) await closeRestored(files, mux); // before the record goes: nothing else names the tab
 	fs.rmSync(files.process, { force: true });
 	const handle = await openWindow(run, LOG_WINDOW, dir.root, files, logLaunch(run, dir, PATH), { mux, wait_ms });
-	for (const end = Date.now() + record_ms; !readIntact<StepProcess>(files.process) && Date.now() < end; ) {
+	for (const end = Date.now() + record_ms; !readIntact<StepProcess>(files.process) && !signal?.aborted && Date.now() < end; ) {
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
 	return handle;
