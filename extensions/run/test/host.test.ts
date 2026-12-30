@@ -797,6 +797,31 @@ test("a check's session that the host before had opened is closed when the check
 	assert.deepEqual([isOpen(s.sim, "p1-check1"), s.openings("p1-check1")], [false, 1]);
 });
 
+test("a check that became a command while its old window was closed gets no session", async (t) => {
+	const look: Check = { name: "look", source: "AGENTS.md", at: ["plan"], paths: [], prompt: "/skill:look" };
+	const s = setUp(t, { setup: { ...withChecks(), checks: [look] } });
+	s.sim.play = (step, time) => {
+		if (step !== "p1-check1" || time !== 1) return {};
+		fs.rmSync(readJson<StepState>(s.dir.step(step).state)!.session_file!); // it had no conversation yet
+		return "gone"; // so it is opened again, and its old window is closed first
+	};
+	const close = s.sim.close.bind(s.sim);
+	let noted = false;
+	s.sim.close = async (handle) => {
+		if (!noted && s.sim.windows.get(handle)?.step === "p1-check1") {
+			noted = true;
+			const setup = { checks: [{ name: "look", source: "AGENTS.md", command: "true" }] };
+			assert.deepEqual(s.host.note({ notes: ["look is a command now"], changes: [], choices: [], setup }), []);
+		}
+		return close(handle);
+	};
+	s.host.start();
+	await until(() => s.host.state.plans[0].status === "merged", "the merge");
+	const failed = s.recorded.flatMap((e) => (e.type === "launch_failed" ? [[e.step, e.reason]] : []));
+	assert.deepEqual(failed, [["p1-check1", "the check look is a command now"]]);
+	assert.equal(s.openings("p1-check1"), 1);
+});
+
 test("host.order validates target_branch existence and records ordered.target", async (t) => {
 	const s = setUp(t, {
 		head: "c1",
