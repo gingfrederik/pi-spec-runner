@@ -118,6 +118,7 @@ test("the README and the skill say where the run's commands can be watched", () 
 		"each line with the plan and the check in front (`[p2 unit]`)",
 		"Output that comes faster than the log can follow is left out of it, with a line that says how many bytes",
 		"the command's own log, which the command's first line names, has all of it once the command has ended",
+		"A command that was stopped because this session stopped driving the run has no log of its own, and its last line says so",
 		"The tab stays after the run",
 		"the run closes it when you have had it merged",
 		"it comes back only when an order of yours makes the run go on",

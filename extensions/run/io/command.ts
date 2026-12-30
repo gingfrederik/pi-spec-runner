@@ -79,7 +79,8 @@ export async function runCommand(
 			tail: result.state === "failed" ? "" : result.tail,
 		};
 	} finally {
-		ended?.("stopped with its host", false); // does nothing when the command's end is told
+		// Does nothing when the command's end is told. Else there is no log: its output goes with the folder, below.
+		ended?.("stopped with its host, without a log of its own", false);
 		try {
 			// Before the folder goes: after a crash it is what tells `endLeftovers`.
 			if (put_back) putBack(cwd, put_back, { logs: path.dirname(log), brings: brings ? [brings] : [] });

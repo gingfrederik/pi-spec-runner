@@ -67,7 +67,9 @@ test("how a command ended is its last line: red, stopped at its limit, not start
 	await until(() => s.own("p1 host").includes("begun"), "its output");
 	end.abort();
 	await assert.rejects(stopped);
-	assert.match(s.own("p1 host").at(-1)!, /^=== stopped with its host, \d+ s$/);
+	assert.match(s.own("p1 host").at(-1)!, /^=== stopped with its host, without a log of its own, \d+ s$/);
+	assert.ok(s.own("p1 host")[0].endsWith(`, log ${path.join(s.tmp, "verify/host.log")}`));
+	assert.equal(fs.existsSync(path.join(s.tmp, "verify/host.log")), false); // the first line names a log that never comes
 	assert.deepEqual(s.activity.running(), []);
 });
 

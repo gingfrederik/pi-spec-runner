@@ -88,7 +88,9 @@ when the baseline, a plan's start, its checks, a merge or a step starts, and one
 long it took; and the output of every command that the run itself runs (the install, each check, each merge) as it
 comes, each line with the plan and the check in front (`[p2 unit]`). Output that comes faster than the log can follow
 is left out of it, with a line that says how many bytes: the command's own log, which the command's first line names,
-has all of it once the command has ended. The run opens the tab when this session starts to drive it, and tells you so
+has all of it once the command has ended. A command that was stopped because this
+session stopped driving the run has no log of its own, and its last line says so; the work is done again when the run
+goes on. The run opens the tab when this session starts to drive it, and tells you so
 here in one line. The tab stays after the run, so that you can scroll back while you read the report; the run closes it
 when you have had it merged, and the file stays. If you close the tab yourself after the run, it comes back only when
 an order of yours makes the run go on. When the tab cannot be opened, the run says so in a warning and goes on. Above
