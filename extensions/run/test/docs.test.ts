@@ -116,6 +116,7 @@ test("the README and the skill say where the run's commands can be watched", () 
 		"a tab `log`",
 		"`activity.log` in the run directory",
 		"each line with the plan and the check in front (`[p2 unit]`)",
+		"colours and other control sequences of the output are left out, and a progress bar that draws itself again is a line each time",
 		"Output that comes faster than the log can follow is left out of it, with a line that says how many bytes",
 		"the command's own log, which the command's first line names, has all of it once the command has ended",
 		"A command that was stopped because this session stopped driving the run has no log of its own, and its last line says so",

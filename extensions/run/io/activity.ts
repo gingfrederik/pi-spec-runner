@@ -12,8 +12,28 @@ const READ = 64 * 1024; // bytes that one look copies at most
 const BEHIND = 1024 * 1024; // bytes that may wait; with more, a look skips to the last READ
 /** At most 4096 characters: a line that is longer, or never ends, comes in pieces. `u`: no character is cut in half. */
 const PIECES = /.{1,4096}/gsu;
+/**
+ * What would change the tab `log` instead of being read there: an escape sequence, whole (a colour, a move of the
+ * cursor, a title), and every other control character but the tab. A sequence that has no end ends with its line.
+ */
+const CONTROL = /\x1b(?:\[[0-?]*[ -\/]*[@-~]?|[\]PX^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -\/]*[0-~]?)|[\x00-\x08\x0a-\x1f\x7f-\x9f]/g;
+/** An escape sequence that has begun at a text's end: what comes next can be its rest. */
+const BEGUN = /\x1b(?:\[[0-?]*[ -\/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -\/]*)$/;
+const HELD = 256; // characters of a begun sequence that wait for its rest
 
-const pieces = (line: string): string[] => line.replace(/\r$/, "").match(PIECES) ?? [""];
+const clean = (text: string) => text.replace(CONTROL, "");
+const cut = (text: string): string[] => text.match(PIECES) ?? [""];
+const pieces = (line: string): string[] => cut(clean(line));
+/**
+ * What a `\r` in a text parts, each a line of its own: a progress bar that draws itself again is read as it went.
+ * None of them is empty: a `\r` alone, or with only a sequence that clears the line, draws nothing.
+ */
+const redraws = (text: string): string[] => text.split("\r").map(clean).filter(Boolean).flatMap(cut);
+/** The lines of a line that has its end. */
+const whole = (line: string): string[] => {
+	const drawn = redraws(line);
+	return drawn.length ? drawn : [""];
+};
 
 /** A log that cannot be written stops nothing: no method throws. */
 export class Activity {
@@ -32,7 +52,7 @@ export class Activity {
 
 	/** One line of the host's own: `[label] === text`, the text on one line. */
 	say(label: string, text: string): void {
-		this.write(label, [`=== ${oneLine(text)}`]);
+		this.write(label, [`=== ${clean(oneLine(text))}`]);
 	}
 
 	/** A command has started and writes to the file `output`. Returns what to call when it has ended; a second call does nothing. */
@@ -40,7 +60,7 @@ export class Activity {
 		const label = `${at} ${name}`;
 		const running: LiveCommand = { at, name, command, since: this.now() };
 		const started = `${new Date(running.since).toISOString().slice(0, 19)}Z`;
-		this.write(label, [`=== started ${started}: \`${oneLine(command)}\` in ${worktree}, log ${log}`]);
+		this.write(label, [`=== started ${started}: \`${clean(oneLine(command))}\` in ${worktree}, log ${log}`]);
 
 		let [offset, rest] = [0, ""]; // rest: of a line that has no end yet
 		let decoder = new StringDecoder("utf8"); // keeps the bytes of a character that is not whole yet
@@ -48,13 +68,20 @@ export class Activity {
 		/** The lines of `rest` and `text` that go out now. What has no end stays in `rest`, unless nothing comes after (`last`). */
 		const split = (text: string, last = false): string[] => {
 			const lines = (rest + text).split("\n");
-			const open = lines.pop()!;
-			const whole = lines.flatMap(pieces);
-			const cut = pieces(open);
-			rest = cut.pop()! + (open.endsWith("\r") ? "\r" : ""); // its "\n" may be what comes next
-			whole.push(...cut);
-			if (last && rest) whole.push(...pieces(rest));
-			return whole;
+			let open = lines.pop()!;
+			const out = lines.flatMap(whole);
+			let end = open.length;
+			while (open[end - 1] === "\r") end--;
+			const ends = end < open.length ? "\r" : ""; // its "\n" may be what comes next
+			open = open.slice(0, end);
+			const from = open.lastIndexOf("\r") + 1; // before it: what was drawn over since
+			out.push(...redraws(open.slice(0, from)));
+			const held = open.slice(Math.max(from, end - HELD)).match(BEGUN)?.[0] ?? "";
+			const begun = pieces(open.slice(from, end - held.length));
+			rest = begun.pop()! + held + ends;
+			out.push(...begun);
+			if (last && rest) out.push(...pieces(rest));
+			return out;
 		};
 		/**
 		 * Copies what the command wrote since the last look, one READ at most: the host never waits for a command's
@@ -77,7 +104,7 @@ export class Activity {
 						if (newline === bytes.length - 1) newline = -1; // nothing follows it: the long line's end is all there is
 						let start = newline + 1;
 						if (newline < 0) while (start < 3 && (bytes[start] & 0xc0) === 0x80) start++; // 0x80-0xBF continue one
-						if (rest) lines.push(...pieces(`${rest.replace(/\r$/, "")}…`));
+						if (rest) lines.push(...pieces(`${clean(rest)}…`));
 						lines.push(`=== ${size - READ + start - offset} bytes of output are not here: the command's own log has them`);
 						[offset, rest, decoder] = [size - READ + bytes.length, newline < 0 ? "…" : "", new StringDecoder("utf8")];
 						lines.push(...split(decoder.write(bytes.subarray(start))));

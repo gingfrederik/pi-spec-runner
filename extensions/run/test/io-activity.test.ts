@@ -181,7 +181,7 @@ test("after a skip, a long line that has its end of line is there with its end",
 	assert.match(s.own("p1 unit").at(-1)!, /^=== green, \d+ s$/);
 });
 
-test("a \\r at the end of a look: dropped before the line's end, kept in the middle of a line", (t) => {
+test("a \\r at the end of a look: dropped before the line's end, and the end of a line when text follows it", (t) => {
 	t.mock.timers.enable({ apis: ["setInterval"] });
 	const s = setUp(t);
 	fs.writeFileSync(s.out, `${"x".repeat(4096)}\r`);
@@ -191,7 +191,72 @@ test("a \\r at the end of a look: dropped before the line's end, kept in the mid
 	t.mock.timers.tick(10);
 	fs.appendFileSync(s.out, "60%\n");
 	end("exit 0", true);
-	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["x".repeat(4096), "next", "50%\r60%"]);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["x".repeat(4096), "next", "50%", "60%"]);
+});
+
+test("each redraw of a line is a line of its own, as it comes; a \\r alone makes no empty line", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	fs.writeFileSync(s.out, "\r10%\r20%");
+	const end = s.begin();
+	t.mock.timers.tick(10);
+	assert.deepEqual(s.own("p1 unit").slice(1), ["10%"]); // 20% can still go on
+	fs.appendFileSync(s.out, "\r\r30%\rdone\r\r\n\r\n\nlast\r");
+	end("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["10%", "20%", "30%", "done", "", "", "last"]);
+	assert.ok(!fs.readFileSync(s.file, "utf8").includes("\r"));
+});
+
+test("escape sequences are left out whole, also one whose bytes come in two looks; of the control characters only the tab stays", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	fs.writeFileSync(s.out, "\x1b[1;31mred\x1b[0m and \x1b[3");
+	const end = s.begin();
+	t.mock.timers.tick(10);
+	fs.appendFileSync(s.out, "8;5;208morange\x1b[m\n");
+	fs.appendFileSync(s.out, "\x1b]0;a title\x07shown\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\x1b(B\x1b[2K\x1b[1A\n");
+	fs.appendFileSync(s.out, "a\tb\x00\x07\x08\x0b\x0c\x0e\x7f\u0085\u009b c é 😀\n");
+	fs.appendFileSync(s.out, `${"x".repeat(4095)}\x1b[31m${"y".repeat(10)}\n`); // 4096 characters of the text are a piece
+	fs.appendFileSync(s.out, "cut \x1b[3");
+	end("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), [
+		"red and orange", "shownlink", "a\tb c é 😀", `${"x".repeat(4095)}y`, "y".repeat(9), "cut ",
+	]);
+});
+
+test("a line without an end that is longer than 4096 characters comes in pieces while it grows, an escape sequence at its end whole", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	fs.writeFileSync(s.out, `${"x".repeat(5000)}\x1b[3`);
+	const end = s.begin();
+	t.mock.timers.tick(10);
+	assert.deepEqual(s.own("p1 unit").slice(1), ["x".repeat(4096)]);
+	fs.appendFileSync(s.out, "1mred");
+	end("exit 0", true);
+	assert.deepEqual(s.own("p1 unit").slice(1, -1), ["x".repeat(4096), `${"x".repeat(904)}red`]);
+});
+
+test("wherever a look ends in the output, the log has the same lines", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	const all = Buffer.from("\r10%\r20%\r\n\x1b[1;31mred\x1b[0m é😀\ta\x07b\r\r\nplain\x1b]0;t\x07 x\x1b]8;;u\x1b\\l\x1b(B\r\n\n\x1b[2K\rdrawn\ropen\x1b[3");
+	for (let at = 0; at <= all.length; at++) {
+		fs.rmSync(s.file, { force: true });
+		fs.writeFileSync(s.out, all.subarray(0, at));
+		const end = s.begin();
+		t.mock.timers.tick(10);
+		fs.appendFileSync(s.out, all.subarray(at));
+		end("exit 0", true);
+		assert.deepEqual(s.own("p1 unit").slice(1, -1), ["10%", "20%", "red é😀\tab", "plain xl", "", "drawn", "open"], `a look that ends after ${at} bytes`);
+	}
+});
+
+test("the host's own lines and a command's first line have no control characters either", (t) => {
+	const s = setUp(t);
+	s.activity.say("p1 merge", "failed: \x1b[31mfatal\x1b[0m: no\x07");
+	s.activity.begin({ at: "p1", name: "unit", command: "printf '\x1b[1mx'", worktree: "/w", log: "/l" }, s.out)("exit 0", true);
+	assert.equal(s.lines()[0], "[p1 merge] === failed: fatal: no");
+	assert.match(s.lines()[1], /^\[p1 unit\] === started \S+: `printf 'x'` in \/w, log \/l$/);
 });
 
 test("a look at a command that wrote nothing since the last one opens no file", (t) => {
