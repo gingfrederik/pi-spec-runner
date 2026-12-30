@@ -4,7 +4,8 @@ import { workKey } from "./plans.ts";
 import type { RunEvent, Work } from "./protocol.ts";
 import type { CheckResult, RunState } from "./state.ts";
 
-/** A command of the run that runs now. at: where, as `placeName` says it. name: the check's name, "install", "merge" or "sync". since: ms. */
+/** A command of the run that runs now. at: where, as `placeName` says it. name: the check's name, "install", "merge" or "sync". since: ms.
+ *  From `Activity`, the name and the command are on one line and without control characters, as its log has them. */
 export type LiveCommand = { at: string; name: string; command: string; since: number };
 
 /** "0 s" … "59 s", then "1 min 0 s", "62 min 5 s". Whole seconds, rounded down. */

@@ -251,6 +251,48 @@ test("wherever a look ends in the output, the log has the same lines", (t) => {
 	}
 });
 
+test("output that ends, after its last end of line, with what draws nothing makes no empty line", (t) => {
+	const s = setUp(t);
+	for (const [output, lines] of [
+		["done\n\r", ["done"]], ["done\n\x1b[2K\r", ["done"]], ["done\n\x1b[3", ["done"]], ["done\n\x1b", ["done"]], ["done\n\x1b]0;t", ["done"]],
+		["\r", []], ["done\n\n", ["done", ""]], // an empty line that the command wrote is one
+	] as const) {
+		fs.rmSync(s.file, { force: true });
+		fs.writeFileSync(s.out, output);
+		s.begin()("exit 0", true);
+		assert.deepEqual(s.own("p1 unit").slice(1, -1), lines, JSON.stringify(output));
+	}
+});
+
+test("after a skip, a begun line that draws nothing gets no mark …", (t) => {
+	t.mock.timers.enable({ apis: ["setInterval"] });
+	const s = setUp(t);
+	for (const begun of ["\r", "\x1b[3"]) {
+		fs.rmSync(s.file, { force: true });
+		fs.writeFileSync(s.out, `first\n${begun}`);
+		const end = s.begin();
+		t.mock.timers.tick(10); // has read what has no end yet
+		fs.appendFileSync(s.out, text(numbered(20_972, 100)));
+		end("exit 0", true);
+		const [first, skip] = s.own("p1 unit").slice(1);
+		assert.equal(first, "first", JSON.stringify(begun));
+		assert.match(skip, /^=== \d+ bytes of output are not here: /, JSON.stringify(begun));
+	}
+});
+
+test("a label is one line without control characters, and the command that runs has the same name and command", (t) => {
+	const s = setUp(t);
+	s.activity.say("p1\nmerge\x07", "started");
+	const end = s.activity.begin({ at: "p1", name: "unit\n\x1b[31mtests\x1b[0m ", command: "printf '\x1b[1mx' \\\n  --all", worktree: "/w", log: "/l" }, s.out);
+	assert.deepEqual(s.activity.running().map(({ at, name, command }) => [at, name, command]), [["p1", "unit tests", "printf 'x' \\ --all"]]);
+	fs.writeFileSync(s.out, "one\ntwo\n");
+	end("exit 0", true);
+	assert.equal(s.lines()[0], "[p1 merge] === started");
+	assert.deepEqual(s.own("p1 unit tests").slice(1, -1), ["one", "two"]);
+	assert.equal(s.lines().length, 5); // each line has its label on the same line
+	assert.ok(!/[\x00-\x08\x0b-\x1f]/.test(fs.readFileSync(s.file, "utf8")));
+});
+
 test("the host's own lines and a command's first line have no control characters either", (t) => {
 	const s = setUp(t);
 	s.activity.say("p1 merge", "failed: \x1b[31mfatal\x1b[0m: no\x07");

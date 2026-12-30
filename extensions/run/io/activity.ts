@@ -22,6 +22,8 @@ const BEGUN = /\x1b(?:\[[0-?]*[ -\/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -\/]*)$/;
 const HELD = 256; // characters of a begun sequence that wait for its rest
 
 const clean = (text: string) => text.replace(CONTROL, "");
+/** On one line, for a line of the host's own and for a label: a name can come from the repo's setup with anything in it. */
+const plain = (text: string) => clean(oneLine(text));
 const cut = (text: string): string[] => text.match(PIECES) ?? [""];
 const pieces = (line: string): string[] => cut(clean(line));
 /**
@@ -52,15 +54,17 @@ export class Activity {
 
 	/** One line of the host's own: `[label] === text`, the text on one line. */
 	say(label: string, text: string): void {
-		this.write(label, [`=== ${clean(oneLine(text))}`]);
+		this.write(plain(label), [`=== ${plain(text)}`]);
 	}
 
 	/** A command has started and writes to the file `output`. Returns what to call when it has ended; a second call does nothing. */
-	begin({ at, name, command, worktree, log }: Omit<LiveCommand, "since"> & { worktree: string; log: string }, output: string): (ending: string, ok: boolean) => void {
-		const label = `${at} ${name}`;
+	begin({ at, worktree, log, ...given }: Omit<LiveCommand, "since"> & { worktree: string; log: string }, output: string): (ending: string, ok: boolean) => void {
+		// Made plain here, once: the log and whoever asks what runs (the widget) have the same texts.
+		const [name, command] = [plain(given.name), plain(given.command)];
+		const label = plain(`${at} ${name}`);
 		const running: LiveCommand = { at, name, command, since: this.now() };
 		const started = `${new Date(running.since).toISOString().slice(0, 19)}Z`;
-		this.write(label, [`=== started ${started}: \`${clean(oneLine(command))}\` in ${worktree}, log ${log}`]);
+		this.write(label, [`=== started ${started}: \`${command}\` in ${worktree}, log ${log}`]);
 
 		let [offset, rest] = [0, ""]; // rest: of a line that has no end yet
 		let decoder = new StringDecoder("utf8"); // keeps the bytes of a character that is not whole yet
@@ -80,7 +84,8 @@ export class Activity {
 			const begun = pieces(open.slice(from, end - held.length));
 			rest = begun.pop()! + held + ends;
 			out.push(...begun);
-			if (last && rest) out.push(...pieces(rest));
+			const left = last ? clean(rest) : ""; // a `\r` or a begun sequence alone draws nothing: no line
+			if (left) out.push(...cut(left));
 			return out;
 		};
 		/**
@@ -104,7 +109,8 @@ export class Activity {
 						if (newline === bytes.length - 1) newline = -1; // nothing follows it: the long line's end is all there is
 						let start = newline + 1;
 						if (newline < 0) while (start < 3 && (bytes[start] & 0xc0) === 0x80) start++; // 0x80-0xBF continue one
-						if (rest) lines.push(...pieces(`${clean(rest)}…`));
+						const begun = clean(rest);
+						if (begun) lines.push(...cut(`${begun}…`));
 						lines.push(`=== ${size - READ + start - offset} bytes of output are not here: the command's own log has them`);
 						[offset, rest, decoder] = [size - READ + bytes.length, newline < 0 ? "…" : "", new StringDecoder("utf8")];
 						lines.push(...split(decoder.write(bytes.subarray(start))));
